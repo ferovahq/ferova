@@ -25,8 +25,12 @@ import concurrent.futures
 import threading
 import time
 from collections.abc import Callable, Coroutine
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, TypeVar
+from urllib.parse import urlparse
 
+from ..core.config import get_settings
 from ..core.logging import get_logger
 from ..llm.capability import CapabilityTier
 from ..llm_proxy.api.agent_dispatcher import (
@@ -38,13 +42,31 @@ from ..llm_proxy.api.agent_dispatcher import (
 from ..llm_proxy.api.models.agent_v1 import (
     AgentResponse,
     Message,
+    Metering,
     ToolSpec,
     TraceEntry,
+    Usage,
 )
 from ..llm_proxy.api.models.anthropic import ThinkingConfig
 from ..llm_proxy.providers.base import BaseProvider
 from ..llm_proxy.providers.exceptions import OutputCapExceededError, ProviderError
 from ..llm_proxy.providers.openai_generic import GenericOpenAIProvider
+from .budget import (
+    METERED_PROVIDERS,
+    WORKSPACE_HEADER,
+    WORKSPACE_ID_VAR,
+    BudgetConfig,
+    BudgetRefusedError,
+    Reservation,
+    estimate_prompt_tokens,
+    load_budget_config,
+    price_spend,
+    record_spend,
+    refusal_head,
+    refused_sentence,
+    reserve,
+    state_json,
+)
 from .errors import (
     GatewayError,
     GatewayOutputCapError,
@@ -53,6 +75,7 @@ from .errors import (
     ProviderRequestError,
 )
 from .protocol import agent_request
+from .usage import current_run_id
 
 _log = get_logger(__name__)
 
@@ -187,6 +210,7 @@ class DirectProvider:
         timeout_s: float,
         auth_hint: str,
         base_url: str = "",
+        budget_root: Path | None = None,
     ) -> None:
         """Initialise the provider; nothing is spawned or connected yet.
 
@@ -201,6 +225,10 @@ class DirectProvider:
             auth_hint: What to do when the credential is rejected, named
                 by variable or command, never by value.
             base_url: See the class attributes.
+            budget_root: The project root whose ``[budget]`` the guard
+                reads; set for a metered provider (``anthropic``), whose
+                every call is admitted before it is sent and recorded
+                after (SP-ANTHROPIC-BUDGET-GUARD D1, D2).
         """
         self.name = name
         self.models = dict(models)
@@ -209,6 +237,7 @@ class DirectProvider:
         self._timeout_s = timeout_s
         self._auth_hint = auth_hint
         self.base_url = base_url
+        self._budget_root = budget_root
 
     def call(
         self,
@@ -230,6 +259,10 @@ class DirectProvider:
                 login problem.
             GatewayError: Rejected credential (401/403, CLI not logged
                 in) or another 4xx; the message names what to fix.
+            BudgetRefusedError: A metered call the budget guard refused
+                before sending it (``budget_exhausted``, ``unpriced_model``,
+                ``budget_ledger_unwritable``); the direct route has no next
+                hop, so the message ends ``next hop not taken``.
         """
         model = self.models[capability]
         request = agent_request(
@@ -243,6 +276,21 @@ class DirectProvider:
             thinking=thinking,
         )
         messages_request = translate_request(request, model)
+        budget = self._admit(model, messages_request, max_tokens)
+        try:
+            return self._call(capability, model, messages_request, budget)
+        finally:
+            if budget is not None:
+                budget[1].release()
+
+    def _call(
+        self,
+        capability: CapabilityTier,
+        model: str,
+        messages_request: Any,
+        budget: tuple[BudgetConfig, Reservation] | None,
+    ) -> AgentResponse:
+        """Stream one translated request and build the answer (the budget is held by the caller)."""
         started = time.monotonic()
         try:
             aggregated = _LOOP.run(
@@ -268,6 +316,7 @@ class DirectProvider:
             usage=usage,
             elapsed_ms=elapsed_ms,
             trace=[TraceEntry(model=model_used, outcome="ok", elapsed_ms=elapsed_ms, usage=usage)],
+            metering=self._record(budget[0] if budget is not None else None, model, usage),
         )
         _log.debug(
             "direct_provider.call_ok",
@@ -277,6 +326,58 @@ class DirectProvider:
             elapsed_ms=elapsed_ms,
         )
         return response
+
+    def _host(self) -> str:
+        return urlparse(self.base_url).hostname or ""
+
+    def _admit(
+        self, model: str, messages_request: Any, max_tokens: int
+    ) -> tuple[BudgetConfig, Reservation] | None:
+        """Judge a metered call before it is sent and hold its estimate; None when unmetered.
+
+        Raises:
+            BudgetRefusedError: The guard refused the call; the message
+                carries the figures and ``next hop not taken``.
+        """
+        if self.name not in METERED_PROVIDERS or self._budget_root is None:
+            return None
+        config = load_budget_config(self._budget_root, Path(get_settings().db_path))
+        prompt = messages_request.model_dump_json(include={"system", "messages", "tools"})
+        try:
+            reservation = reserve(
+                config,
+                host=self._host(),
+                model=model,
+                prompt_tokens=estimate_prompt_tokens(len(prompt)),
+                max_tokens=int(getattr(messages_request, "max_tokens", None) or max_tokens),
+                on=datetime.now(UTC).date(),
+            )
+        except BudgetRefusedError as exc:
+            raise type(exc)(refused_sentence(refusal_head(exc)), state=exc.state) from exc
+        return config, reservation
+
+    def _record(self, config: BudgetConfig | None, model: str, usage: Usage) -> Metering | None:
+        """Record a metered call's real usage and return what the review reports of it."""
+        if config is None:
+            return None
+        row = price_spend(
+            host=self._host(),
+            model=model,
+            input_tokens=int(usage.input_tokens),
+            output_tokens=int(usage.output_tokens),
+            cache_read_tokens=int(usage.cache_read_tokens),
+            cache_write_tokens=int(usage.cache_write_tokens),
+            on=datetime.now(UTC).date(),
+            run_id=current_run_id(),
+        )
+        try:
+            state = record_spend(config, row)
+        except BudgetRefusedError as exc:
+            _log.error("direct_provider.budget_record_failed", reason=exc.reason, model=model)
+            return Metering(cost_usd=str(row.cost_usd), price_source=row.price_source)
+        return Metering(
+            cost_usd=str(row.cost_usd), price_source=row.price_source, budget=state_json(state)
+        )
 
     def _stream(self, messages_request: Any) -> Coroutine[Any, Any, dict[str, Any]]:
         """Return the coroutine that streams one request and aggregates it."""
@@ -295,6 +396,10 @@ class DirectProvider:
         detail += f": {message[:300]}"
         if status in AUTH_STATUSES:
             return ProviderAuthError(f"{detail} -- {self._auth_hint}")
+        if status in REQUEST_STATUSES and WORKSPACE_HEADER in message:
+            return ProviderRequestError(
+                f"{detail} -- set {WORKSPACE_ID_VAR} to the key's workspace id, or use a workspace key"
+            )
         if status in REQUEST_STATUSES:
             return ProviderRequestError(f"{detail} -- check the model id and the endpoint")
         if status is None or status >= 500 or status in RETRYABLE_STATUSES:

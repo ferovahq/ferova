@@ -93,10 +93,34 @@ def _build_generic_anthropic(
     return provider
 
 
+def _create_anthropic(config: ProviderConfig, _settings: Settings) -> BaseProvider:
+    """The metered Messages API: a user-level key boots only with its workspace id (D6).
+
+    Raises:
+        AuthenticationError: The key is user-level (``sk-ant-usr``) and
+            ``REPOACH_ANTHROPIC_WORKSPACE_ID`` is unset; the message names
+            the kind, never a character of the key.
+    """
+    from repoach.llm_proxy.providers.anthropic_messages import AnthropicMessagesTransport
+    from repoach.providers.budget import gateway_key_check
+
+    workspace_id, problem = gateway_key_check(config.api_key)
+    if problem is not None:
+        raise AuthenticationError(problem)
+    descriptor = PROVIDER_DESCRIPTORS["anthropic"]
+    return AnthropicMessagesTransport(
+        config,
+        provider_name=descriptor.provider_id,
+        default_base_url=descriptor.default_base_url or "",
+        workspace_id=workspace_id,
+    )
+
+
 _BESPOKE_FACTORIES: dict[str, ProviderFactory] = {
     "nvidia_nim": _create_nvidia_nim,
     "open_router": _create_open_router,
     "claude_code": _create_claude_code,
+    "anthropic": _create_anthropic,
 }
 
 _GENERIC_TRANSPORT_BUILDERS: dict[TransportType, TransportBuilder] = {

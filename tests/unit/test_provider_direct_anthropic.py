@@ -19,6 +19,8 @@ from repoach.agent_engine.adapters import GatewayError, GatewayTransportError
 from repoach.agent_engine.agent_loop import AgentLoop
 from repoach.core import config as core_config
 from repoach.llm.capability import CapabilityTier
+from repoach.providers import prices as prices_module
+from repoach.providers.prices import PRICES, PriceRow
 from repoach.providers.select import anthropic_base_url
 from repoach.review.reviewer import Architect, ReviewVerdict
 from tests.provider_fakes import FakeAnthropicServer
@@ -34,10 +36,24 @@ def clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv("REPOACH_LLM_PROXY_BASE_URL", raising=False)
     monkeypatch.setenv("REPOACH_PROVIDER", "anthropic")
+    monkeypatch.setenv("REPOACH_DB_PATH", str(tmp_path / "review.db"))
+    monkeypatch.setenv("REPOACH_BUDGET_USD", "100")
+    for row in PRICES:
+        if row.provider == "anthropic":
+            _price_loopback(monkeypatch, row.model, row)
     repo = _repo(tmp_path / "clone")
     monkeypatch.chdir(repo)
     monkeypatch.setattr(core_config, "_settings", None)
     return repo
+
+
+def _price_loopback(monkeypatch: pytest.MonkeyPatch, model: str, row: PriceRow) -> None:
+    """Price ``model`` at the fake server's host so the budget guard admits it."""
+    monkeypatch.setitem(
+        prices_module._BY_KEY,
+        ("127.0.0.1", model),
+        row.model_copy(update={"host": "127.0.0.1", "model": model}),
+    )
 
 
 def test_oneshot_calls_v1_messages_with_the_first_key(
@@ -65,6 +81,7 @@ def test_oneshot_calls_v1_messages_with_the_first_key(
 def test_model_override_from_the_environment(clone: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ANTHROPIC_API_KEY", "only-key-value")
     monkeypatch.setenv("REPOACH_MODEL_OPUS", "claude-opus-override")
+    _price_loopback(monkeypatch, "claude-opus-override", PRICES[0])
     with FakeAnthropicServer(text="ok") as server:
         monkeypatch.setenv("REPOACH_ANTHROPIC_BASE_URL", server.base_url)
         AgentLoop(capability=CapabilityTier.OPUS).run_oneshot("x")

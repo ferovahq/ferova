@@ -55,6 +55,7 @@ from ..core.logging import get_logger
 from ..core.sqlite_schema_init import ensure_schema_created
 from ..llm.capability import CapabilityTier
 from ..llm_proxy.api.models.agent_v1 import AgentResponse
+from .budget import BudgetRefusedError, state_from_json, state_json
 from .prices import (
     PRICES_READ_ON,
     SUBSCRIPTION_PROVIDERS,
@@ -143,6 +144,30 @@ class UsageRow(BaseModel):
     created_at: datetime
 
 
+class BudgetEvent(BaseModel):
+    """What the budget guard said about one call of a run (SP-ANTHROPIC-BUDGET-GUARD G3, G5).
+
+    Attributes:
+        reviewer: The role the call belonged to, None when unattributed.
+        cost_usd: The metered call's priced cost, None when no metered hop ran.
+        budget: The running total after the call (``spent_usd``,
+            ``budget_usd``, ``since``, ``ratio``), None when unknown.
+        refusal: ``budget_exhausted``, ``unpriced_model`` or
+            ``budget_ledger_unwritable`` when a metered hop was refused.
+        served_by: The hop that answered instead, None when none did.
+        note: The sentence the review prints, None for a plain metered call.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    reviewer: str | None = None
+    cost_usd: str | None = None
+    budget: dict[str, Any] | None = None
+    refusal: str | None = None
+    served_by: str | None = None
+    note: str | None = None
+
+
 @dataclass
 class UsageRun:
     """One command's calls, kept in memory for its end-of-run summary.
@@ -162,12 +187,23 @@ class UsageRun:
     started: float
     rows: list[UsageRow] = field(default_factory=list)
     recorded: bool = True
+    budget_events: list[BudgetEvent] = field(default_factory=list)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def add(self, row: UsageRow) -> None:
         """Append ``row`` (called from every reviewer thread)."""
         with self._lock:
             self.rows.append(row)
+
+    def add_budget_event(self, event: BudgetEvent) -> None:
+        """Append what the budget guard said about one call (every reviewer thread)."""
+        with self._lock:
+            self.budget_events.append(event)
+
+    def budget_snapshot(self) -> list[BudgetEvent]:
+        """Return the budget events recorded so far."""
+        with self._lock:
+            return list(self.budget_events)
 
     def snapshot(self) -> list[UsageRow]:
         """Return the rows recorded so far."""
@@ -209,6 +245,11 @@ def usage_run(command: str, pr_number: int | None = None) -> Iterator[UsageRun]:
         yield run
     finally:
         _RUN.reset(token)
+
+
+def current_run() -> UsageRun | None:
+    """Return the :func:`usage_run` open in this context, None outside one."""
+    return _RUN.get()
 
 
 def current_run_id() -> str | None:
@@ -318,6 +359,11 @@ def _build_row(
     )
     if response is None:
         cost = CallCost(cost_usd=None, price_source=None, subscription=cost.subscription)
+    elif response.metering is not None and response.metering.cost_usd is not None:
+        cost = CallCost(
+            cost_usd=Decimal(response.metering.cost_usd),
+            price_source=response.metering.price_source,
+        )
     return UsageRow(
         run_id=run.run_id if run is not None else None,
         command=run.command if run is not None else None,
@@ -389,6 +435,9 @@ def record_call(
         return None
     if run is not None:
         run.add(row)
+        event = _budget_event(response, error)
+        if event is not None:
+            run.add_budget_event(event)
     try:
         write_row(row, db_path or _ledger_path())
     except (OSError, SQLAlchemyError, AttributeError, TypeError, ValueError) as exc:
@@ -401,6 +450,95 @@ def record_call(
         else:
             _log.debug("usage_ledger.write_failed", exc=type(exc).__name__, message=str(exc)[:200])
     return row
+
+
+def _budget_event(
+    response: AgentResponse | None, error: BaseException | None
+) -> BudgetEvent | None:
+    """Read what the budget guard said about one call, from its answer or its refusal."""
+    reviewer = _REVIEWER.get()
+    if isinstance(error, BudgetRefusedError):
+        state = error.state
+        return BudgetEvent(
+            reviewer=reviewer,
+            budget=state_json(state) if state is not None else None,
+            refusal=error.reason,
+            note=str(error),
+        )
+    metering = response.metering if response is not None else None
+    if metering is None:
+        return None
+    return BudgetEvent(
+        reviewer=reviewer,
+        cost_usd=metering.cost_usd,
+        budget=metering.budget,
+        refusal=metering.refusal,
+        served_by=metering.served_by,
+        note=metering.note,
+    )
+
+
+def run_budget_json(run: UsageRun) -> dict[str, dict[str, object]]:
+    """The ``provider`` and ``cost`` objects of ``review pr``'s JSON (SP-ANTHROPIC-BUDGET-GUARD).
+
+    ``provider.refusal`` is the first refusal of the run (None when no
+    metered hop was refused), ``provider.served_by`` the hop that answered
+    instead, ``provider.served_by_reviewer`` that hop per reviewer and
+    ``provider.notes`` every distinct sentence; ``cost.review_usd`` sums
+    the metered calls of the run and ``cost.budget`` is the last running
+    total the guard reported.
+    """
+    events = run.budget_snapshot()
+    refused = [e for e in events if e.refusal is not None]
+    served = [e for e in refused if e.served_by is not None]
+    notes: list[str] = []
+    for event in refused:
+        if event.note and event.note not in notes:
+            notes.append(event.note)
+    per_reviewer: dict[str, str] = {}
+    for event in served:
+        per_reviewer.setdefault(event.reviewer or "(unattributed)", str(event.served_by))
+    priced = [Decimal(e.cost_usd) for e in events if e.cost_usd is not None]
+    budgets = [e.budget for e in events if e.budget is not None]
+    return {
+        "provider": {
+            "refusal": refused[0].refusal if refused else None,
+            "served_by": served[0].served_by if served else None,
+            "served_by_reviewer": per_reviewer,
+            "notes": notes,
+        },
+        "cost": {
+            "review_usd": str(sum(priced, Decimal(0)).quantize(Decimal("0.01")))
+            if priced
+            else None,
+            "budget": budgets[-1] if budgets else None,
+        },
+    }
+
+
+def run_budget_lines(run: UsageRun) -> list[str]:
+    """The stderr and archive lines naming every refusal, then the review's cost against the budget.
+
+    One line per distinct refusal sentence (``budget exhausted: … ;
+    reviewed on the subscription (claude_code/opus)``), then ``cost: <usd>
+    USD (budget <spent> / <budget>, <n> %)`` when the guard reported a
+    total; empty when no metered call was made or refused.
+    """
+    document = run_budget_json(run)
+    provider = document["provider"]
+    cost = document["cost"]
+    notes = provider.get("notes")
+    lines = [str(note) for note in notes] if isinstance(notes, list) else []
+    budget = cost.get("budget")
+    if isinstance(budget, dict):
+        state = state_from_json(budget)
+        review = cost.get("review_usd") or "0.00"
+        percent = round(state.ratio * 100)
+        lines.append(
+            f"cost: {review} USD (budget {state.spent_usd.quantize(Decimal('0.01'))} / "
+            f"{state.budget_usd.quantize(Decimal('0.01'))}, {percent} %)"
+        )
+    return lines
 
 
 class UsageTotals(BaseModel):
@@ -694,6 +832,7 @@ def usage_table(report: UsageReport) -> list[str]:
 
 __all__ = [
     "SUBSCRIPTION_LABEL",
+    "BudgetEvent",
     "UsageGroup",
     "UsageReport",
     "UsageRow",
@@ -701,10 +840,13 @@ __all__ = [
     "UsageTotals",
     "bind_reviewer",
     "cost_text",
+    "current_run",
     "parse_since",
     "read_rows",
     "record_call",
     "reviewer_scope",
+    "run_budget_json",
+    "run_budget_lines",
     "run_summary_line",
     "run_usage_json",
     "totals",

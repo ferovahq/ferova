@@ -23,10 +23,12 @@ from typing import Any
 from loguru import logger
 
 from ...llm.capability import CAPABILITY_TO_ALIAS
+from ..routing.budget_gate import METERING_EVENT
 from .models.agent_v1 import (
     AgentError,
     AgentRequest,
     AgentResponse,
+    Metering,
     StopReason,
     TextBlock,
     ToolCallBlock,
@@ -65,6 +67,11 @@ OUTPUT_CAP_ERROR_CODE = "output_cap_exceeded"
 The gateway returned an empty ``end_turn`` for it on #288 (``AGENT_DISPATCH
 stop_reason=end_turn tokens=0 n_text_blocks=0``); the reviewer then asked
 again, at $2.16 a try. An ``error`` response with this code tells it not to."""
+
+BUDGET_ERROR_CODES: frozenset[str] = frozenset(
+    {"budget_exhausted", "unpriced_model", "budget_ledger_unwritable"}
+)
+"""Terminal stream error types of a metered hop refused under ``on_exhausted = refuse``."""
 
 ANTHROPIC_TO_AGENT_STOP: dict[str, StopReason] = {
     "end_turn": "end_turn",
@@ -122,6 +129,18 @@ async def dispatch_agent_request(
             message=str(failure.get("message") or ""),
             started_ms=started_ms,
         )
+    if failure is not None and failure.get("type") in BUDGET_ERROR_CODES:
+        logger.warning(
+            "AGENT_DISPATCH_BUDGET_REFUSED code={} message={!r}",
+            failure.get("type"),
+            str(failure.get("message") or "")[:400],
+        )
+        return _error_response(
+            request=request,
+            code=str(failure.get("type")),
+            message=str(failure.get("message") or ""),
+            started_ms=started_ms,
+        )
     model_used = aggregated.get("model") or capability_model
     stop_reason = ANTHROPIC_TO_AGENT_STOP.get(aggregated.get("stop_reason") or "", "end_turn")
     usage = aggregated["usage"]
@@ -161,6 +180,9 @@ async def dispatch_agent_request(
                 usage=usage,
             )
         ],
+        metering=Metering.model_validate(aggregated["metering"])
+        if aggregated["metering"]
+        else None,
     )
 
 
@@ -247,9 +269,14 @@ async def aggregate_sse_stream(
           else None.  The gateway's own dispatch ignores it (its failover
           already judged the stream), except an ``output_cap_exceeded``
           error, which it returns as an ``error`` response so the caller
-          does not repeat the request; the in-process direct providers
+          does not repeat the request, and a budget refusal
+          (SP-ANTHROPIC-BUDGET-GUARD), which it returns as an ``error``
+          response naming the figures; the in-process direct providers
           (SP-UNIVERSAL-PROVIDERS) have no failover and read it to raise
           a typed error instead of returning an empty answer.
+        * ``metering``: the merged ``repoach_metering`` events the gateway's
+          budget guard emitted (cost, running total, a refused hop and who
+          served instead), None when there were none.
     """
     blocks_by_index: dict[int, dict[str, Any]] = {}
     stop_reason: str = ""
@@ -261,6 +288,7 @@ async def aggregate_sse_stream(
     cache_write_tokens = 0
     error: dict[str, Any] | None = None
     delta_error_status: int | None = None
+    metering: dict[str, Any] = {}
 
     async for chunk in body_iterator:
         text = chunk.decode("utf-8") if isinstance(chunk, bytes) else chunk
@@ -319,6 +347,8 @@ async def aggregate_sse_stream(
                 status = data.get("error_status_code")
                 if isinstance(status, int):
                     delta_error_status = status
+            elif event_type == METERING_EVENT:
+                metering.update({k: v for k, v in data.items() if k != "type" and v is not None})
             elif event_type == "error":
                 payload = data.get("error") or {}
                 status = payload.get("status_code")
@@ -348,6 +378,7 @@ async def aggregate_sse_stream(
             cache_write_tokens=cache_write_tokens,
         ),
         "error": error,
+        "metering": metering or None,
     }
 
 

@@ -469,6 +469,7 @@ class TestAsMapping:
             "state",
             "conventions",
             "auto_merge",
+            "budget",
         ]
         assert mapping["repoach"]["schema"] == 1
         assert mapping["repoach"]["forge"] == "gitlab"

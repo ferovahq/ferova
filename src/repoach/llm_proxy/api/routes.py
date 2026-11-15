@@ -11,6 +11,14 @@ from repoach.llm_proxy.config.settings import Settings
 from repoach.llm_proxy.core.anthropic import get_token_count
 from repoach.llm_proxy.instance import current_instance
 from repoach.llm_proxy.routing import RoutingTable, Tier, get_breaker
+from repoach.llm_proxy.routing.budget_gate import gateway_budget_config
+from repoach.providers.budget import (
+    BudgetRefusedError,
+    budget_state,
+    render_budget_line,
+    state_json,
+)
+from repoach.providers.errors import ProviderConfigError
 
 from . import dependencies
 from .agent_dispatcher import dispatch_agent_request
@@ -193,6 +201,9 @@ async def health(
       with ``ref``, ``reason``, ``ttl_remaining_s``, and
       ``consecutive_failures``; empty when nothing is tripped.
     * ``credits`` — the OpenRouter account balance (SP-CREDITS-CHECK)
+    * ``budget`` — the metered Anthropic spend against the budget, as
+      ``spent 41.20 / 108.00 USD, 38 %, since 2026-11-15``
+      (SP-ANTHROPIC-BUDGET-GUARD D7)
       when ``open_router_api_key`` is configured and a snapshot is
       available; ``null`` when the key is absent or the fetch fails.
 
@@ -237,6 +248,21 @@ async def health(
             for entry in breaker_entries
         ],
         "credits": credits,
+        "budget": _budget_health(settings.breaker_probe_seed_db),
+    }
+
+
+def _budget_health(state_db: str) -> dict[str, object]:
+    """The ``budget`` object of ``/health``: the guard's line and its figures (SP-ANTHROPIC-BUDGET-GUARD D7)."""
+    try:
+        config = gateway_budget_config(state_db)
+        state = budget_state(config)
+    except (BudgetRefusedError, ProviderConfigError) as exc:
+        return {"line": f"unavailable ({type(exc).__name__})"}
+    return {
+        "line": render_budget_line(state, warn_ratio=config.warn_ratio),
+        "on_exhausted": config.on_exhausted,
+        **state_json(state),
     }
 
 

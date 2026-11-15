@@ -29,7 +29,7 @@ from pydantic import ValidationError
 
 from .. import __version__
 from ..ci_entry.cli import ci_doctor_lines
-from ..core.config import Settings, _anchored_env_files
+from ..core.config import Settings, _anchored_env_files, configured_env_value
 from ..core.paths import (
     NotARepositoryError,
     require_project_root,
@@ -56,6 +56,15 @@ from ..project.resolve import (
     resolve_project_config,
 )
 from ..project.toml_write import toml_value
+from ..providers.budget import (
+    USER_KEY_MESSAGE,
+    WORKSPACE_ID_VAR,
+    BudgetRefusedError,
+    budget_state,
+    key_kind,
+    load_budget_config,
+    render_budget_line,
+)
 from ..providers.errors import NO_PROVIDER_MESSAGE, ProviderConfigError
 from ..providers.select import (
     ANTHROPIC_CREDENTIAL_NAMES,
@@ -87,6 +96,7 @@ DOCTOR_BINARIES: tuple[str, ...] = ("git", "gh", "glab", "claude")
 
 _NONE_NOTES: dict[str, str] = {
     "auto_merge.required_checks": "not declared: the CI workflow's job names",
+    "budget.since": "not declared: the day of the first metered call",
 }
 """What an undeclared key means, when it is not an undeclared command."""
 """External executables whose presence ``doctor`` reports."""
@@ -258,6 +268,49 @@ def _provider_report(
             problems.append(NO_PROVIDER_MESSAGE)
     lines.extend(provider_option_lines(root, settings))
     return lines, problems, warnings
+
+
+def budget_report(root: Path, settings: Settings) -> tuple[list[str], list[str]]:
+    """Return the budget and Anthropic key lines ``doctor`` prints, and the problems (D4, D6).
+
+    ``budget=`` names the setting (a budget of 0 refuses every metered
+    call); ``anthropic_key_kind=`` names the kind of the Anthropic key the
+    environment layer holds, never a character of it, and a user-level key
+    without ``REPOACH_ANTHROPIC_WORKSPACE_ID`` is a problem.
+
+    Args:
+        root: The project root.
+        settings: The resolved settings (the default table location).
+
+    Returns:
+        ``(stdout lines, problems)``.
+    """
+    lines: list[str] = []
+    problems: list[str] = []
+    try:
+        config = load_budget_config(root, Path(settings.db_path))
+        state = budget_state(config)
+    except (BudgetRefusedError, ProviderConfigError) as exc:
+        lines.append(f"budget=unreadable ({type(exc).__name__})")
+        problems.append(str(exc))
+    else:
+        if config.budget_usd == 0:
+            lines.append(
+                "budget=0 USD (every metered call is refused -- set REPOACH_BUDGET_USD "
+                "or [budget].usd)"
+            )
+        else:
+            line = render_budget_line(state, warn_ratio=config.warn_ratio)
+            lines.append(f"budget={line}; on_exhausted={config.on_exhausted}")
+    found = anthropic_credential(root)
+    if found is not None:
+        kind = key_kind(found[1])
+        workspace = configured_env_value((WORKSPACE_ID_VAR,), root)
+        note = f"; {WORKSPACE_ID_VAR} present" if workspace else ""
+        lines.append(f"anthropic_key_kind={kind} ({found[0]}{note})")
+        if kind == "user" and not workspace:
+            problems.append(USER_KEY_MESSAGE)
+    return lines, problems
 
 
 EXIT_UNUSABLE = 2
@@ -493,6 +546,11 @@ def doctor(
     for warning in provider_warnings:
         typer.echo(f"repoach: {warning}", err=True)
     problems.extend(provider_problems)
+
+    budget_lines, budget_problems = budget_report(root, settings)
+    for line in budget_lines:
+        typer.echo(line)
+    problems.extend(budget_problems)
 
     for name in DOCTOR_BINARIES:
         typer.echo(_binary_line(name))

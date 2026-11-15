@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import re
 import tomllib
+from datetime import date
+from decimal import Decimal, InvalidOperation
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal
 
@@ -340,6 +342,84 @@ class ProviderSection(_Section):
         return value
 
 
+BudgetOnExhausted = Literal["next_hop", "refuse"]
+"""What a chain does when its metered hop is refused (SP-ANTHROPIC-BUDGET-GUARD D3)."""
+
+
+class BudgetSection(_Section):
+    """``[budget]``: the metered Anthropic spend the guard admits (SP-ANTHROPIC-BUDGET-GUARD D4).
+
+    Every value is kept as the text a TOML literal or an environment
+    variable gives, normalised, so ``repoach doctor`` prints it as
+    written; :func:`repoach.providers.budget.load_budget_config` turns it
+    into numbers and a date.  ``usd`` is the budget in USD (``0``, the
+    default, refuses every metered call); ``since`` the first day counted
+    (ISO date; unset means the day of the first recorded call);
+    ``warn_ratio`` the share of the budget past which every budget line
+    is prefixed ``WARN``; ``on_exhausted`` whether a refused metered hop
+    falls to the next hop of its chain (``next_hop``, the owner's
+    default of 2026-11-15) or ends the chain (``refuse``).
+    """
+
+    usd: str = "0"
+    since: str | None = None
+    warn_ratio: str = "0.8"
+    on_exhausted: BudgetOnExhausted = "next_hop"
+
+    @field_validator("usd", mode="before")
+    @classmethod
+    def _usd_is_a_non_negative_amount(cls, value: object) -> str:
+        """Accept an integer, a float or a decimal string of zero or more.
+
+        Raises:
+            ValueError: The value is a boolean, not a number, or negative.
+        """
+        if isinstance(value, bool):
+            raise ValueError("usd must be an amount in USD, not a boolean")
+        try:
+            amount = Decimal(str(value).strip())
+        except InvalidOperation as exc:
+            raise ValueError(f"usd must be an amount in USD, got {value!r}") from exc
+        if not amount.is_finite() or amount < 0:
+            raise ValueError(f"usd must be zero or more, got {value!r}")
+        return str(amount)
+
+    @field_validator("since", mode="before")
+    @classmethod
+    def _since_is_an_iso_date(cls, value: object) -> str | None:
+        """Accept a TOML date or an ISO ``YYYY-MM-DD`` string.
+
+        Raises:
+            ValueError: The value is not a date.
+        """
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        if isinstance(value, date):
+            return value.isoformat()
+        try:
+            return date.fromisoformat(str(value).strip()).isoformat()
+        except ValueError as exc:
+            raise ValueError(f"since must be a date (YYYY-MM-DD), got {value!r}") from exc
+
+    @field_validator("warn_ratio", mode="before")
+    @classmethod
+    def _warn_ratio_is_a_share(cls, value: object) -> str:
+        """Accept a number in ``(0, 1]``.
+
+        Raises:
+            ValueError: The value is a boolean, not a number, or outside ``(0, 1]``.
+        """
+        if isinstance(value, bool):
+            raise ValueError("warn_ratio must be a number, not a boolean")
+        try:
+            ratio = Decimal(str(value).strip())
+        except InvalidOperation as exc:
+            raise ValueError(f"warn_ratio must be a number, got {value!r}") from exc
+        if not ratio.is_finite() or ratio <= 0 or ratio > 1:
+            raise ValueError(f"warn_ratio must be above 0 and at most 1, got {value!r}")
+        return str(ratio)
+
+
 def _relative_glob(value: str) -> str:
     """Refuse a glob that is empty, absolute or climbs out of the repository."""
     if not value.strip():
@@ -575,6 +655,7 @@ class ProjectConfig(_Section):
     state: StateSection = Field(default_factory=StateSection)
     conventions: ConventionsSection = Field(default_factory=ConventionsSection)
     auto_merge: AutoMergeSection = Field(default_factory=AutoMergeSection)
+    budget: BudgetSection = Field(default_factory=BudgetSection)
 
     def is_set(self, dotted: str) -> bool:
         """Return whether the file set ``section.key`` explicitly.

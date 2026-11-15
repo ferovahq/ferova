@@ -64,6 +64,7 @@ from ..llm_proxy.providers.defaults import (
 )
 from ..project.config import ProviderSection
 from ..project.resolve import ConfigSource, resolve_project_config
+from .budget import WORKSPACE_ID_VAR, key_kind, require_usable_key
 from .direct import DirectProvider, MeteredChatTransport
 from .errors import NoProviderConfiguredError, ProviderConfigError
 
@@ -639,6 +640,8 @@ def build_direct_provider(route: ProviderRoute, *, timeout_s: float) -> DirectPr
         if credential is None:
             raise _missing_key(route)
         name, key = credential
+        workspace_id = (configured_env_value((WORKSPACE_ID_VAR,), route.root) or "").strip()
+        require_usable_key(key, workspace_id)
         base_url = anthropic_base_url(configured_env_value((ANTHROPIC_BASE_URL_VAR,), route.root))
 
         def anthropic_transport() -> BaseProvider:
@@ -652,16 +655,18 @@ def build_direct_provider(route: ProviderRoute, *, timeout_s: float) -> DirectPr
                 provider_name="anthropic",
                 default_base_url=ANTHROPIC_DEFAULT_BASE,
                 sampling_fixed_models=PROVIDER_DESCRIPTORS["anthropic"].sampling_fixed_models,
+                workspace_id=workspace_id,
             )
 
         return DirectProvider(
             name="anthropic",
             models=models,
-            transport_key=("anthropic", base_url, name, key, str(timeout_s)),
+            transport_key=("anthropic", base_url, name, key, workspace_id, str(timeout_s)),
             transport_factory=anthropic_transport,
             timeout_s=timeout_s,
             auth_hint=f"the key in {name} was rejected; replace it",
             base_url=base_url,
+            budget_root=route.root,
         )
     raise ValueError(f"route {route.kind!r} is not a direct provider")
 
@@ -746,6 +751,7 @@ __all__ = [
     "credential_names",
     "credential_required",
     "first_credential",
+    "key_kind",
     "openai_compatible_base_url",
     "provider_credential_names",
     "provider_needs_key",

@@ -151,9 +151,31 @@ class AgentError(BaseModel):
         "invalid_capability",
         "invalid_request",
         "output_cap_exceeded",
+        "budget_exhausted",
+        "unpriced_model",
+        "budget_ledger_unwritable",
     ]
     message: str
     trace_summary: str | None = None
+
+
+class Metering(BaseModel):
+    """What the budget guard said about one turn (SP-ANTHROPIC-BUDGET-GUARD G3, G5).
+
+    ``cost_usd`` (a decimal string) and ``price_source`` are set when a
+    metered hop served the turn, ``budget`` is the running total after it
+    (``spent_usd``, ``budget_usd``, ``since``, ``ratio``); ``refusal``,
+    ``served_by`` and ``note`` are set when a metered hop was refused
+    before dispatch and the chain's next hop (``served_by``) answered,
+    ``note`` being the sentence the review prints.
+    """
+
+    cost_usd: str | None = None
+    price_source: str | None = None
+    budget: dict[str, Any] | None = None
+    refusal: str | None = None
+    served_by: str | None = None
+    note: str | None = None
 
 
 class AgentResponse(BaseModel):
@@ -173,6 +195,7 @@ class AgentResponse(BaseModel):
     elapsed_ms: int
     trace: list[TraceEntry] = Field(default_factory=list)
     error: AgentError | None = None
+    metering: Metering | None = None
 
     @model_validator(mode="after")
     def _enforce_error_invariants(self) -> AgentResponse:

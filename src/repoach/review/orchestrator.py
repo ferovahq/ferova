@@ -83,7 +83,13 @@ from ..project.spec_source import (
     resolve_spec,
 )
 from ..providers.select import require_provider_ready
-from ..providers.usage import bind_reviewer, current_run_id, reviewer_scope
+from ..providers.usage import (
+    bind_reviewer,
+    current_run,
+    current_run_id,
+    reviewer_scope,
+    run_budget_lines,
+)
 from .base_ref import (
     BaseRefUnresolvableError,
     ResolvedBase,
@@ -2488,6 +2494,7 @@ class ReviewTeamOrchestrator:
         payload = team_outcome_to_dict(team)
         body_json = archive_json(payload)
         archive_appendix = (
+            f"{_render_budget_section()}"
             f"### Repoach review archive\n\n"
             f"{_render_guard_section(team)}"
             f"<details>\n<summary>Full TeamOutcome (JSON)</summary>\n\n"
@@ -2553,6 +2560,21 @@ class ReviewTeamOrchestrator:
             owner_lines=team.owner_settlement_lines,
             thread_lines=team.thread_lines,
         )
+
+
+def _render_budget_section() -> str:
+    """Render the metered-budget lines of the run for the archive comment (SP-ANTHROPIC-BUDGET-GUARD G3).
+
+    Each refusal sentence (``budget exhausted: … ; reviewed on the
+    subscription (claude_code/opus)``) and the review's cost against the
+    budget, one per line at the start of a line; empty when the run made
+    or refused no metered call, or runs outside a usage run.
+    """
+    run = current_run()
+    lines = run_budget_lines(run) if run is not None else []
+    if not lines:
+        return ""
+    return "### Metered budget\n\n" + "\n\n".join(lines) + "\n\n"
 
 
 def _locate_comment_index(comments, event) -> int:

@@ -31,8 +31,11 @@ from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict
 
-PRICES_READ_ON = date(2026, 10, 21)
-"""The day every row below was read from its vendor page."""
+PRICES_READ_ON = date(2026, 11, 15)
+"""The day the newest rows below were read from their vendor page; older rows keep their own ``read_on``."""
+
+PREVIOUS_READ_ON = date(2026, 10, 21)
+"""The day the rows written before the current Anthropic generation were read."""
 
 STALE_AFTER_DAYS = 90
 """A table read longer ago than this is printed with ``may be stale``."""
@@ -82,7 +85,7 @@ class PriceRow(BaseModel):
     cache_write_per_mtok: Decimal | None = None
     cache_read_per_mtok: Decimal | None = None
     source_url: str
-    read_on: date = PRICES_READ_ON
+    read_on: date
     valid_until: date | None = None
 
     @property
@@ -91,7 +94,9 @@ class PriceRow(BaseModel):
         return f"{self.provider}/{self.model} read {self.read_on.isoformat()}"
 
 
-def _anthropic(model: str, inp: str, cw: str, cr: str, out: str) -> PriceRow:
+def _anthropic(
+    model: str, inp: str, cw: str, cr: str, out: str, *, read_on: date = PREVIOUS_READ_ON
+) -> PriceRow:
     return PriceRow(
         provider="anthropic",
         host=ANTHROPIC_HOST,
@@ -101,6 +106,7 @@ def _anthropic(model: str, inp: str, cw: str, cr: str, out: str) -> PriceRow:
         cache_write_per_mtok=Decimal(cw),
         cache_read_per_mtok=Decimal(cr),
         source_url=ANTHROPIC_PRICING_URL,
+        read_on=read_on,
     )
 
 
@@ -113,6 +119,7 @@ def _openai(model: str, inp: str, cr: str, out: str) -> PriceRow:
         output_per_mtok=Decimal(out),
         cache_read_per_mtok=Decimal(cr),
         source_url=OPENAI_PRICING_URL,
+        read_on=PREVIOUS_READ_ON,
     )
 
 
@@ -125,11 +132,15 @@ def _gemini(model: str, inp: str, cr: str, out: str, until: date | None = None) 
         output_per_mtok=Decimal(out),
         cache_read_per_mtok=Decimal(cr),
         source_url=GEMINI_PRICING_URL,
+        read_on=PREVIOUS_READ_ON,
         valid_until=until,
     )
 
 
 PRICES: tuple[PriceRow, ...] = (
+    _anthropic("claude-opus-5-5", "4", "5.00", "0.20", "20", read_on=PRICES_READ_ON),
+    _anthropic("claude-sonnet-5-5", "2", "2.50", "0.20", "10", read_on=PRICES_READ_ON),
+    _anthropic("claude-fable-5-1", "10", "12.50", "0.25", "50", read_on=PRICES_READ_ON),
     _anthropic("claude-opus-5", "5", "6.25", "0.50", "25"),
     _anthropic("claude-sonnet-5", "2", "2.50", "0.20", "10"),
     _anthropic("claude-haiku-4-5", "1", "1.25", "0.10", "5"),
@@ -142,7 +153,11 @@ PRICES: tuple[PriceRow, ...] = (
     _gemini("gemini-2.5-flash-lite", "0.10", "0.01", "0.40"),
 )
 """Standard-tier list prices.  Anthropic: base input, 5-minute cache write,
-cache hit, output.  OpenAI: input, cached input, output.  Gemini: paid
+cache hit, output; ``claude-opus-5-5``, ``claude-sonnet-5-5`` and
+``claude-fable-5-1`` read on 2026-11-15 from :data:`ANTHROPIC_PRICING_URL`
+(SP-ANTHROPIC-BUDGET-GUARD D5); ``claude-haiku-5-5`` has no row, since the
+page lists no cache prices for it and the budget guard refuses an unpriced
+model rather than guess one.  OpenAI: input, cached input, output.  Gemini: paid
 tier, prompts up to 200k tokens, text input, context caching, output;
 ``gemini-3.8-flash`` is listed at this price through 2026-12-31."""
 
@@ -229,6 +244,8 @@ def prices_stale(today: date) -> bool:
 
 
 __all__ = [
+    "ANTHROPIC_HOST",
+    "PREVIOUS_READ_ON",
     "PRICES",
     "PRICES_READ_ON",
     "SELF_HOSTED_PROVIDERS",

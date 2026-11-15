@@ -30,6 +30,7 @@ from ..llm_proxy.api.models.agent_v1 import (
     ToolSpec,
 )
 from ..llm_proxy.api.models.anthropic import ThinkingConfig
+from ..providers.budget import REFUSAL_ERRORS
 from ..providers.errors import (
     GatewayChainExhausted,
     GatewayError,
@@ -150,6 +151,10 @@ class ProxyGatewayClient:
             GatewayOutputCapError: HTTP 200 with ``stop_reason="error"``
                 and code ``output_cap_exceeded`` — the reply outgrew its
                 cap; the same request would fail the same way.
+            BudgetRefusedError: HTTP 200 with ``stop_reason="error"`` and
+                a budget code (``budget_exhausted``, ``unpriced_model``,
+                ``budget_ledger_unwritable``): the gateway's guard refused
+                the metered hop under ``on_exhausted = refuse``; never retried.
             GatewayError: 4xx other than the retryable subset,
                 non-JSON body, or response that fails AgentResponse
                 validation.
@@ -225,6 +230,10 @@ class ProxyGatewayClient:
             if code == OUTPUT_CAP_ERROR_CODE:
                 _log.warning("proxy_gateway.output_cap_exceeded", error_message=message[:400])
                 raise GatewayOutputCapError(f"gateway error {code!r}: {message!r}")
+            refusal = REFUSAL_ERRORS.get(code)
+            if refusal is not None:
+                _log.warning("proxy_gateway.budget_refused", error_code=code, message=message[:300])
+                raise refusal(message)
             _log.warning(
                 "proxy_gateway.chain_exhausted",
                 error_code=code,

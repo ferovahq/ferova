@@ -66,6 +66,21 @@ schema = 1
 # most 1800. REPOACH_TRANSPORT_RETRY_WINDOW_S overrides it.
 # transport_retry_window_s = 300
 
+[budget]
+# The metered Anthropic spend (the anthropic kind, the gateway's anthropic/
+# hops): every call is priced before it is sent and refused by name past the
+# budget. REPOACH_BUDGET_USD, REPOACH_BUDGET_SINCE, REPOACH_BUDGET_WARN_RATIO
+# and REPOACH_BUDGET_ON_EXHAUSTED override these. Budget in USD; 0 refuses
+# every metered call.
+# usd = 0
+# First day counted (YYYY-MM-DD); unset means the day of the first metered call.
+# since = 2026-11-15
+# Share of the budget past which the budget line says WARN.
+# warn_ratio = 0.8
+# next_hop: a refused metered hop falls to the chain's next hop, named in the
+# review; refuse: the chain ends there and the review is ERROR.
+# on_exhausted = "next_hop"
+
 [review]
 # Forge login the review bot posts as; markers are trusted from it only.
 # Default: github-actions[bot] on GitHub, nobody on GitLab.

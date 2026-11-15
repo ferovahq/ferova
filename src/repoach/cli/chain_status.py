@@ -137,7 +137,11 @@ async def _build_breaker_lines(
     client: httpx.AsyncClient,
     tier_chains: dict[str, str | None],
 ) -> list[str]:
-    """Fetch /health and render breaker lines, one per tripped ref."""
+    """Fetch /health and render breaker lines, one per tripped ref.
+
+    The metered budget line the gateway reports on ``/health``
+    (SP-ANTHROPIC-BUDGET-GUARD D7) follows ``proxy: reachable``.
+    """
     try:
         resp = await client.get(f"{proxy_url.rstrip('/')}/health", timeout=5.0)
     except Exception:
@@ -154,6 +158,9 @@ async def _build_breaker_lines(
 
     breaker_entries = body.get("breaker")
     lines: list[str] = ["  proxy: reachable"]
+    budget = body.get("budget")
+    if isinstance(budget, dict) and budget.get("line"):
+        lines.append(f"  budget:  {budget['line']}")
     if not isinstance(breaker_entries, list):
         return lines
 
