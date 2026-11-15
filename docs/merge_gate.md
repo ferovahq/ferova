@@ -18,6 +18,7 @@ decision refuses, one reason per line, when:
 | `<n> unverified blocking finding(s): …` | a blocking finding has no verifier, or is still proposed |
 | `<n> unresolved review thread(s)` | review threads are open on the pull request (a nit opens none, see below) |
 | `review threads unreadable: <why>` | the forge could not say how many threads are open |
+| `review incomplete …` after `budget exhausted: <spent> of <budget> USD since <date>; next hop not taken` | the metered Anthropic budget refused the reviewers' calls under `[budget].on_exhausted = "refuse"` (or on the `anthropic` kind, which has no next hop), so the review ended `ERROR` (SP-ANTHROPIC-BUDGET-GUARD, 2026-11-15); under the default `next_hop` the review finishes on the chain's next hop and its report says `reviewed on the subscription`, which refuses nothing |
 
 When any of these refuses, the lines naming the findings of older heads
 still blocking after their re-check at head follow them.

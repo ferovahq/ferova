@@ -51,6 +51,20 @@ kind = "gateway"
 # sonnet = ""
 # haiku = ""
 
+# The metered Anthropic budget (SP-ANTHROPIC-BUDGET-GUARD). Left commented:
+# a repoach older than this section refuses it as an unknown key. The
+# REPOACH_BUDGET_* variables outrank it; a budget of 0 refuses every
+# metered call.
+# [budget]
+# Budget in USD, counted once from `since` (100 EUR of credits, 2026-11-15).
+# usd = 108
+# since = 2026-11-15
+# Share of the budget past which the budget line says WARN.
+# warn_ratio = 0.8
+# next_hop: a refused metered hop falls to the chain's next hop, named;
+# refuse: the chain ends there and the review is ERROR.
+# on_exhausted = "next_hop"
+
 [review]
 # Forge login the review bot posts as; markers are trusted from it only.
 # Default: github-actions[bot] on GitHub, nobody on GitLab.
