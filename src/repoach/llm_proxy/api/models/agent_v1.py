@@ -159,6 +159,10 @@ class AgentError(BaseModel):
     trace_summary: str | None = None
 
 
+METERING_EVENT = "repoach_metering"
+"""The SSE event the gateway's budget guard adds to a stream; :class:`Metering` is its payload."""
+
+
 class Metering(BaseModel):
     """What the budget guard said about one turn (SP-ANTHROPIC-BUDGET-GUARD G3, G5).
 

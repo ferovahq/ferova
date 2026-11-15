@@ -32,25 +32,28 @@ from loguru import logger
 from pydantic import BaseModel, ConfigDict
 
 from repoach.core.paths import project_root
+from repoach.llm_proxy.api.models.agent_v1 import METERING_EVENT
 from repoach.llm_proxy.providers.anthropic_messages import ANTHROPIC_DEFAULT_MAX_TOKENS
 from repoach.llm_proxy.routing.refs import ModelRef
 from repoach.providers.budget import (
     METERED_PROVIDERS,
+    REFUSAL_LEDGER_UNWRITABLE,
     BudgetConfig,
     BudgetRefusedError,
     BudgetState,
     Reservation,
     estimate_prompt_tokens,
+    fallback_sentence,
     load_budget_config,
     price_spend,
     record_spend,
     refusal_head,
+    refused_sentence,
     reserve,
     state_json,
 )
-
-METERING_EVENT = "repoach_metering"
-"""The SSE event type the guard adds to a stream (read by ``aggregate_sse_stream``)."""
+from repoach.providers.errors import ProviderConfigError
+from repoach.providers.prices import SUBSCRIPTION_PROVIDERS
 
 DEFAULT_HOST = "api.anthropic.com"
 """The host of a metered provider whose transport names no base URL."""
@@ -271,6 +274,141 @@ def record_metered(
     )
 
 
+class MeteredCall:
+    """A metered candidate the guard admitted: its estimate is held until :meth:`finish`.
+
+    The chain walk feeds every chunk the candidate's stream yields, then
+    calls :meth:`finish`, which records the real usage, releases the hold
+    and returns the ``repoach_metering`` event to send; :meth:`release`
+    alone is for a call abandoned before it finished.
+    """
+
+    def __init__(
+        self,
+        config: BudgetConfig,
+        candidate: ModelRef,
+        reservation: Reservation,
+        *,
+        host: str,
+        dispatch_id: str,
+    ) -> None:
+        self._config = config
+        self._candidate = candidate
+        self._reservation = reservation
+        self._host = host
+        self._dispatch_id = dispatch_id
+        self._meter = SpendMeter()
+
+    def feed(self, chunk: str | bytes) -> None:
+        """Read the usage one chunk of the candidate's stream reports."""
+        self._meter.feed(chunk)
+
+    def finish(self) -> str | None:
+        """Record what the call used, release its hold and return its metering event."""
+        try:
+            return record_metered(
+                self._config,
+                self._candidate,
+                self._meter,
+                host=self._host,
+                run_id=self._dispatch_id,
+            )
+        finally:
+            self._reservation.release()
+
+    def release(self) -> None:
+        """Release the hold without recording (the call never produced a stream)."""
+        self._reservation.release()
+
+
+class BudgetRefusal:
+    """A metered candidate the guard refused, with what the chain does next (D3).
+
+    Attributes:
+        reason: ``budget_exhausted``, ``unpriced_model`` or ``budget_ledger_unwritable``.
+        refuse: True under ``on_exhausted = "refuse"``: the chain ends here.
+        message: The first half of the refusal sentence (the figures).
+        state: The running total when it could be read.
+    """
+
+    def __init__(self, skip: BudgetSkip, *, refuse: bool) -> None:
+        self.reason = skip.reason
+        self.message = skip.message
+        self.state = skip.state
+        self.refuse = refuse
+
+    def stop_message(self) -> str:
+        """``<figures>; next hop not taken``: the chain's terminal error."""
+        note = refused_sentence(self.message)
+        logger.error("proxy_chain_budget_refused reason={} note={}", self.reason, note)
+        return note
+
+    def fallback_event(self, served_by: str, provider_id: str, *, dispatch_id: str) -> str:
+        """Name the hop that served instead, never silently: log ``budget_exhausted_fallback`` and return the event."""
+        note = fallback_sentence(
+            self.message, served_by, subscription=provider_id in SUBSCRIPTION_PROVIDERS
+        )
+        budget = state_json(self.state) if self.state is not None else None
+        logger.warning(
+            "budget_exhausted_fallback",
+            dispatch_id=dispatch_id,
+            reason=self.reason,
+            served_by=served_by,
+            note=note,
+            budget=budget,
+        )
+        return metering_event(refusal=self.reason, served_by=served_by, note=note, budget=budget)
+
+
+class BudgetDispatchGuard:
+    """The budget guard as the chain walk sees it: one :meth:`judge` per candidate.
+
+    The dispatch service takes it as an injected collaborator (its
+    ``dispatch_guard``), so the dispatch layer imports nothing of the
+    budget: the composition root (``llm_proxy.api.routes``) wires it.
+    """
+
+    def __init__(self, state_db: str) -> None:
+        self._state_db = state_db
+
+    def judge(
+        self, candidate: ModelRef, provider: Any, request: Any, *, dispatch_id: str
+    ) -> tuple[MeteredCall | None, BudgetRefusal | None]:
+        """Judge one candidate before dispatch.
+
+        Returns:
+            ``(None, None)`` for an unmetered candidate, ``(call, None)``
+            for an admitted metered one, ``(None, refusal)`` for a refused
+            one; a budget configuration that cannot be read refuses
+            (``budget_ledger_unwritable``) under the default ``next_hop``.
+        """
+        if not is_metered(candidate):
+            return None, None
+        try:
+            config = gateway_budget_config(self._state_db)
+        except ProviderConfigError as exc:
+            skip = BudgetSkip(reason=REFUSAL_LEDGER_UNWRITABLE, message=str(exc))
+            return None, BudgetRefusal(skip, refuse=False)
+        host = candidate_host(provider)
+        skip, reservation = skip_for_budget(candidate, config, request, host=host)
+        if skip is not None:
+            logger.warning(
+                "proxy_chain_skip_budget",
+                dispatch_id=dispatch_id,
+                candidate=f"{candidate.provider_id}/{candidate.model}",
+                reason=skip.reason,
+                refusal=skip.message,
+                on_exhausted=config.on_exhausted,
+            )
+            return None, BudgetRefusal(skip, refuse=config.on_exhausted == "refuse")
+        if reservation is None:
+            return None, None
+        return (
+            MeteredCall(config, candidate, reservation, host=host, dispatch_id=dispatch_id),
+            None,
+        )
+
+
 def metering_event(**fields: Any) -> str:
     """One ``repoach_metering`` SSE event carrying ``fields`` (None values dropped)."""
     payload = {"type": METERING_EVENT, **{k: v for k, v in fields.items() if v is not None}}
@@ -279,7 +417,10 @@ def metering_event(**fields: Any) -> str:
 
 __all__ = [
     "METERING_EVENT",
+    "BudgetDispatchGuard",
+    "BudgetRefusal",
     "BudgetSkip",
+    "MeteredCall",
     "SpendMeter",
     "candidate_host",
     "gateway_budget_config",

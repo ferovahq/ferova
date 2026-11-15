@@ -11,7 +11,7 @@ from repoach.llm_proxy.config.settings import Settings
 from repoach.llm_proxy.core.anthropic import get_token_count
 from repoach.llm_proxy.instance import current_instance
 from repoach.llm_proxy.routing import RoutingTable, Tier, get_breaker
-from repoach.llm_proxy.routing.budget_gate import gateway_budget_config
+from repoach.llm_proxy.routing.budget_gate import BudgetDispatchGuard, gateway_budget_config
 from repoach.providers.budget import (
     BudgetRefusedError,
     budget_state,
@@ -89,6 +89,7 @@ def get_proxy_service(
             provider_type, app=request.app, settings=settings
         ),
         token_counter=get_token_count,
+        dispatch_guard=BudgetDispatchGuard(settings.breaker_probe_seed_db),
     )
 
 

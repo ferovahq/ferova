@@ -10,7 +10,7 @@ import uuid
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
@@ -38,25 +38,6 @@ from repoach.llm_proxy.providers.rate_limit import GlobalRateLimiter
 from repoach.llm_proxy.routing import ModelRef, get_breaker, is_slow_completion, ttl_for_reason
 from repoach.llm_proxy.routing.breaker import ACCOUNT_FAULT_REASONS, escalated_ttl
 from repoach.llm_proxy.routing.breaker_persist import persist_state
-from repoach.llm_proxy.routing.budget_gate import (
-    BudgetSkip,
-    SpendMeter,
-    candidate_host,
-    gateway_budget_config,
-    is_metered,
-    metering_event,
-    record_metered,
-    skip_for_budget,
-)
-from repoach.providers.budget import (
-    BudgetConfig,
-    Reservation,
-    fallback_sentence,
-    refused_sentence,
-    state_json,
-)
-from repoach.providers.errors import ProviderConfigError
-from repoach.providers.prices import SUBSCRIPTION_PROVIDERS
 
 from ._failover import FirstByteTimeoutError, PeekResult, peek_for_content
 from .model_router import ModelRouter, ResolvedModel, compute_credits_gate_skip_models
@@ -217,6 +198,54 @@ def _classify_empty_peek(peek: PeekResult) -> str:
     return "empty_completion"
 
 
+class MeteredCall(Protocol):
+    """A candidate a :class:`DispatchGuard` admitted; it reads the stream and records the call."""
+
+    def feed(self, chunk: str | bytes) -> None:
+        """Read one chunk of the candidate's stream."""
+
+    def finish(self) -> str | None:
+        """Record the call and return one SSE event to send after its stream, if any."""
+
+    def release(self) -> None:
+        """Abandon the call without recording it."""
+
+
+class GuardRefusal(Protocol):
+    """A candidate a :class:`DispatchGuard` refused before dispatch."""
+
+    reason: str
+    refuse: bool
+
+    def stop_message(self) -> str:
+        """The terminal error of a chain that ends at this refusal."""
+
+    def fallback_event(self, served_by: str, provider_id: str, *, dispatch_id: str) -> str:
+        """The SSE event naming the hop that served after this refusal."""
+
+
+class DispatchGuard(Protocol):
+    """Judges each chain candidate before dispatch (SP-ANTHROPIC-BUDGET-GUARD D2, D3).
+
+    Injected by the composition root, so this dispatch layer imports
+    nothing of what it guards: a refused candidate is skipped with a named
+    reason, the chain then ends (``refuse``) or the hop that serves is
+    named (``fallback_event``); an admitted one is fed its stream and
+    recorded.
+    """
+
+    def judge(
+        self,
+        candidate: ModelRef,
+        provider: BaseProvider,
+        request: MessagesRequest,
+        *,
+        dispatch_id: str,
+    ) -> tuple[MeteredCall | None, GuardRefusal | None]:
+        """Return ``(None, None)`` to dispatch unguarded, an admitted call, or a refusal."""
+        ...
+
+
 class ClaudeProxyService:
     """Coordinate request optimization, model routing, token count, and providers."""
 
@@ -226,11 +255,13 @@ class ClaudeProxyService:
         provider_getter: ProviderGetter,
         model_router: ModelRouter | None = None,
         token_counter: TokenCounter = get_token_count,
+        dispatch_guard: DispatchGuard | None = None,
     ):
         self._settings = settings
         self._provider_getter = provider_getter
         self._model_router = model_router or ModelRouter(settings)
         self._token_counter = token_counter
+        self._dispatch_guard = dispatch_guard
 
     def open_router_refs_for(self, claude_model_name: str) -> frozenset[str]:
         """Return the ``open_router`` refs configured for ``claude_model_name``.
@@ -736,8 +767,8 @@ class ClaudeProxyService:
         prior_failures: list[tuple[str, str]] = []
         hop_breakdown: list[dict[str, Any]] = []
         budget_exhausted = False
-        budget_refusal: BudgetSkip | None = None
-        held: Reservation | None = None
+        first_refusal: GuardRefusal | None = None
+        metered: MeteredCall | None = None
         for attempt_index, candidate in enumerate(chain):
             candidate_ref = ModelRef.parse(candidate.provider_model_ref)
             if get_breaker().is_down(candidate_ref, time.monotonic()):
@@ -750,50 +781,30 @@ class ClaudeProxyService:
                 continue
 
             provider = self._provider_getter(candidate.provider_id)
-            budget_config: BudgetConfig | None = None
-            if held is not None:
-                held.release()
-                held = None
-            if is_metered(candidate_ref):
-                budget_config, budget_skip, held = self._judge_budget(
-                    candidate_ref, provider, original_request
+            if metered is not None:
+                metered.release()
+                metered = None
+            if self._dispatch_guard is not None:
+                metered, refusal = self._dispatch_guard.judge(
+                    candidate_ref, provider, original_request, dispatch_id=dispatch_id
                 )
-                if budget_skip is not None:
-                    prior_failures.append((candidate.provider_model_ref, budget_skip.reason))
+                if refusal is not None:
+                    prior_failures.append((candidate.provider_model_ref, refusal.reason))
                     hop_breakdown.append(
                         {
                             "provider_model_ref": candidate.provider_model_ref,
-                            "reason": budget_skip.reason,
+                            "reason": refusal.reason,
                             "elapsed_s": 0.0,
                         }
                     )
-                    on_exhausted = budget_config.on_exhausted if budget_config else "next_hop"
-                    logger.warning(
-                        "proxy_chain_skip_budget",
-                        dispatch_id=dispatch_id,
-                        candidate=candidate.provider_model_ref,
-                        attempt=attempt_index + 1,
-                        chain_length=len(chain),
-                        chain_remaining=len(chain) - attempt_index - 1,
-                        reason=budget_skip.reason,
-                        refusal=budget_skip.message,
-                        on_exhausted=on_exhausted,
-                    )
-                    if on_exhausted == "refuse":
-                        note = refused_sentence(budget_skip.message)
-                        logger.error(
-                            "proxy_chain_budget_refused",
-                            dispatch_id=dispatch_id,
-                            candidate=candidate.provider_model_ref,
-                            reason=budget_skip.reason,
-                            note=note,
-                        )
+                    if refusal.refuse:
                         yield format_error_event(
-                            budget_skip.reason, f"{note} (dispatch_id={dispatch_id})"
+                            refusal.reason,
+                            f"{refusal.stop_message()} (dispatch_id={dispatch_id})",
                         )
                         return
-                    if budget_refusal is None:
-                        budget_refusal = budget_skip
+                    if first_refusal is None:
+                        first_refusal = refusal
                     continue
             limiter = provider.rate_limiter
             if limiter is not None and limiter.is_blocked():
@@ -939,7 +950,6 @@ class ClaudeProxyService:
 
             attempt_latency_s = round(time.monotonic() - attempt_started, 3)
 
-            meter = SpendMeter() if budget_config is not None else None
             if peek.got_content:
                 ref = ModelRef.parse(candidate.provider_model_ref)
                 self._record_completion_outcome(
@@ -953,45 +963,33 @@ class ClaudeProxyService:
                     prior_failures=prior_failures,
                     budget_retry=False,
                 )
-                if budget_refusal is not None:
-                    yield self._fallback_notice(budget_refusal, candidate, dispatch_id=dispatch_id)
+                if first_refusal is not None:
+                    yield first_refusal.fallback_event(
+                        candidate.provider_model_ref, candidate.provider_id, dispatch_id=dispatch_id
+                    )
                 for buffered_chunk in peek.buffered:
-                    if meter is not None:
-                        meter.feed(buffered_chunk)
+                    if metered is not None:
+                        metered.feed(buffered_chunk)
                     yield buffered_chunk
                 async for chunk in stream:
-                    if meter is not None:
-                        meter.feed(chunk)
+                    if metered is not None:
+                        metered.feed(chunk)
                     yield chunk
-                if meter is not None and budget_config is not None:
-                    event = record_metered(
-                        budget_config,
-                        candidate_ref,
-                        meter,
-                        host=candidate_host(provider),
-                        run_id=dispatch_id,
-                    )
+                if metered is not None:
+                    event = metered.finish()
+                    metered = None
                     if event is not None:
                         yield event
-                if held is not None:
-                    held.release()
                 return
 
-            if meter is not None and budget_config is not None:
+            if metered is not None:
                 for buffered_chunk in peek.buffered:
-                    meter.feed(buffered_chunk)
-                record_metered(
-                    budget_config,
-                    candidate_ref,
-                    meter,
-                    host=candidate_host(provider),
-                    run_id=dispatch_id,
-                )
-            if held is not None:
-                held.release()
-                held = None
+                    metered.feed(buffered_chunk)
+                metered.finish()
+                metered = None
 
             if self._settings.budget_retry_enabled and peek.looks_budget_starved:
+                retry_events: list[str] = []
                 retry_peek = await self._retry_with_more_budget(
                     candidate=candidate,
                     attempt_request=attempt_request,
@@ -999,21 +997,8 @@ class ClaudeProxyService:
                     dispatch_id=dispatch_id,
                     attempt_index=attempt_index,
                     deadline=deadline,
-                    budget_config=budget_config,
+                    metering_events=retry_events,
                 )
-                if retry_peek is not None and budget_config is not None:
-                    retry_meter = SpendMeter()
-                    for buffered_chunk in retry_peek.buffered:
-                        retry_meter.feed(buffered_chunk)
-                    retry_event = record_metered(
-                        budget_config,
-                        candidate_ref,
-                        retry_meter,
-                        host=candidate_host(provider),
-                        run_id=dispatch_id,
-                    )
-                else:
-                    retry_event = None
                 if retry_peek is not None and retry_peek.got_content:
                     retry_latency_s = round(time.monotonic() - attempt_started, 3)
                     ref = ModelRef.parse(candidate.provider_model_ref)
@@ -1028,14 +1013,16 @@ class ClaudeProxyService:
                         prior_failures=prior_failures,
                         budget_retry=True,
                     )
-                    if budget_refusal is not None:
-                        yield self._fallback_notice(
-                            budget_refusal, candidate, dispatch_id=dispatch_id
+                    if first_refusal is not None:
+                        yield first_refusal.fallback_event(
+                            candidate.provider_model_ref,
+                            candidate.provider_id,
+                            dispatch_id=dispatch_id,
                         )
                     for buffered_chunk in retry_peek.buffered:
                         yield buffered_chunk
-                    if retry_event is not None:
-                        yield retry_event
+                    for event in retry_events:
+                        yield event
                     return
 
             empty_reason = _classify_empty_peek(peek)
@@ -1067,9 +1054,9 @@ class ClaudeProxyService:
             if strikes:
                 self._trip_breaker(candidate, empty_reason, chain=chain)
 
-        if held is not None:
-            held.release()
-            held = None
+        if metered is not None:
+            metered.release()
+            metered = None
         logger.error(
             "proxy_chain_exhausted",
             dispatch_id=dispatch_id,
@@ -1115,51 +1102,6 @@ class ClaudeProxyService:
             "see proxy logs for the per-attempt outcome)",
         )
 
-    def _judge_budget(
-        self, candidate: ModelRef, provider: BaseProvider, request: MessagesRequest
-    ) -> tuple[BudgetConfig | None, BudgetSkip | None, Reservation | None]:
-        """Read the gateway's budget and judge a metered candidate (SP-ANTHROPIC-BUDGET-GUARD D2).
-
-        A budget configuration that cannot be read refuses the candidate
-        (``budget_ledger_unwritable``): a guard that cannot count does not
-        admit.  An admitted candidate's estimate is held until the caller
-        releases the returned reservation.
-        """
-        try:
-            config = gateway_budget_config(self._settings.breaker_probe_seed_db)
-        except ProviderConfigError as exc:
-            return None, BudgetSkip(reason="budget_ledger_unwritable", message=str(exc)), None
-        skip, reservation = skip_for_budget(
-            candidate, config, request, host=candidate_host(provider)
-        )
-        return config, skip, reservation
-
-    def _fallback_notice(
-        self, refusal: BudgetSkip, candidate: ResolvedModel, *, dispatch_id: str
-    ) -> str:
-        """Name the hop that served after a metered hop was refused, never silently (D3).
-
-        Logs ``budget_exhausted_fallback`` with the figures and returns the
-        ``repoach_metering`` event the review process reads into
-        ``provider.refusal`` / ``provider.served_by`` and its note.
-        """
-        served_by = candidate.provider_model_ref
-        note = fallback_sentence(
-            refusal.message,
-            served_by,
-            subscription=candidate.provider_id in SUBSCRIPTION_PROVIDERS,
-        )
-        state = state_json(refusal.state) if refusal.state is not None else None
-        logger.warning(
-            "budget_exhausted_fallback",
-            dispatch_id=dispatch_id,
-            reason=refusal.reason,
-            served_by=served_by,
-            note=note,
-            budget=state,
-        )
-        return metering_event(refusal=refusal.reason, served_by=served_by, note=note, budget=state)
-
     async def _retry_with_more_budget(
         self,
         *,
@@ -1169,7 +1111,7 @@ class ClaudeProxyService:
         dispatch_id: str,
         attempt_index: int,
         deadline: float,
-        budget_config: BudgetConfig | None = None,
+        metering_events: list[str] | None = None,
     ) -> PeekResult | None:
         """Re-issue a budget-starved candidate once with a larger ``max_tokens``.
 
@@ -1206,26 +1148,24 @@ class ClaudeProxyService:
             if enlarged <= original_max:
                 return None
         retry_request = attempt_request.model_copy(update={"max_tokens": enlarged}, deep=True)
-        retry_hold: Reservation | None = None
-        if budget_config is not None:
-            provider = self._provider_getter(candidate.provider_id)
-            skip, retry_hold = skip_for_budget(
+        metered: MeteredCall | None = None
+        if self._dispatch_guard is not None:
+            metered, refusal = self._dispatch_guard.judge(
                 ModelRef.parse(candidate.provider_model_ref),
-                budget_config,
+                self._provider_getter(candidate.provider_id),
                 retry_request,
-                host=candidate_host(provider),
+                dispatch_id=dispatch_id,
             )
-            if skip is not None:
+            if refusal is not None:
                 logger.warning(
                     "proxy_budget_retry_skipped",
                     dispatch_id=dispatch_id,
                     candidate=candidate.provider_model_ref,
-                    reason=skip.reason,
-                    refusal=skip.message,
+                    reason=refusal.reason,
                 )
                 return None
         try:
-            return await self._dispatch_budget_retry(
+            retry_peek = await self._dispatch_budget_retry(
                 candidate=candidate,
                 retry_request=retry_request,
                 input_tokens=input_tokens,
@@ -1235,9 +1175,18 @@ class ClaudeProxyService:
                 original_max=original_max,
                 enlarged=enlarged,
             )
-        finally:
-            if retry_hold is not None:
-                retry_hold.release()
+        except BaseException:
+            if metered is not None:
+                metered.release()
+            raise
+        if metered is not None:
+            if retry_peek is not None:
+                for buffered_chunk in retry_peek.buffered:
+                    metered.feed(buffered_chunk)
+            event = metered.finish()
+            if event is not None and metering_events is not None:
+                metering_events.append(event)
+        return retry_peek
 
     async def _dispatch_budget_retry(
         self,

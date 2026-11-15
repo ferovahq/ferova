@@ -58,7 +58,6 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from ..core.config import configured_env_value
 from ..core.logging import get_logger
-from ..core.paths import project_root
 from ..core.sqlite_schema_init import ensure_schema_created
 from ..project.config import BudgetOnExhausted, ConfigError
 from ..project.resolve import resolve_project_config
@@ -755,23 +754,6 @@ def key_kind(key: str) -> KeyKind:
     return "unknown"
 
 
-def gateway_key_check(key: str, root: Path | None = None) -> tuple[str, str | None]:
-    """Read the workspace id the gateway sends with ``key`` and say whether the key may boot (D6).
-
-    Args:
-        key: The gateway's Anthropic key.
-        root: The project root whose env layers are read; the current
-            project when None.
-
-    Returns:
-        ``(workspace_id, problem)``: the id (empty when unset) and
-        :data:`USER_KEY_MESSAGE` for a user-level key without one, else None.
-    """
-    workspace_id = (configured_env_value((WORKSPACE_ID_VAR,), root or project_root()) or "").strip()
-    problem = USER_KEY_MESSAGE if key_kind(key) == "user" and not workspace_id else None
-    return workspace_id, problem
-
-
 def require_usable_key(key: str, workspace_id: str) -> None:
     """Refuse a user-level key that has no workspace id to send with it (D6).
 
@@ -808,7 +790,6 @@ __all__ = [
     "estimate_prompt_tokens",
     "exhausted_sentence",
     "fallback_sentence",
-    "gateway_key_check",
     "key_kind",
     "load_budget_config",
     "price_spend",

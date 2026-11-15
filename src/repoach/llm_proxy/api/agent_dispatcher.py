@@ -23,8 +23,8 @@ from typing import Any
 from loguru import logger
 
 from ...llm.capability import CAPABILITY_TO_ALIAS
-from ..routing.budget_gate import METERING_EVENT
 from .models.agent_v1 import (
+    METERING_EVENT,
     AgentError,
     AgentRequest,
     AgentResponse,

@@ -19,7 +19,6 @@ from repoach.providers import prices as prices_module
 from repoach.providers.budget import (
     USER_KEY_MESSAGE,
     WORKSPACE_HEADER,
-    gateway_key_check,
     key_kind,
     reset_budget_process_state,
 )
@@ -109,7 +108,6 @@ def test_user_level_key_without_workspace_id_is_refused_by_name_without_the_key(
     assert str(direct.value) == USER_KEY_MESSAGE
     assert "user-level" in str(direct.value)
 
-    assert gateway_key_check(USER_KEY, clone) == ("", USER_KEY_MESSAGE)
     gateway = _gateway_boot_refusal(monkeypatch, request)
     assert USER_KEY_MESSAGE in gateway
 

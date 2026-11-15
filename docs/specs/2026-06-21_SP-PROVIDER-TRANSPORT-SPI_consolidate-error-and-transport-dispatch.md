@@ -18,7 +18,8 @@ depends_on:                                                  # remaining imports
   - SP-CHAINPILOT-REASONING-WIRE-GENERIC                     # imports providers.openai_generic
   - SP-PROXY-FIRST-BYTE-DEADLINE                             # imports config.settings (SP-PROXY-LOG-CONTENT-GUARD reconciliation)
   - SP-PROVIDER-INIT-DEDUP                                   # imports providers.anthropic_messages + providers.base (SP-BYO-PROVIDERS reconciliation)
-  - SP-ANTHROPIC-BUDGET-GUARD                                # imports providers.budget: the anthropic factory refuses a user-level key without its workspace id
+  - SP-DB-PATH-XDG                                           # imports core.config: the anthropic factory reads REPOACH_ANTHROPIC_WORKSPACE_ID (SP-ANTHROPIC-BUDGET-GUARD D6)
+  - SP-UNIVERSAL-INSTALL                                     # imports core.paths: the project root whose env layers hold that id
 provides_to: []                                              # AUTO-maintained
 
 constraints: {}

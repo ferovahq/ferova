@@ -93,6 +93,20 @@ def _build_generic_anthropic(
     return provider
 
 
+USER_KEY_PREFIX = "sk-ant-usr"
+"""Prefix of a user-level Anthropic key, which needs ``anthropic-workspace-id`` (D6)."""
+
+WORKSPACE_ID_VAR = "REPOACH_ANTHROPIC_WORKSPACE_ID"
+
+USER_KEY_MESSAGE = (
+    "anthropic key is user-level: set REPOACH_ANTHROPIC_WORKSPACE_ID or use a workspace key"
+)
+"""Kept here rather than imported from :mod:`repoach.providers.budget`: the gateway's
+transport layer imports nothing from the client-side providers package, whose
+specs already depend on it; ``tests/unit/test_anthropic_key_kind.py`` pins this
+copy, through the gateway's own answer, to ``repoach.providers.budget.USER_KEY_MESSAGE``."""
+
+
 def _create_anthropic(config: ProviderConfig, _settings: Settings) -> BaseProvider:
     """The metered Messages API: a user-level key boots only with its workspace id (D6).
 
@@ -101,12 +115,13 @@ def _create_anthropic(config: ProviderConfig, _settings: Settings) -> BaseProvid
             ``REPOACH_ANTHROPIC_WORKSPACE_ID`` is unset; the message names
             the kind, never a character of the key.
     """
+    from repoach.core.config import configured_env_value
+    from repoach.core.paths import project_root
     from repoach.llm_proxy.providers.anthropic_messages import AnthropicMessagesTransport
-    from repoach.providers.budget import gateway_key_check
 
-    workspace_id, problem = gateway_key_check(config.api_key)
-    if problem is not None:
-        raise AuthenticationError(problem)
+    workspace_id = (configured_env_value((WORKSPACE_ID_VAR,), project_root()) or "").strip()
+    if config.api_key.startswith(USER_KEY_PREFIX) and not workspace_id:
+        raise AuthenticationError(USER_KEY_MESSAGE)
     descriptor = PROVIDER_DESCRIPTORS["anthropic"]
     return AnthropicMessagesTransport(
         config,

@@ -11,7 +11,7 @@ owns:
   code: [src/repoach/llm_proxy/api/services.py]
   resources: []
 
-depends_on: [SP-PROXY-FIRST-BYTE-DEADLINE, SP-PROXY-STATE-PERSIST, SP-PROVIDER-INIT-DEDUP, SP-ANTHROPIC-BUDGET-GUARD, SP-UNIVERSAL-PROVIDERS]
+depends_on: [SP-PROXY-FIRST-BYTE-DEADLINE, SP-PROXY-STATE-PERSIST, SP-PROVIDER-INIT-DEDUP]
 provides_to: []
 
 constraints: {}
