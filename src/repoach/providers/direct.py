@@ -122,6 +122,14 @@ class MeteredChatTransport(GenericOpenAIProvider):
         return body
 
 
+def _maybe_billed(exc: BaseException) -> bool:
+    """False when the upstream refused the call with an error status (nothing produced, nothing billed)."""
+    if isinstance(exc, (ProviderAuthError, ProviderRequestError, BudgetRefusedError)):
+        return False
+    status = getattr(exc, "status", None)
+    return not (isinstance(status, int) and 400 <= status < 500)
+
+
 class _LoopThread:
     """One daemon thread running the event loop every direct call shares."""
 
@@ -279,6 +287,10 @@ class DirectProvider:
         budget = self._admit(model, messages_request, max_tokens)
         try:
             return self._call(capability, model, messages_request, budget)
+        except BaseException as exc:
+            if budget is not None and _maybe_billed(exc):
+                self._record_upper_bound(budget[0], model, messages_request, max_tokens)
+            raise
         finally:
             if budget is not None:
                 budget[1].release()
@@ -378,6 +390,35 @@ class DirectProvider:
         return Metering(
             cost_usd=str(row.cost_usd), price_source=row.price_source, budget=state_json(state)
         )
+
+    def _record_upper_bound(
+        self, config: BudgetConfig, model: str, messages_request: Any, max_tokens: int
+    ) -> None:
+        """Record a metered call that failed after it was sent at its upper bound.
+
+        A timeout, an interrupt or a reply past its cap leaves the real
+        usage unknown; the call may have produced up to ``max_tokens``.
+        """
+        prompt = messages_request.model_dump_json(include={"system", "messages", "tools"})
+        row = price_spend(
+            host=self._host(),
+            model=model,
+            input_tokens=estimate_prompt_tokens(len(prompt)),
+            output_tokens=int(getattr(messages_request, "max_tokens", None) or max_tokens),
+            cache_read_tokens=0,
+            cache_write_tokens=0,
+            on=datetime.now(UTC).date(),
+            run_id=current_run_id(),
+        )
+        row = row.model_copy(
+            update={"price_source": f"{row.price_source}; upper bound, call failed after send"}
+        )
+        try:
+            record_spend(config, row)
+        except BudgetRefusedError as exc:
+            _log.error("direct_provider.budget_record_failed", reason=exc.reason, model=model)
+            return
+        _log.warning("direct_provider.budget_recorded_upper_bound", model=model)
 
     def _stream(self, messages_request: Any) -> Coroutine[Any, Any, dict[str, Any]]:
         """Return the coroutine that streams one request and aggregates it."""

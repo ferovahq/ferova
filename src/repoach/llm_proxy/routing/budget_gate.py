@@ -165,10 +165,13 @@ class SpendMeter:
     A transport yields whole events or single lines, so the text is kept
     and split on blank lines; every count takes the largest value seen on
     ``message_start`` or ``message_delta``, as ``aggregate_sse_stream`` does.
+    ``completed`` turns True on ``message_stop`` or a ``message_delta``
+    carrying a ``stop_reason``: only then are the counts final.
     """
 
     def __init__(self) -> None:
         self._pending = ""
+        self.completed = False
         self.input = 0
         self.output = 0
         self.cache_read = 0
@@ -200,6 +203,13 @@ class SpendMeter:
             if not isinstance(data, dict):
                 continue
             usage: Any = None
+            delta = data.get("delta")
+            if data.get("type") == "message_stop" or (
+                data.get("type") == "message_delta"
+                and isinstance(delta, dict)
+                and delta.get("stop_reason")
+            ):
+                self.completed = True
             if data.get("type") == "message_start":
                 usage = (data.get("message") or {}).get("usage")
             elif data.get("type") == "message_delta" or "usage" in data:
@@ -278,9 +288,12 @@ class MeteredCall:
     """A metered candidate the guard admitted: its estimate is held until :meth:`finish`.
 
     The chain walk feeds every chunk the candidate's stream yields, then
-    calls :meth:`finish`, which records the real usage, releases the hold
-    and returns the ``repoach_metering`` event to send; :meth:`release`
-    alone is for a call abandoned before it finished.
+    calls :meth:`finish` on every exit of the walk: a complete stream is
+    recorded from its real usage, an incomplete one at its upper bound
+    (:func:`record_upper_bound`); the hold is released either way and the
+    ``repoach_metering`` event returned.  :meth:`release` alone is for a
+    call its upstream refused with an error status (nothing was produced,
+    nothing is billed).  Both are idempotent.
     """
 
     def __init__(
@@ -291,25 +304,44 @@ class MeteredCall:
         *,
         host: str,
         dispatch_id: str,
+        prompt_tokens: int,
+        max_tokens: int,
     ) -> None:
         self._config = config
         self._candidate = candidate
         self._reservation = reservation
         self._host = host
         self._dispatch_id = dispatch_id
+        self._prompt_tokens = prompt_tokens
+        self._max_tokens = max_tokens
         self._meter = SpendMeter()
+        self._settled = False
 
     def feed(self, chunk: str | bytes) -> None:
         """Read the usage one chunk of the candidate's stream reports."""
         self._meter.feed(chunk)
 
     def finish(self) -> str | None:
-        """Record what the call used, release its hold and return its metering event."""
+        """Record what the call used (once), release its hold and return its metering event."""
+        if self._settled:
+            return None
+        self._settled = True
         try:
-            return record_metered(
+            self._meter.close()
+            if self._meter.completed:
+                return record_metered(
+                    self._config,
+                    self._candidate,
+                    self._meter,
+                    host=self._host,
+                    run_id=self._dispatch_id,
+                )
+            return record_upper_bound(
                 self._config,
                 self._candidate,
                 self._meter,
+                prompt_tokens=self._prompt_tokens,
+                max_tokens=self._max_tokens,
                 host=self._host,
                 run_id=self._dispatch_id,
             )
@@ -317,7 +349,8 @@ class MeteredCall:
             self._reservation.release()
 
     def release(self) -> None:
-        """Release the hold without recording (the call never produced a stream)."""
+        """Release the hold unrecorded: the upstream refused the call with an error status."""
+        self._settled = True
         self._reservation.release()
 
 
@@ -404,9 +437,76 @@ class BudgetDispatchGuard:
         if reservation is None:
             return None, None
         return (
-            MeteredCall(config, candidate, reservation, host=host, dispatch_id=dispatch_id),
+            MeteredCall(
+                config,
+                candidate,
+                reservation,
+                host=host,
+                dispatch_id=dispatch_id,
+                prompt_tokens=request_prompt_tokens(request),
+                max_tokens=int(
+                    getattr(request, "max_tokens", None) or ANTHROPIC_DEFAULT_MAX_TOKENS
+                ),
+            ),
             None,
         )
+
+
+def record_upper_bound(
+    config: BudgetConfig,
+    candidate: ModelRef,
+    meter: SpendMeter,
+    *,
+    prompt_tokens: int,
+    max_tokens: int,
+    host: str,
+    run_id: str,
+) -> str | None:
+    """Record a metered call whose stream ended incomplete at its upper bound.
+
+    A client that disconnected, a cancelled walk, an upstream that failed
+    mid-stream or a peek that timed out leave the real usage unknown: the
+    call may have produced up to ``max_tokens``.  The row takes the real
+    prompt count when the stream reported one (else the estimate), the
+    output at ``max(seen, max_tokens)``, and says so in its ``price_source``.
+
+    Returns:
+        The ``repoach_metering`` event, None when the row could not be
+        written (logged; the next call is refused).
+    """
+    meter.close()
+    try:
+        row = price_spend(
+            host=host,
+            model=candidate.model,
+            input_tokens=meter.input or prompt_tokens,
+            output_tokens=max(meter.output, max_tokens),
+            cache_read_tokens=meter.cache_read,
+            cache_write_tokens=meter.cache_write,
+            on=datetime.now(UTC).date(),
+            run_id=run_id,
+        )
+        row = row.model_copy(
+            update={"price_source": f"{row.price_source}; upper bound, stream incomplete"}
+        )
+        state = record_spend(config, row)
+    except BudgetRefusedError as exc:
+        logger.error(
+            "budget_record_failed candidate={} reason={} message={}",
+            f"{candidate.provider_id}/{candidate.model}",
+            exc.reason,
+            str(exc)[:300],
+        )
+        return None
+    logger.warning(
+        "budget_recorded_upper_bound candidate={} cost_usd={} run_id={}",
+        f"{candidate.provider_id}/{candidate.model}",
+        str(row.cost_usd),
+        run_id,
+    )
+    return metering_event(
+        cost_usd=str(row.cost_usd), price_source=row.price_source, budget=state_json(state)
+    )
 
 
 def metering_event(**fields: Any) -> str:
@@ -427,6 +527,7 @@ __all__ = [
     "is_metered",
     "metering_event",
     "record_metered",
+    "record_upper_bound",
     "request_prompt_tokens",
     "skip_for_budget",
 ]

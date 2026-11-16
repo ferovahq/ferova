@@ -35,6 +35,8 @@ from repoach.providers.budget import (
     render_budget_line,
     reset_budget_process_state,
 )
+from repoach.providers.direct import DirectProvider
+from repoach.providers.errors import GatewayTransportError, ProviderRequestError
 from repoach.providers.prices import ANTHROPIC_HOST, PRICES_READ_ON, price_row
 from tests.provider_fakes import FakeAnthropicServer, messages_stream
 from tests.unit.test_provider_select import PROVIDER_ENV
@@ -242,3 +244,35 @@ def test_a_total_reached_through_the_gateway_refuses_a_direct_call_on_the_same_f
         with pytest.raises(BudgetExhaustedError):
             AgentLoop(capability=CapabilityTier.SONNET, max_tokens=1).run_oneshot("x")
     assert server.requests == []
+
+
+def test_a_direct_call_that_fails_after_it_was_sent_is_recorded_at_its_upper_bound(
+    clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("REPOACH_BUDGET_USD", "5")
+    monkeypatch.setenv("REPOACH_TRANSPORT_RETRY_WINDOW_S", "0")
+
+    def timed_out(*_args: object, **_kwargs: object) -> None:
+        raise GatewayTransportError("anthropic: no answer within 30s")
+
+    monkeypatch.setattr(DirectProvider, "_call", timed_out)
+    with FakeAnthropicServer(text="never") as server:
+        monkeypatch.setenv("REPOACH_ANTHROPIC_BASE_URL", server.base_url)
+        with pytest.raises(GatewayTransportError):
+            AgentLoop(capability=CapabilityTier.SONNET, max_tokens=500).run_oneshot("x")
+    config = load_budget_config(clone, tmp_path / "review.db")
+    (row,) = recent_spend(config)
+    assert row.output == 500
+    assert row.price_source.endswith("upper bound, call failed after send")
+
+
+def test_a_direct_call_the_upstream_refused_is_not_recorded(
+    clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("REPOACH_BUDGET_USD", "5")
+    with FakeAnthropicServer(status=400) as server:
+        monkeypatch.setenv("REPOACH_ANTHROPIC_BASE_URL", server.base_url)
+        with pytest.raises(ProviderRequestError):
+            AgentLoop(capability=CapabilityTier.SONNET, max_tokens=500).run_oneshot("x")
+    assert len(server.requests) == 1
+    assert recent_spend(load_budget_config(clone, tmp_path / "review.db")) == []

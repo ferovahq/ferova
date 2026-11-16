@@ -8,6 +8,7 @@ a review.  No network, no key, no spend.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import AsyncIterator, Iterator
@@ -22,10 +23,22 @@ from loguru import logger
 
 from repoach.core import config as core_config
 from repoach.llm_proxy.api.app import create_app
+from repoach.llm_proxy.api.model_router import ResolvedModel
+from repoach.llm_proxy.api.models.anthropic import Message as AnthropicMessage
+from repoach.llm_proxy.api.models.anthropic import MessagesRequest
+from repoach.llm_proxy.api.services import ClaudeProxyService
+from repoach.llm_proxy.config.settings import Settings as ProxySettings
 from repoach.llm_proxy.config.settings import get_settings
 from repoach.llm_proxy.providers.base import BaseProvider, ProviderConfig
+from repoach.llm_proxy.providers.exceptions import UpstreamStatusError
 from repoach.llm_proxy.routing import reset_breaker
-from repoach.providers.budget import budget_state, load_budget_config, reset_budget_process_state
+from repoach.llm_proxy.routing.budget_gate import BudgetDispatchGuard, request_prompt_tokens
+from repoach.providers.budget import (
+    budget_state,
+    load_budget_config,
+    recent_spend,
+    reset_budget_process_state,
+)
 from tests.unit.test_universal_install import _repo
 
 SINCE = date(2026, 11, 15)
@@ -223,3 +236,225 @@ def test_metered_total_keeps_counting_after_the_fallback(
     assert third["metering"]["refusal"] == "budget_exhausted"
     config = load_budget_config(gateway["repo"], gateway["state_db"])
     assert budget_state(config).spent_usd == cost
+
+
+class StreamingToolProvider(BaseProvider):
+    """Starts a tool call (so the peek hands the stream over), then ends as ``mode`` says.
+
+    ``complete`` finishes the stream; ``hang`` waits forever after the tool
+    call starts (a client disconnect or a cancel ends it); ``fail`` raises
+    mid-stream; ``silent`` never sends a first byte (the peek times out).
+    """
+
+    SUPPORTS_NATIVE_TOOLS: bool = True
+
+    def __init__(self, mode: str) -> None:
+        super().__init__(ProviderConfig(api_key="x"))
+        self.mode = mode
+        self.requests = 0
+        self.started = asyncio.Event()
+
+    async def cleanup(self) -> None:
+        return None
+
+    async def stream_response(
+        self, request: Any, input_tokens: int = 0, *, request_id: str | None = None
+    ) -> AsyncIterator[str]:
+        self.requests += 1
+        if self.mode == "silent":
+            await asyncio.sleep(3600)
+        yield _sse(
+            "message_start",
+            {
+                "type": "message_start",
+                "message": {
+                    "id": "m",
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [],
+                    "model": str(request.model),
+                    "stop_reason": None,
+                    "usage": {"input_tokens": 1000, "output_tokens": 1},
+                },
+            },
+        )
+        yield _sse(
+            "content_block_start",
+            {
+                "type": "content_block_start",
+                "index": 0,
+                "content_block": {"type": "tool_use", "id": "t", "name": "read", "input": {}},
+            },
+        )
+        self.started.set()
+        if self.mode == "hang":
+            await asyncio.sleep(3600)
+        if self.mode == "fail":
+            raise RuntimeError("upstream dropped the stream mid-way")
+        yield _sse("content_block_stop", {"type": "content_block_stop", "index": 0})
+        yield _sse(
+            "message_delta",
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": "tool_use"},
+                "usage": {"output_tokens": 50},
+            },
+        )
+        yield _sse("message_stop", {"type": "message_stop"})
+
+
+def _walk_service(
+    gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch, provider: BaseProvider
+) -> ClaudeProxyService:
+    monkeypatch.setenv("REPOACH_BUDGET_USD", "100")
+    settings = ProxySettings(_env_file=None)
+    monkeypatch.setattr(settings, "first_byte_deadline_s", 0.2)
+    monkeypatch.setattr(settings, "breaker_state_persist_enabled", False)
+    return ClaudeProxyService(
+        settings=settings,
+        provider_getter=lambda _provider_id: provider,
+        token_counter=lambda *_args, **_kwargs: 0,
+        dispatch_guard=BudgetDispatchGuard(str(gateway["state_db"])),
+    )
+
+
+def _walk(service: ClaudeProxyService) -> AsyncIterator[str]:
+    request = MessagesRequest(
+        model="claude-opus-4",
+        max_tokens=1000,
+        messages=[AnthropicMessage(role="user", content="review")],
+    )
+    chain = [
+        ResolvedModel(
+            original_model="claude-opus-4",
+            provider_id="anthropic",
+            provider_model="claude-opus-5-5",
+            provider_model_ref="anthropic/claude-opus-5-5",
+        )
+    ]
+    return service._stream_with_failover(request, chain, input_tokens=5)
+
+
+def _rows(gateway: dict[str, Any]) -> list[Any]:
+    return recent_spend(load_budget_config(gateway["repo"], gateway["state_db"]))
+
+
+UPPER_BOUND_COST = Decimal(1000 * 4 + 1000 * 20) / Decimal(1_000_000)
+"""The real prompt (1000 tokens) and ``max_tokens`` (1000) of output at Opus 5.5 prices."""
+
+
+def test_a_complete_metered_stream_is_recorded_from_its_usage(
+    gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _walk_service(gateway, monkeypatch, StreamingToolProvider("complete"))
+
+    async def drain() -> list[str]:
+        return [chunk async for chunk in _walk(service)]
+
+    chunks = asyncio.run(drain())
+    assert any("repoach_metering" in chunk for chunk in chunks)
+    (row,) = _rows(gateway)
+    assert (row.input, row.output) == (1000, 50)
+    assert "upper bound" not in row.price_source
+
+
+def test_a_client_disconnect_mid_stream_still_records_the_spend(
+    gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _walk_service(gateway, monkeypatch, StreamingToolProvider("complete"))
+
+    async def disconnect() -> None:
+        stream = _walk(service)
+        await stream.__anext__()
+        await stream.aclose()
+
+    asyncio.run(disconnect())
+    (row,) = _rows(gateway)
+    assert (row.input, row.output) == (1000, 1000)
+    assert row.cost_usd == UPPER_BOUND_COST
+    assert row.price_source.endswith("upper bound, stream incomplete")
+
+
+def test_a_cancelled_walk_still_records_the_spend(
+    gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = StreamingToolProvider("hang")
+    service = _walk_service(gateway, monkeypatch, provider)
+
+    async def cancel() -> None:
+        async def consume() -> None:
+            async for _chunk in _walk(service):
+                pass
+
+        task = asyncio.create_task(consume())
+        await provider.started.wait()
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(cancel())
+    (row,) = _rows(gateway)
+    assert (row.input, row.output) == (request_prompt_tokens_of_the_walk(), 1000)
+    assert row.price_source.endswith("upper bound, stream incomplete")
+
+
+def test_an_upstream_error_mid_stream_still_records_the_spend(
+    gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _walk_service(gateway, monkeypatch, StreamingToolProvider("fail"))
+
+    async def drain() -> list[str]:
+        return [chunk async for chunk in _walk(service)]
+
+    chunks = asyncio.run(drain())
+    assert any("chain_exhausted" in chunk for chunk in chunks)
+    (row,) = _rows(gateway)
+    assert row.output == 1000
+    assert row.price_source.endswith("upper bound, stream incomplete")
+
+
+def test_a_peek_timeout_still_records_the_spend(
+    gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _walk_service(gateway, monkeypatch, StreamingToolProvider("silent"))
+
+    async def drain() -> list[str]:
+        return [chunk async for chunk in _walk(service)]
+
+    chunks = asyncio.run(drain())
+    assert any("chain_exhausted" in chunk for chunk in chunks)
+    (row,) = _rows(gateway)
+    assert row.input == request_prompt_tokens_of_the_walk()
+    assert row.price_source.endswith("upper bound, stream incomplete")
+
+
+def test_an_upstream_error_status_records_nothing(
+    gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hop the upstream refused with a status produced nothing: no row, the hold released."""
+
+    class Refusing(StreamingToolProvider):
+        async def stream_response(
+            self, request: Any, input_tokens: int = 0, *, request_id: str | None = None
+        ) -> AsyncIterator[str]:
+            raise UpstreamStatusError(400)
+            yield ""
+
+    service = _walk_service(gateway, monkeypatch, Refusing("complete"))
+
+    async def drain() -> list[str]:
+        return [chunk async for chunk in _walk(service)]
+
+    asyncio.run(drain())
+    assert _rows(gateway) == []
+
+
+def request_prompt_tokens_of_the_walk() -> int:
+    """The prompt estimate of :func:`_walk`'s request: the peek timed out before any usage."""
+    request = MessagesRequest(
+        model="claude-opus-4",
+        max_tokens=1000,
+        messages=[AnthropicMessage(role="user", content="review")],
+    )
+    return request_prompt_tokens(request)

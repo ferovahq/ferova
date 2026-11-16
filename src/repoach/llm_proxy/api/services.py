@@ -205,10 +205,10 @@ class MeteredCall(Protocol):
         """Read one chunk of the candidate's stream."""
 
     def finish(self) -> str | None:
-        """Record the call and return one SSE event to send after its stream, if any."""
+        """Record the call (once) and return one SSE event to send after its stream, if any."""
 
     def release(self) -> None:
-        """Abandon the call without recording it."""
+        """Drop the call unrecorded: its upstream refused it with an error status."""
 
 
 class GuardRefusal(Protocol):
@@ -222,6 +222,36 @@ class GuardRefusal(Protocol):
 
     def fallback_event(self, served_by: str, provider_id: str, *, dispatch_id: str) -> str:
         """The SSE event naming the hop that served after this refusal."""
+
+
+def _refused_before_generation(exc: BaseException) -> bool:
+    """True for an upstream 4xx: the provider refused the request, produced nothing, billed nothing.
+
+    Every other exit (a timeout, a 5xx, a reply past its cap, a dropped
+    connection) may have produced tokens and is recorded at its upper bound.
+    """
+    if isinstance(exc, OutputCapExceededError):
+        return False
+    status = getattr(exc, "status_code", None)
+    return isinstance(status, int) and 400 <= status < 500
+
+
+class _MeteredSlot:
+    """The metered call in flight in one chain walk, settled on every exit of the walk."""
+
+    def __init__(self) -> None:
+        self.call: MeteredCall | None = None
+
+    def settle(self) -> str | None:
+        """Record the call in flight, if any, and return its metering event."""
+        call, self.call = self.call, None
+        return call.finish() if call is not None else None
+
+    def release_unbilled(self) -> None:
+        """Drop the call in flight unrecorded: its upstream answered an error status, nothing ran."""
+        call, self.call = self.call, None
+        if call is not None:
+            call.release()
 
 
 class DispatchGuard(Protocol):
@@ -686,6 +716,33 @@ class ClaudeProxyService:
         *,
         input_tokens: int,
     ) -> AsyncIterator[str]:
+        """Walk ``chain`` (:meth:`_walk_chain`), settling a metered call on every exit.
+
+        A client that disconnects, a cancelled task, an upstream that fails
+        mid-stream or a peek that times out leaves the walk without the
+        call's normal finish; the ``finally`` here records it all the same
+        (SP-ANTHROPIC-BUDGET-GUARD D2): a call whose stream ended
+        incomplete is recorded at its upper-bound estimate.
+        """
+        slot = _MeteredSlot()
+        walk = self._walk_chain(original_request, chain, input_tokens=input_tokens, slot=slot)
+        try:
+            async for chunk in walk:
+                yield chunk
+        finally:
+            try:
+                await walk.aclose()
+            finally:
+                slot.settle()
+
+    async def _walk_chain(
+        self,
+        original_request: MessagesRequest,
+        chain: list[ResolvedModel],
+        *,
+        input_tokens: int,
+        slot: _MeteredSlot,
+    ) -> AsyncIterator[str]:
         """Iterate ``chain`` until a candidate provider yields real content.
 
         For each candidate the dispatcher peeks at the head of the SSE
@@ -768,7 +825,6 @@ class ClaudeProxyService:
         hop_breakdown: list[dict[str, Any]] = []
         budget_exhausted = False
         first_refusal: GuardRefusal | None = None
-        metered: MeteredCall | None = None
         for attempt_index, candidate in enumerate(chain):
             candidate_ref = ModelRef.parse(candidate.provider_model_ref)
             if get_breaker().is_down(candidate_ref, time.monotonic()):
@@ -781,11 +837,9 @@ class ClaudeProxyService:
                 continue
 
             provider = self._provider_getter(candidate.provider_id)
-            if metered is not None:
-                metered.release()
-                metered = None
+            slot.settle()
             if self._dispatch_guard is not None:
-                metered, refusal = self._dispatch_guard.judge(
+                slot.call, refusal = self._dispatch_guard.judge(
                     candidate_ref, provider, original_request, dispatch_id=dispatch_id
                 )
                 if refusal is not None:
@@ -920,6 +974,8 @@ class ClaudeProxyService:
             except Exception as exc:
                 attempt_latency_s = round(time.monotonic() - attempt_started, 3)
                 last_error = exc
+                if _refused_before_generation(exc):
+                    slot.release_unbilled()
                 primary_reason = _classify_failover_reason(exc)
                 strikes = primary_reason not in NO_TRIP_REASONS
                 prior_failures.append((candidate.provider_model_ref, primary_reason))
@@ -968,25 +1024,22 @@ class ClaudeProxyService:
                         candidate.provider_model_ref, candidate.provider_id, dispatch_id=dispatch_id
                     )
                 for buffered_chunk in peek.buffered:
-                    if metered is not None:
-                        metered.feed(buffered_chunk)
+                    if slot.call is not None:
+                        slot.call.feed(buffered_chunk)
                     yield buffered_chunk
                 async for chunk in stream:
-                    if metered is not None:
-                        metered.feed(chunk)
+                    if slot.call is not None:
+                        slot.call.feed(chunk)
                     yield chunk
-                if metered is not None:
-                    event = metered.finish()
-                    metered = None
-                    if event is not None:
-                        yield event
+                event = slot.settle()
+                if event is not None:
+                    yield event
                 return
 
-            if metered is not None:
+            if slot.call is not None:
                 for buffered_chunk in peek.buffered:
-                    metered.feed(buffered_chunk)
-                metered.finish()
-                metered = None
+                    slot.call.feed(buffered_chunk)
+            slot.settle()
 
             if self._settings.budget_retry_enabled and peek.looks_budget_starved:
                 retry_events: list[str] = []
@@ -1054,9 +1107,7 @@ class ClaudeProxyService:
             if strikes:
                 self._trip_breaker(candidate, empty_reason, chain=chain)
 
-        if metered is not None:
-            metered.release()
-            metered = None
+        slot.settle()
         logger.error(
             "proxy_chain_exhausted",
             dispatch_id=dispatch_id,
@@ -1177,7 +1228,7 @@ class ClaudeProxyService:
             )
         except BaseException:
             if metered is not None:
-                metered.release()
+                metered.finish()
             raise
         if metered is not None:
             if retry_peek is not None:
