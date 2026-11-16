@@ -22,6 +22,18 @@ GATEWAY_TOKEN_VAR = "REPOACH_ANTHROPIC_AUTH_TOKEN"
 """Gateway mode: the gateway's shared secret."""
 
 DIRECT_KEY_VARS: tuple[str, ...] = ("REPOACH_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY")
+
+BUDGET_USD_VAR = "REPOACH_BUDGET_USD"
+
+BUDGET_VARS: tuple[str, ...] = (
+    BUDGET_USD_VAR,
+    "REPOACH_BUDGET_SINCE",
+    "REPOACH_BUDGET_WARN_RATIO",
+    "REPOACH_BUDGET_ON_EXHAUSTED",
+    "REPOACH_BUDGET_DB_PATH",
+    "REPOACH_ANTHROPIC_WORKSPACE_ID",
+)
+"""The metered-budget settings (SP-ANTHROPIC-BUDGET-GUARD) a loopback gateway receives with the key."""
 """The Anthropic key: read in-process in ``anthropic`` mode, else handed to a loopback gateway."""
 
 PROVIDER_VAR = "REPOACH_PROVIDER"
@@ -172,5 +184,14 @@ CI_VARIABLES: tuple[CiVariable, ...] = (
         for name in MODEL_VARS
     ),
     CiVariable(name=GATEWAY_PORT_VAR, group="model", purpose="direct mode: loopback port"),
+    CiVariable(
+        name=BUDGET_USD_VAR,
+        group="model",
+        purpose="direct and anthropic modes: metered budget in USD (0 or unset refuses the run)",
+    ),
+    *(
+        CiVariable(name=name, group="model", purpose="direct and anthropic modes: metered budget")
+        for name in BUDGET_VARS[1:]
+    ),
 )
 """Every variable ``repoach ci review`` reads, in display order."""

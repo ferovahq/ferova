@@ -38,6 +38,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
+from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from pathlib import Path
 from typing import Literal
@@ -47,7 +48,7 @@ from pydantic import BaseModel, ConfigDict
 
 from ..core.logging import get_logger
 from ..forge import ForgeError, WriteRefusal
-from ..project.config import ForgeName
+from ..project.config import ConfigError, ForgeName, load_project_config
 from ..providers.errors import NO_PROVIDER_MESSAGE
 from ..providers.select import PRESETS, provider_credential_names, provider_needs_key
 from .context import (
@@ -60,6 +61,7 @@ from .context import (
 )
 from .gateway import GatewayHandle, GatewayStartError
 from .variables import (
+    BUDGET_USD_VAR,
     DIRECT_KEY_VARS,
     FORCE_VAR,
     GATEWAY_TOKEN_VAR,
@@ -678,6 +680,50 @@ def interpret_review(
     )
 
 
+METERED_MODES: tuple[PlannedProviderMode, ...] = ("direct", "anthropic")
+"""Modes whose every review call is a metered Anthropic call (SP-ANTHROPIC-BUDGET-GUARD)."""
+
+BUDGET_UNSET_MESSAGE = (
+    "REPOACH_BUDGET_USD unset for an anthropic chain: the metered budget defaults to 0 and "
+    "refuses every call, so the review would end ERROR -- set REPOACH_BUDGET_USD (USD) and "
+    "REPOACH_BUDGET_SINCE (YYYY-MM-DD) in the job"
+)
+
+
+def metered_budget_problem(plan: CiReviewPlan, env: Mapping[str, str]) -> str | None:
+    """Refuse, before anything runs, a metered job whose budget is unset or zero.
+
+    The ``direct`` mode's loopback gateway and the ``anthropic`` mode's
+    in-process provider admit every call against the budget; with none
+    set every call is refused and the review ends ``ERROR`` after the job
+    has spent its time. ``REPOACH_BUDGET_USD`` counts in both modes; the
+    ``anthropic`` mode also reads ``[budget].usd`` from the checkout's
+    ``repoach.toml`` (the gateway runs from a temporary directory and
+    reads none).
+
+    Returns:
+        :data:`BUDGET_UNSET_MESSAGE` (or the invalid value named), None
+        when the budget is above zero or the mode is not metered.
+    """
+    if plan.provider_mode not in METERED_MODES:
+        return None
+    raw = env_value(env, BUDGET_USD_VAR)
+    if raw is None and plan.provider_mode == "anthropic":
+        try:
+            raw = load_project_config(Path.cwd()).budget.usd
+        except ConfigError as exc:
+            return f"{BUDGET_UNSET_MESSAGE} ({exc})"
+    if raw is None:
+        return BUDGET_UNSET_MESSAGE
+    try:
+        amount = Decimal(raw.strip())
+    except InvalidOperation:
+        return f"{BUDGET_USD_VAR}={raw!r} is not an amount in USD -- {BUDGET_UNSET_MESSAGE}"
+    if not amount.is_finite() or amount <= 0:
+        return BUDGET_UNSET_MESSAGE
+    return None
+
+
 def run_ci_review(
     plan: CiReviewPlan,
     env: Mapping[str, str],
@@ -712,6 +758,9 @@ def run_ci_review(
         "provider_mode": plan.provider_mode,
         "provider": plan.provider_name or plan.provider_mode,
     }
+    budget_problem = metered_budget_problem(plan, env)
+    if budget_problem is not None:
+        return finish(Outcome.CONFIG_ERROR, budget_problem, strict=plan.strict, **common)
     if plan.mode == "post" and plan.forge == "gitlab" and not bot_username:
         return finish(
             Outcome.CONFIG_ERROR,

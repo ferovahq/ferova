@@ -33,7 +33,7 @@ from pydantic import BaseModel, ConfigDict
 from ..core.logging import get_logger
 from ..providers.select import ANTHROPIC_MODELS
 from .context import env_value
-from .variables import DIRECT_KEY_VARS, GATEWAY_PORT_VAR, PASSTHROUGH_VARS
+from .variables import BUDGET_VARS, DIRECT_KEY_VARS, GATEWAY_PORT_VAR, PASSTHROUGH_VARS
 
 _log = get_logger(__name__)
 
@@ -89,11 +89,18 @@ def gateway_env(env: Mapping[str, str], *, port: int, auth_token: str) -> dict[s
         auth_token: The per-job shared secret.
 
     Returns:
-        The environment for ``python -m repoach.llm_proxy``.
+        The environment for ``python -m repoach.llm_proxy``, with the
+        metered-budget settings (:data:`~repoach.ci_entry.variables.BUDGET_VARS`)
+        the job sets: the gateway runs from a temporary directory and reads
+        no ``repoach.toml``.
     """
     child = {name: env[name] for name in PASSTHROUGH_VARS if name in env}
     key_name = next(name for name in DIRECT_KEY_VARS if env_value(env, name) is not None)
     child["REPOACH_ANTHROPIC_API_KEY"] = env[key_name].strip()
+    for name in BUDGET_VARS:
+        value = env_value(env, name)
+        if value is not None:
+            child[name] = value
     child["REPOACH_PROXY_HOST"] = LOOPBACK_HOST
     child["REPOACH_PROXY_PORT"] = str(port)
     child["REPOACH_ANTHROPIC_AUTH_TOKEN"] = auth_token

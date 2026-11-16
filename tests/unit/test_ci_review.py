@@ -61,7 +61,10 @@ GATEWAY_VARS: dict[str, str] = {
     "REPOACH_ANTHROPIC_AUTH_TOKEN": "gateway-secret",
 }
 
-DIRECT_VARS: dict[str, str] = {"REPOACH_ANTHROPIC_API_KEY": "sk-ant-secret"}
+DIRECT_VARS: dict[str, str] = {
+    "REPOACH_ANTHROPIC_API_KEY": "sk-ant-secret",
+    "REPOACH_BUDGET_USD": "108",
+}
 
 
 GITLAB_CREDENTIALS: dict[str, str] = {
@@ -662,6 +665,34 @@ class TestInProcessProviders:
         env = fake.review_envs[0]
         assert env["REPOACH_ANTHROPIC_API_KEY"] == "sk-ant-secret"
         assert env["REPOACH_PROVIDER"] == "anthropic"
+
+    @pytest.mark.parametrize("budget", [None, "0", "nope"])
+    @pytest.mark.parametrize("provider", [None, "anthropic"])
+    def test_a_metered_job_without_a_budget_is_refused_by_name_before_it_runs(
+        self,
+        budget: str | None,
+        provider: str | None,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """SP-ANTHROPIC-BUDGET-GUARD: a budget of 0 refuses every metered call, so the job says so first."""
+        monkeypatch.chdir(tmp_path)
+        env = {**GITLAB_ENV, "REPOACH_ANTHROPIC_API_KEY": "sk-ant-secret"}
+        if budget is not None:
+            env["REPOACH_BUDGET_USD"] = budget
+        if provider is not None:
+            env["REPOACH_PROVIDER"] = provider
+        fake = FakeRun()
+        report = _run(env, fake)
+        assert report.outcome == Outcome.CONFIG_ERROR
+        assert "REPOACH_BUDGET_USD unset for an anthropic chain" in report.reason
+        assert fake.review_envs == [] and fake.gateway_envs == []
+
+    def test_the_budget_reaches_the_loopback_gateway(self) -> None:
+        env = {**GITLAB_ENV, **DIRECT_VARS, "REPOACH_BUDGET_SINCE": "2026-11-15"}
+        child = gateway_env(env, port=9999, auth_token="per-job")
+        assert (child["REPOACH_BUDGET_USD"], child["REPOACH_BUDGET_SINCE"]) == ("108", "2026-11-15")
+        assert "REPOACH_GITLAB_TOKEN" not in child
 
     def test_anthropic_without_a_key_is_a_named_skip(self) -> None:
         report = _run({**GITLAB_ENV, "REPOACH_PROVIDER": "anthropic"}, FakeRun())
