@@ -479,16 +479,29 @@ def _judge(
     on: date,
     hold: bool,
 ) -> Reservation:
+    """Judge one call against the total and the held estimates, read under one lock.
+
+    The total is read and the decision taken while :data:`_PENDING_LOCK`
+    is held: a call recorded and released by another thread in between
+    would otherwise drop out of both the total read before its row and
+    the holds read after its release.  A release takes the same lock, and
+    a call's row is written before its hold is released, so it is always
+    counted at least once.
+    """
     try:
         estimate = estimate_call_usd(
             host=host, model=model, prompt_tokens=prompt_tokens, max_tokens=max_tokens, on=on
         )
         _require_writable(config)
-        state = budget_state(config)
     except BudgetRefusedError as exc:
         _log.warning("budget_refused", reason=exc.reason, model=model, message=str(exc)[:300])
         raise
     with _PENDING_LOCK:
+        try:
+            state = budget_state(config)
+        except BudgetRefusedError as exc:
+            _log.warning("budget_refused", reason=exc.reason, model=model, message=str(exc)[:300])
+            raise
         held = _PENDING.get(config.db_path, Decimal(0))
         if state.spent_usd + held + estimate > state.budget_usd:
             refused = True

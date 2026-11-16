@@ -7,6 +7,8 @@ like ``api.anthropic.com``; no real key, no real spend.
 
 from __future__ import annotations
 
+import threading
+import time
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -20,11 +22,13 @@ from repoach.llm.capability import CapabilityTier
 from repoach.llm_proxy.core.anthropic.tokens import ENCODER
 from repoach.llm_proxy.routing.budget_gate import SpendMeter, record_metered
 from repoach.llm_proxy.routing.refs import ModelRef
+from repoach.providers import budget as budget_module
 from repoach.providers import prices as prices_module
 from repoach.providers.budget import (
     BudgetConfig,
     BudgetExhaustedError,
     BudgetLedgerUnwritableError,
+    BudgetState,
     SpendRow,
     admit,
     budget_state,
@@ -33,6 +37,7 @@ from repoach.providers.budget import (
     recent_spend,
     record_spend,
     render_budget_line,
+    reserve,
     reset_budget_process_state,
 )
 from repoach.providers.direct import DirectProvider
@@ -276,3 +281,46 @@ def test_a_direct_call_the_upstream_refused_is_not_recorded(
             AgentLoop(capability=CapabilityTier.SONNET, max_tokens=500).run_oneshot("x")
     assert len(server.requests) == 1
     assert recent_spend(load_budget_config(clone, tmp_path / "review.db")) == []
+
+
+def test_a_call_recorded_and_released_during_a_judgement_is_still_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The total is read under the hold lock, so another call's record-then-release cannot slip between.
+
+    On the threaded direct route a reviewer's call can be recorded and
+    its hold released while another reviewer's call is being judged: read
+    outside the lock, the judged call saw neither the row nor the hold and
+    was admitted past the budget.
+    """
+    reset_budget_process_state()
+    on = datetime.now(UTC).date()
+    config = _config(tmp_path, "1")
+    in_flight = reserve(
+        config, host=ANTHROPIC_HOST, model=MODEL, prompt_tokens=0, max_tokens=60_000, on=on
+    )
+    real_state = budget_module.budget_state
+    judging = threading.get_ident()
+    raced = threading.Event()
+
+    def record_and_release() -> None:
+        _spend(config, "0.60")
+        in_flight.release()
+
+    def state_while_another_call_finishes(cfg: BudgetConfig) -> BudgetState:
+        stale = real_state(cfg)
+        if threading.get_ident() == judging and not raced.is_set():
+            raced.set()
+            other = threading.Thread(target=record_and_release)
+            other.start()
+            other.join(timeout=0.5)
+        return stale
+
+    monkeypatch.setattr(budget_module, "budget_state", state_while_another_call_finishes)
+    with pytest.raises(BudgetExhaustedError):
+        reserve(config, host=ANTHROPIC_HOST, model=MODEL, prompt_tokens=0, max_tokens=50_000, on=on)
+    monkeypatch.setattr(budget_module, "budget_state", real_state)
+    deadline = time.monotonic() + 5
+    while budget_state(config).spent_usd < Decimal("0.60") and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert budget_state(config).spent_usd == Decimal("0.6")
