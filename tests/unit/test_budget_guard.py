@@ -24,6 +24,7 @@ from repoach.llm_proxy.routing.budget_gate import SpendMeter, record_metered
 from repoach.llm_proxy.routing.refs import ModelRef
 from repoach.providers import budget as budget_module
 from repoach.providers import prices as prices_module
+from repoach.providers import usage as usage_module
 from repoach.providers.budget import (
     BudgetConfig,
     BudgetExhaustedError,
@@ -43,6 +44,7 @@ from repoach.providers.budget import (
 from repoach.providers.direct import DirectProvider
 from repoach.providers.errors import GatewayTransportError, ProviderRequestError
 from repoach.providers.prices import ANTHROPIC_HOST, PRICES_READ_ON, price_row
+from repoach.providers.usage import record_call, run_budget_json, usage_run
 from tests.provider_fakes import FakeAnthropicServer, messages_stream
 from tests.unit.test_provider_select import PROVIDER_ENV
 from tests.unit.test_universal_install import _repo
@@ -324,3 +326,24 @@ def test_a_call_recorded_and_released_during_a_judgement_is_still_counted(
     while budget_state(config).spent_usd < Decimal("0.60") and time.monotonic() < deadline:
         time.sleep(0.01)
     assert budget_state(config).spent_usd == Decimal("0.6")
+
+
+def test_a_refusal_reaches_the_run_even_when_its_ledger_row_cannot_be_built(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unbuildable(*_args: object, **_kwargs: object) -> None:
+        raise ValueError("row cannot be built")
+
+    monkeypatch.setattr(usage_module, "_build_row", unbuildable)
+    state = budget_state(_config(tmp_path, "1"))
+    refusal = BudgetExhaustedError(
+        "budget exhausted: 0.00 of 1.00 USD since 2026-11-15", state=state
+    )
+    with usage_run("review pr", 1) as run:
+        assert (
+            record_call(object(), CapabilityTier.OPUS, None, duration_s=0.1, error=refusal) is None
+        )
+    (event,) = run.budget_snapshot()
+    assert event.refusal == "budget_exhausted"
+    assert run_budget_json(run)["provider"]["refusal"] == "budget_exhausted"
+    assert not run.recorded

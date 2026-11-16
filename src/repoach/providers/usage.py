@@ -403,6 +403,10 @@ def record_call(
 ) -> UsageRow | None:
     """Record one provider call: price it, attach it to the current run, write it.
 
+    What the budget guard said about the call (its cost, a refusal, the
+    hop that served instead) is attached to the run first, so a row that
+    cannot be built never loses it.
+
     Never raises into the call path: a response the ledger cannot read
     (``usage_ledger.record_failed``) or a ledger it cannot write
     (``usage_ledger.write_failed``) is logged as a warning once per
@@ -421,6 +425,10 @@ def record_call(
         could not be built.
     """
     run = _RUN.get()
+    if run is not None:
+        event = _budget_event(response, error)
+        if event is not None:
+            run.add_budget_event(event)
     try:
         row = _build_row(client, capability, response, duration_s=duration_s, error=error, run=run)
     except (AttributeError, TypeError, ValueError) as exc:
@@ -435,9 +443,6 @@ def record_call(
         return None
     if run is not None:
         run.add(row)
-        event = _budget_event(response, error)
-        if event is not None:
-            run.add_budget_event(event)
     try:
         write_row(row, db_path or _ledger_path())
     except (OSError, SQLAlchemyError, AttributeError, TypeError, ValueError) as exc:
