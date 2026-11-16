@@ -42,6 +42,7 @@ from repoach.providers.budget import (
     BudgetRefusedError,
     BudgetState,
     Reservation,
+    admit,
     estimate_prompt_tokens,
     fallback_sentence,
     load_budget_config,
@@ -49,6 +50,7 @@ from repoach.providers.budget import (
     record_spend,
     refusal_head,
     refused_sentence,
+    render_budget_line,
     reserve,
     state_json,
 )
@@ -396,6 +398,10 @@ class BudgetRefusal:
 class BudgetDispatchGuard:
     """The budget guard as the chain walk sees it: one :meth:`judge` per candidate.
 
+    :meth:`preview_headers` says the same before the stream starts, for a
+    ``/v1/messages`` client that reads headers rather than the
+    ``repoach_metering`` event.
+
     The dispatch service takes it as an injected collaborator (its
     ``dispatch_guard``), so the dispatch layer imports nothing of the
     budget: the composition root (``llm_proxy.api.routes``) wires it.
@@ -450,6 +456,59 @@ class BudgetDispatchGuard:
             ),
             None,
         )
+
+    def preview_headers(
+        self, candidates: list[tuple[ModelRef, Any]], request: Any
+    ) -> dict[str, str]:
+        """Judge the chain's first metered hop without holding anything; return the headers saying it.
+
+        ``x-repoach-budget-refusal`` (the reason), ``x-repoach-budget-note``
+        (the figures, then ``next hop not taken`` or the hop expected to
+        serve) and ``x-repoach-budget-next-hop`` when a metered hop would
+        be refused; ``x-repoach-budget`` (the budget line) when it would be
+        admitted; nothing for a chain with no metered hop.  The walk may
+        still differ (another call can land in between); the walk's own
+        ``repoach_metering`` event names what actually served.
+        """
+        for index, (candidate, provider) in enumerate(candidates):
+            if not is_metered(candidate):
+                continue
+            try:
+                config = gateway_budget_config(self._state_db)
+            except ProviderConfigError as exc:
+                return {
+                    "x-repoach-budget-refusal": REFUSAL_LEDGER_UNWRITABLE,
+                    "x-repoach-budget-note": _ascii(str(exc)[:300]),
+                }
+            max_tokens = int(getattr(request, "max_tokens", None) or ANTHROPIC_DEFAULT_MAX_TOKENS)
+            try:
+                state = admit(
+                    config,
+                    host=candidate_host(provider),
+                    model=candidate.model,
+                    prompt_tokens=request_prompt_tokens(request),
+                    max_tokens=max_tokens,
+                    on=datetime.now(UTC).date(),
+                )
+            except BudgetRefusedError as exc:
+                head = refusal_head(exc)
+                later = [
+                    f"{ref.provider_id}/{ref.model}"
+                    for ref, _provider in candidates[index + 1 :]
+                    if not is_metered(ref)
+                ]
+                if config.on_exhausted == "refuse" or not later:
+                    return {
+                        "x-repoach-budget-refusal": exc.reason,
+                        "x-repoach-budget-note": _ascii(refused_sentence(head)),
+                    }
+                return {
+                    "x-repoach-budget-refusal": exc.reason,
+                    "x-repoach-budget-note": _ascii(f"{head}; next hop: {later[0]}"),
+                    "x-repoach-budget-next-hop": later[0],
+                }
+            return {"x-repoach-budget": render_budget_line(state, warn_ratio=config.warn_ratio)}
+        return {}
 
 
 def record_upper_bound(
@@ -507,6 +566,11 @@ def record_upper_bound(
     return metering_event(
         cost_usd=str(row.cost_usd), price_source=row.price_source, budget=state_json(state)
     )
+
+
+def _ascii(text: str) -> str:
+    """A header value: ASCII only, one line."""
+    return text.encode("ascii", errors="replace").decode("ascii").replace("\n", " ")
 
 
 def metering_event(**fields: Any) -> str:

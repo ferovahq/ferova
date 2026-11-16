@@ -458,3 +458,55 @@ def request_prompt_tokens_of_the_walk() -> int:
         messages=[AnthropicMessage(role="user", content="review")],
     )
     return request_prompt_tokens(request)
+
+
+def _messages(context: dict[str, Any]) -> Any:
+    app = create_app()
+    with TestClient(app) as client:
+        app.state.provider_registry = FakeRegistry(
+            {"anthropic": context["metered"], "claude_code": context["tail"]}
+        )
+        return client.post(
+            "/v1/messages",
+            json={
+                "model": "claude-opus-4-20250514",
+                "max_tokens": 1000,
+                "messages": [{"role": "user", "content": "review"}],
+            },
+            headers={"x-api-key": "test-token"},
+        )
+
+
+def test_a_messages_client_reads_the_fallback_in_the_response_headers(
+    gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("REPOACH_BUDGET_USD", "0.001")
+    response = _messages(gateway)
+    assert response.status_code == 200, response.text
+    assert response.headers["x-repoach-budget-refusal"] == "budget_exhausted"
+    assert response.headers["x-repoach-budget-next-hop"] == "claude_code/opus"
+    assert response.headers["x-repoach-budget-note"].startswith(
+        f"budget exhausted: 0.00 of 0.00 USD since {SINCE.isoformat()}; next hop: claude_code/opus"
+    )
+    assert "subscription answer" in response.text
+    assert gateway["metered"].requests == 0
+
+
+def test_a_messages_client_reads_the_budget_line_when_the_hop_is_admitted(
+    gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("REPOACH_BUDGET_USD", "100")
+    response = _messages(gateway)
+    assert response.headers["x-repoach-budget"].startswith("spent 0.00 / 100.00 USD")
+    assert "x-repoach-budget-refusal" not in response.headers
+    assert "metered answer" in response.text
+
+
+def test_refuse_names_the_end_of_the_chain_in_the_headers(
+    gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("REPOACH_BUDGET_USD", "0.001")
+    monkeypatch.setenv("REPOACH_BUDGET_ON_EXHAUSTED", "refuse")
+    response = _messages(gateway)
+    assert response.headers["x-repoach-budget-note"].endswith("; next hop not taken")
+    assert gateway["tail"].requests == 0

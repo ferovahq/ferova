@@ -275,6 +275,12 @@ class DispatchGuard(Protocol):
         """Return ``(None, None)`` to dispatch unguarded, an admitted call, or a refusal."""
         ...
 
+    def preview_headers(
+        self, candidates: list[tuple[ModelRef, BaseProvider]], request: MessagesRequest
+    ) -> dict[str, str]:
+        """Judge the chain without holding anything and say it in response headers."""
+        ...
+
 
 class ClaudeProxyService:
     """Coordinate request optimization, model routing, token count, and providers."""
@@ -292,6 +298,35 @@ class ClaudeProxyService:
         self._model_router = model_router or ModelRouter(settings)
         self._token_counter = token_counter
         self._dispatch_guard = dispatch_guard
+
+    def _guard_headers(
+        self, chain: list[ResolvedModel], request: MessagesRequest
+    ) -> dict[str, str]:
+        """The guard's verdict on the chain, as response headers, before the stream starts.
+
+        A ``/v1/messages`` client reads the headers, not the
+        ``repoach_metering`` event: a metered hop the budget refuses is
+        named there (``x-repoach-budget-refusal``, ``x-repoach-budget-note``,
+        ``x-repoach-budget-next-hop``), else the budget line
+        (``x-repoach-budget``).  A provider that cannot be built is left to
+        the chain walk, which reports it as it always did.
+        """
+        if self._dispatch_guard is None:
+            return {}
+        candidates: list[tuple[ModelRef, BaseProvider]] = []
+        for candidate in chain:
+            ref = ModelRef.parse(candidate.provider_model_ref)
+            try:
+                provider = self._provider_getter(candidate.provider_id)
+            except ProviderError as exc:
+                logger.warning(
+                    "proxy_guard_headers_skipped",
+                    candidate=candidate.provider_model_ref,
+                    error_type=type(exc).__name__,
+                )
+                return {}
+            candidates.append((ref, provider))
+        return self._dispatch_guard.preview_headers(candidates, request)
 
     def open_router_refs_for(self, claude_model_name: str) -> frozenset[str]:
         """Return the ``open_router`` refs configured for ``claude_model_name``.
@@ -407,6 +442,7 @@ class ClaudeProxyService:
                     "X-Accel-Buffering": "no",
                     "Cache-Control": "no-cache",
                     "Connection": "keep-alive",
+                    **self._guard_headers(chain, request_data),
                 },
             )
 
