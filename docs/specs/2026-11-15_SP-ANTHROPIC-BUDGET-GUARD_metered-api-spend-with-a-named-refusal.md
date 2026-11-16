@@ -128,12 +128,16 @@ configured in USD.
   budget of 0 (the default) means every metered call is refused: the
   owner states a budget before the key spends. `repoach doctor` says
   which it is.
-- D5. Price rows for the four current ids (F6) are added to
-  `prices.py` with `read_on` set to the day they are read from the
-  vendor page; `PRICES_READ_ON` moves to that day. A metered model with
-  no row is refused before dispatch with `unpriced_model`, since a
-  guard cannot sum what it cannot price (F5 makes this the state of
-  every current model today).
+- D5. Price rows for three current ids (F6), `claude-opus-5-5`,
+  `claude-sonnet-5-5` and `claude-fable-5-1`, are added to `prices.py`
+  with `read_on` set to the day they are read from the vendor page;
+  `PRICES_READ_ON` moves to that day. `claude-haiku-5-5` gets no row:
+  the vendor page lists no cache prices for it (F6), so it stays
+  refused by name with `unpriced_model` until it is priced (owner
+  decision 2026-11-16; no live review lens uses an Anthropic haiku). A
+  metered model with no row is refused before dispatch with
+  `unpriced_model`, since a guard cannot sum what it cannot price (F5
+  makes this the state of every current model today).
 - D6. Key kind. A key beginning with `sk-ant-usr` is a user-level key
   (F2) and needs `anthropic-workspace-id`. When
   `REPOACH_ANTHROPIC_WORKSPACE_ID` is set, every direct and gateway
@@ -159,8 +163,10 @@ The owner's key is behind the reviews; `repoach budget` answers what
 it has spent since the date he chose and what is left; a review that
 would cross the line finishes on the subscription and says so, with the
 figures, in the comment on the merge request and in `review-gate.json`;
-no review ever ran on a provider the report does not name; and the
-gateway's `/health` shows the ratio before anyone has to ask.
+no review ever ran on a provider the report does not name; the
+gateway's `/health` shows the ratio before anyone has to ask; and
+`claude-haiku-5-5` is refused by name (`unpriced_model`) until the
+vendor lists its cache prices and a row is written for it.
 
 ## Easy solution rejected
 
@@ -190,7 +196,7 @@ call too when both read the same database file.
 - G1: `anthropic_spend` exists in the gateway state database and beside the direct provider's ledger; every metered call writes one row with `host`, `model`, `input`, `output`, `cache_read`, `cache_write`, `cost_usd`, `price_source`, `day`, `run_id`.
 - G2: a call whose estimate would cross the budget is refused before dispatch with `budget_exhausted`, the total and the budget in the message; a metered model with no price row is refused with `unpriced_model`.
 - G3: on `budget_exhausted` the chain continues to its `claude_code` tail by default and the fallback is named in the log, the review JSON (`provider.served_by`, `provider.refusal`), the stderr line and the archive comment with the sentence of D3; `[budget].on_exhausted = refuse` ends the review `ERROR` with the same figures instead. Neither outcome is ever silent.
-- G4: the four current Anthropic ids are priced at the vendor's list price, each row citing its page and day; `PRICES_READ_ON` is that day; the stale rule is unchanged.
+- G4: three current Anthropic ids (`claude-opus-5-5`, `claude-sonnet-5-5`, `claude-fable-5-1`) are priced at the vendor's list price, each row citing its page and day; `PRICES_READ_ON` is that day; the stale rule is unchanged; `claude-haiku-5-5` is refused by name with `unpriced_model` until it is priced.
 - G5: `repoach budget`, `/health` and `chain-status` print the budget line of D7; the review report prints the review's cost and the running total.
 - G6: a user-level key is refused by name unless `REPOACH_ANTHROPIC_WORKSPACE_ID` is set, in which case the header travels on every call; no log or error carries a key character.
 - G7: a budget of 0 refuses every metered call; `repoach doctor` names the setting.
@@ -287,7 +293,7 @@ estimated call by call, each admitted, each recorded from the real
 | `tests/unit/test_budget_gate_dispatch.py::test_gateway_skips_anthropic_candidate_for_budget_exhausted_and_falls_to_the_subscription_named` | default: reason recorded, `claude_code/<tier>` dispatched, log line `budget_exhausted_fallback`, `served_by` names it | serve without naming |
 | `::test_refuse_setting_exhausts_the_chain_with_the_figures` | `on_exhausted=refuse` → chain exhausted, `claude_code` not dispatched | fall through |
 | `::test_metered_total_keeps_counting_after_the_fallback` | the next metered call after a fallback is still judged against the same total | reset the total |
-| `tests/unit/test_prices_current_models.py::test_four_current_anthropic_ids_are_priced_and_dated` | the rows of F6 exist, `read_on == PRICES_READ_ON`, `price_row` answers | drop the `claude-fable-5-1` row |
+| `tests/unit/test_prices_current_models.py::test_current_anthropic_ids_are_priced_and_dated` | the three rows of D5 exist, `read_on == PRICES_READ_ON`, `price_row` answers | drop the `claude-fable-5-1` row |
 | `::test_unpriced_model_is_refused_not_dispatched` | D5 | dispatch and record cost None |
 | `tests/unit/test_anthropic_key_kind.py::test_user_level_key_without_workspace_id_is_refused_by_name_without_the_key` | the message holds `user-level` and no key character | print the prefix |
 | `::test_workspace_header_travels_when_the_id_is_set` | the fake transport sees `anthropic-workspace-id` | send it only on the first call |
@@ -325,7 +331,7 @@ flowchart TD
 
 ## Acceptance Criteria
 - [ ] AC1: `pytest -q tests/unit/test_budget_guard.py tests/unit/test_budget_gate_dispatch.py` → green: refusal before dispatch with the figures, upper-bound estimate, real usage recorded, budget 0 refuses, warn once, gateway skip and named next hop. Today (`5354767`): the files do not exist and `grep -rn budget_exhausted src/` → 0.
-- [ ] AC2: `pytest -q tests/unit/test_prices_current_models.py tests/unit/test_anthropic_key_kind.py` → green: four priced ids, unpriced refused, user-level key refused by name, header sent when the id is set. Today: `price_row("api.anthropic.com", "claude-opus-5-5", on=date.today())` → `None`.
+- [ ] AC2: `pytest -q tests/unit/test_prices_current_models.py tests/unit/test_anthropic_key_kind.py` → green: three priced ids, `claude-haiku-5-5` refused as `unpriced_model`, user-level key refused by name, header sent when the id is set. Today: `price_row("api.anthropic.com", "claude-opus-5-5", on=date.today())` → `None`.
 - [ ] AC3: `pytest -q tests/integration/test_budget_exhausted_names_the_refusal.py` → green: `ERROR` with the line in JSON and archive comment.
 - [ ] AC4: `repoach arch check --base origin/develop` → `edge-honesty: ok`.
 - [ ] AC5: `docs/merge_gate.md` gains a `budget exhausted` row in its refusal table and `README.md:51` names the budget variables next to the key.
