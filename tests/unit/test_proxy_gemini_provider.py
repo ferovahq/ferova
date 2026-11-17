@@ -45,13 +45,15 @@ def test_gemini_descriptor_registered_and_buildable(monkeypatch: pytest.MonkeyPa
     assert custom_provider._base_url == "http://127.0.0.1:9009/v1beta/openai"
 
 
-def test_gemini_api_key_precedence_repoach_then_gemini_then_google(
+def test_gemini_api_key_precedence_repoach_then_gemini_never_google(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """AC2: Settings resolves REPOACH_GEMINI_API_KEY > GEMINI_API_KEY > GOOGLE_API_KEY."""
+    """AC2: REPOACH_GEMINI_API_KEY > GEMINI_API_KEY; GOOGLE_API_KEY is never read."""
     _clean_gemini_env(monkeypatch)
-    monkeypatch.setenv("GOOGLE_API_KEY", "from-google")
-    assert Settings(_env_file=None).gemini_api_key == "from-google"
+    monkeypatch.setenv("GOOGLE_API_KEY", "unrelated-google-cloud-key")
+    assert Settings(_env_file=None).gemini_api_key == ""
+    with pytest.raises(AuthenticationError, match="GEMINI_API_KEY"):
+        create_provider("gemini", Settings(_env_file=None))
 
     monkeypatch.setenv("GEMINI_API_KEY", "from-gemini")
     assert Settings(_env_file=None).gemini_api_key == "from-gemini"
