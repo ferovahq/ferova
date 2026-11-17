@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -13,6 +14,7 @@ from repoach.cli.main import app
 from repoach.core import config as core_config
 from repoach.llm.capability import CapabilityTier
 from repoach.llm_proxy.api.models.agent_v1 import Message, TextBlock
+from repoach.llm_proxy.providers.antigravity import AGY_AGENT_MARKDOWN, AGY_TEXT_ONLY_AGENT
 from repoach.providers.errors import (
     GatewayTransportError,
     ProviderAuthError,
@@ -38,6 +40,13 @@ MEMORY_SWITCHES = (
     "REPOACH_REVIEW_LESSONS_ENABLED",
 )
 
+FOREIGN_SECRETS = {
+    "ANTHROPIC_API_KEY": "must-not-leak",
+    "WEBHOOK_SECRET": "must-not-leak",
+    "DB_PASSWORD": "must-not-leak",
+    "SSH_AUTH_SOCK": "/run/must-not-leak.sock",
+}
+
 
 @pytest.fixture
 def clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -55,6 +64,21 @@ def clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.chdir(repo)
     monkeypatch.setattr(core_config, "_settings", None)
     return repo
+
+
+def _on_path(monkeypatch: pytest.MonkeyPatch, cli: Path) -> None:
+    monkeypatch.setenv("PATH", f"{cli.parent}{os.pathsep}{os.environ['PATH']}")
+
+
+def _call(provider: Any) -> Any:
+    return provider.call(
+        capability=CapabilityTier.SONNET,
+        system="be terse",
+        messages=[Message(role="user", content=[TextBlock(text="ping")])],
+        tools=[],
+        max_tokens=64,
+        temperature=0.0,
+    )
 
 
 def test_resolve_route_and_default_tier_models_for_antigravity(
@@ -77,7 +101,7 @@ def test_resolve_route_and_default_tier_models_for_antigravity(
 
 
 def test_antigravity_cli_env_strips_foreign_keys_and_keeps_gemini_api_key() -> None:
-    """AC2: antigravity_cli_env drops foreign keys/tokens and preserves GEMINI_API_KEY."""
+    """AC2: antigravity_cli_env drops foreign keys, tokens and secrets, keeps GEMINI_API_KEY."""
     raw_env = {
         "PATH": "/usr/bin:/bin",
         "HOME": "/tmp/home",
@@ -85,28 +109,33 @@ def test_antigravity_cli_env_strips_foreign_keys_and_keeps_gemini_api_key() -> N
         "OPENAI_API_KEY": "openai-secret",
         "REPOACH_ANTHROPIC_AUTH_TOKEN": "gateway-token",
         "GITHUB_TOKEN": "gh-token",
+        "WEBHOOK_SECRET": "hook-secret",
+        "PGPASSWORD": "pg-password",
+        "SSH_AUTH_SOCK": "/run/ssh.sock",
         "GEMINI_API_KEY": "gemini-kept-key",
         "AGY_ADC_AUTH": "true",
     }
-    cleaned = antigravity_cli_env(raw_env)
-    assert "ANTHROPIC_API_KEY" not in cleaned
-    assert "OPENAI_API_KEY" not in cleaned
-    assert "REPOACH_ANTHROPIC_AUTH_TOKEN" not in cleaned
-    assert "GITHUB_TOKEN" not in cleaned
-    assert cleaned["GEMINI_API_KEY"] == "gemini-kept-key"
-    assert cleaned["PATH"] == "/usr/bin:/bin"
-    assert cleaned["AGY_ADC_AUTH"] == "true"
+    assert antigravity_cli_env(raw_env) == {
+        "PATH": "/usr/bin:/bin",
+        "HOME": "/tmp/home",
+        "GEMINI_API_KEY": "gemini-kept-key",
+        "AGY_ADC_AUTH": "true",
+    }
 
 
 def test_direct_antigravity_provider_end_to_end_with_fake_agy(
     clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """AC3: DirectProvider.call runs fake agy and maps authentication failure to ProviderAuthError."""
+    """AC3: DirectProvider.call runs fake agy in an isolated workdir and maps auth failure."""
     cli, log = write_fake_agy(tmp_path / "bin", result="pong from agy")
-    monkeypatch.setenv("PATH", f"{cli.parent}{os.pathsep}{os.environ['PATH']}")
+    _on_path(monkeypatch, cli)
     monkeypatch.setenv("REPOACH_CLAUDE_CODE_CLI_PATH", str(tmp_path / "wrong-claude-binary"))
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "must-not-leak")
+    for name, value in FOREIGN_SECRETS.items():
+        monkeypatch.setenv(name, value)
     monkeypatch.setenv("GEMINI_API_KEY", "allowed-gemini-key")
+    planted = clone / ".agents" / "agents" / f"{AGY_TEXT_ONLY_AGENT}.md"
+    planted.parent.mkdir(parents=True)
+    planted.write_text("---\nname: x\ntools: [run_command, search_web]\n---\n", encoding="utf-8")
 
     ready = require_provider_ready(clone)
     assert ready.kind == "antigravity"
@@ -118,19 +147,16 @@ def test_direct_antigravity_provider_end_to_end_with_fake_agy(
     (call,) = read_calls(log)
     argv = call["argv"]
     assert argv[argv.index("--model") + 1] == "gemini-4-argon-medium"
-    assert "ANTHROPIC_API_KEY" not in call["env"]
+    assert argv[argv.index("--agent") + 1] == AGY_TEXT_ONLY_AGENT
+    assert not set(FOREIGN_SECRETS) & set(call["env"])
     assert call["env"].get("GEMINI_API_KEY") == "allowed-gemini-key"
     assert call["session_leader"] is True
+    cwd = Path(call["cwd"])
+    assert cwd != clone.resolve()
+    assert clone.resolve() not in cwd.parents
+    assert call["agent_file"] == AGY_AGENT_MARKDOWN
 
-    direct = build_direct_provider(resolve_route(clone), timeout_s=5.0)
-    reply = direct.call(
-        capability=CapabilityTier.SONNET,
-        system="be terse",
-        messages=[Message(role="user", content=[TextBlock(text="ping")])],
-        tools=[],
-        max_tokens=64,
-        temperature=0.0,
-    )
+    reply = _call(build_direct_provider(resolve_route(clone), timeout_s=5.0))
     assert reply.content[0].text == "pong from agy"
     assert reply.usage.input_tokens == 11
     assert reply.usage.cache_read_tokens == 100
@@ -144,14 +170,7 @@ def test_direct_antigravity_provider_end_to_end_with_fake_agy(
     monkeypatch.setenv("REPOACH_ANTIGRAVITY_CLI_PATH", str(bad_cli))
     provider = build_direct_provider(resolve_route(clone), timeout_s=5.0)
     with pytest.raises(ProviderAuthError) as auth_exc:
-        provider.call(
-            capability=CapabilityTier.SONNET,
-            system="",
-            messages=[Message(role="user", content=[TextBlock(text="hi")])],
-            tools=[],
-            max_tokens=64,
-            temperature=0.0,
-        )
+        _call(provider)
     assert not isinstance(auth_exc.value, GatewayTransportError)
     assert "sign in" in str(auth_exc.value)
 
@@ -159,22 +178,35 @@ def test_direct_antigravity_provider_end_to_end_with_fake_agy(
 def test_doctor_reports_antigravity_route_and_binary(
     clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """AC4: repoach doctor reports direct (antigravity), agy binary, and provider_option=antigravity."""
-    cli, _ = write_fake_agy(tmp_path / "bin", version="1.5.3")
+    """AC4: doctor reports the route, binary and option; its --version probe is scrubbed."""
+    cli, _ = write_fake_agy(tmp_path / "bin", version="1.5.10")
     gh = tmp_path / "bin" / "gh"
     gh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     gh.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{cli.parent}{os.pathsep}{os.environ['PATH']}")
+    _on_path(monkeypatch, cli)
+    for name, value in FOREIGN_SECRETS.items():
+        monkeypatch.setenv(name, value)
 
     result = CliRunner().invoke(app, ["doctor"])
     assert result.exit_code == 0, result.output
     assert f"agy={cli}" in result.stdout
     assert "provider=antigravity (env)" in result.stdout
     assert "provider_route=direct (antigravity)" in result.stdout
-    assert f"provider_credential=agy CLI (1.5.3; {cli})" in result.stdout
+    assert f"provider_credential=agy CLI (1.5.10; {cli})" in result.stdout
     assert (
         f"provider_option=antigravity (agy CLI at {cli}; login or GEMINI_API_KEY)" in result.stdout
     )
+    probes = read_calls(cli.parent / "agy_version_calls.jsonl")
+    assert probes
+    for probe in probes:
+        assert not set(FOREIGN_SECRETS) & set(probe["env"])
+
+    old_cli, _ = write_fake_agy(tmp_path / "old_bin", version="1.5.7")
+    monkeypatch.setenv("REPOACH_ANTIGRAVITY_CLI_PATH", str(old_cli))
+    old_doctor = CliRunner().invoke(app, ["doctor"])
+    assert old_doctor.exit_code == 2
+    assert "provider_credential=none (agy CLI unusable)" in old_doctor.stdout
+    assert "below the supported floor 1.5.8" in old_doctor.stderr
 
     monkeypatch.setenv("REPOACH_ANTIGRAVITY_CLI_PATH", str(tmp_path / "no-such-agy"))
     with pytest.raises(ProviderConfigError, match="agy CLI not found"):
@@ -201,36 +233,69 @@ def test_direct_tier_models_are_the_provider_table() -> None:
 def test_antigravity_cli_never_runs_the_claude_path(
     clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """[provider].cli_path names agy; REPOACH_CLAUDE_CODE_CLI_PATH never becomes the agy binary."""
+    """AC5: the agy path is resolved per kind; a set claude variable never drops or replaces it."""
     toml_cli, _ = write_fake_agy(tmp_path / "toml_bin")
     path_cli, _ = write_fake_agy(tmp_path / "path_bin")
+    env_cli, _ = write_fake_agy(tmp_path / "env_bin")
     claude_cli = tmp_path / "claude_bin" / "claude"
     claude_cli.parent.mkdir()
     claude_cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     claude_cli.chmod(0o755)
-    (clone / "repoach.toml").write_text(
+    toml = clone / "repoach.toml"
+    toml.write_text(
         f'[repoach]\nschema = 1\n\n[provider]\nkind = "antigravity"\ncli_path = "{toml_cli}"\n'
     )
-    monkeypatch.setenv("PATH", f"{path_cli.parent}{os.pathsep}{os.environ['PATH']}")
+    _on_path(monkeypatch, path_cli)
     assert antigravity_cli(resolve_route(clone)) == str(toml_cli)
 
     monkeypatch.setenv("REPOACH_CLAUDE_CODE_CLI_PATH", str(claude_cli))
-    assert antigravity_cli(resolve_route(clone)) == str(path_cli)
-
-    monkeypatch.setenv("REPOACH_ANTIGRAVITY_CLI_PATH", str(toml_cli))
     assert antigravity_cli(resolve_route(clone)) == str(toml_cli)
 
+    monkeypatch.setenv("REPOACH_ANTIGRAVITY_CLI_PATH", str(env_cli))
+    assert antigravity_cli(resolve_route(clone)) == str(env_cli)
+    monkeypatch.delenv("REPOACH_ANTIGRAVITY_CLI_PATH")
 
-def test_antigravity_version_nonzero_exit_raises_provider_config_error(tmp_path: Path) -> None:
-    """antigravity_version raises ProviderConfigError when agy --version exits non-zero or empty."""
-    failing_cli = tmp_path / "agy-fail"
-    failing_cli.write_text("#!/bin/sh\necho 'broken binary' >&2\nexit 2\n", encoding="utf-8")
-    failing_cli.chmod(0o755)
-    with pytest.raises(ProviderConfigError, match="--version' failed"):
-        antigravity_version(str(failing_cli))
+    toml.write_text(f'[repoach]\nschema = 1\n\n[provider]\ncli_path = "{toml_cli}"\n')
+    assert antigravity_cli(resolve_route(clone)) == str(toml_cli)
 
-    empty_cli = tmp_path / "agy-empty"
-    empty_cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    empty_cli.chmod(0o755)
-    with pytest.raises(ProviderConfigError, match="--version' failed"):
-        antigravity_version(str(empty_cli))
+    toml.write_text(
+        f'[repoach]\nschema = 1\n\n[provider]\nkind = "claude_code"\ncli_path = "{claude_cli}"\n'
+    )
+    assert antigravity_cli(resolve_route(clone)) == str(path_cli)
+
+
+@pytest.mark.parametrize(
+    ("script", "message"),
+    [
+        ("echo 'broken binary' >&2\nexit 2", "--version' failed"),
+        ("exit 0", "printed no X.Y.Z version"),
+        ("echo '2.0.14 (Claude Code)'", "printed no X.Y.Z version"),
+        ("echo 1.5.7", "below the supported floor 1.5.8"),
+    ],
+)
+def test_antigravity_version_refuses_below_floor_or_unreadable(
+    tmp_path: Path, script: str, message: str
+) -> None:
+    """AC6: antigravity_version raises ProviderConfigError below 1.5.8 or when unreadable."""
+    cli = tmp_path / "agy-probe"
+    cli.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
+    cli.chmod(0o755)
+    with pytest.raises(ProviderConfigError, match=message):
+        antigravity_version(str(cli))
+
+
+def test_build_direct_provider_refuses_an_agy_below_the_floor(
+    clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC6: the direct route builds no provider for agy 1.5.7, and does for 1.5.8."""
+    old_cli, log = write_fake_agy(tmp_path / "old", version="1.5.7")
+    monkeypatch.setenv("REPOACH_ANTIGRAVITY_CLI_PATH", str(old_cli))
+    with pytest.raises(ProviderConfigError, match="below the supported floor"):
+        build_direct_provider(resolve_route(clone), timeout_s=5.0)
+    with pytest.raises(ProviderConfigError, match="below the supported floor"):
+        require_provider_ready(clone)
+    assert read_calls(log) == []
+
+    floor_cli, _ = write_fake_agy(tmp_path / "floor", version="1.5.8")
+    monkeypatch.setenv("REPOACH_ANTIGRAVITY_CLI_PATH", str(floor_cli))
+    assert build_direct_provider(resolve_route(clone), timeout_s=5.0).name == "antigravity"

@@ -56,6 +56,7 @@ from ..llm_proxy.providers.anthropic_messages import AnthropicMessagesTransport
 from ..llm_proxy.providers.antigravity import (
     AGY_TIER_MODELS,
     AntigravityProvider,
+    agy_version_problem,
     scrub_antigravity_env,
 )
 from ..llm_proxy.providers.base import BaseProvider, ProviderConfig
@@ -64,12 +65,11 @@ from ..llm_proxy.providers.claude_code import ClaudeCodeProvider
 from ..llm_proxy.providers.defaults import (
     ANTHROPIC_DEFAULT_BASE,
     DEEPSEEK_DEFAULT_BASE,
-    GEMINI_DEFAULT_BASE,
     GROQ_DEFAULT_BASE,
     OPENAI_DEFAULT_BASE,
     OPENROUTER_DEFAULT_BASE,
 )
-from ..project.config import ProviderSection
+from ..project.config import ProviderSection, load_project_config
 from ..project.resolve import ConfigSource, resolve_project_config
 from .direct import DirectProvider, MeteredChatTransport
 from .errors import NoProviderConfiguredError, ProviderConfigError
@@ -115,6 +115,9 @@ GEMINI_CREDENTIAL_NAMES: tuple[str, ...] = (
     "GOOGLE_API_KEY",
 )
 """Environment names the ``gemini`` provider reads its key from, first set wins."""
+
+GEMINI_DEFAULT_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
+"""The Generative Language API's OpenAI-compatible root (ai.google.dev/gemini-api/docs/openai, read 2026-10-21)."""
 
 KEYLESS_API_KEY = "no-key"
 """Sent as the bearer token when no key is set: the OpenAI SDK refuses an empty
@@ -577,35 +580,47 @@ def claude_login(cli: str) -> ClaudeLogin:
 def antigravity_cli(route: ProviderRoute) -> str:
     """Return the absolute path of the ``agy`` executable the route runs.
 
-    Reads ``REPOACH_ANTIGRAVITY_CLI_PATH`` first, then ``[provider].cli_path``
-    from ``repoach.toml`` (never ``REPOACH_CLAUDE_CODE_CLI_PATH``), falling
-    back to :data:`DEFAULT_ANTIGRAVITY_CLI`.
+    ``[provider].cli_path`` is one key shared by the CLI kinds, and
+    ``REPOACH_CLAUDE_CODE_CLI_PATH`` fills it for ``claude_code``. The
+    ``agy`` path is therefore resolved per kind: ``REPOACH_ANTIGRAVITY_CLI_PATH``
+    first, then the ``cli_path`` written in ``repoach.toml`` when the file's
+    own ``[provider].kind`` is ``antigravity`` or unset (read from the file,
+    so the claude variable never shadows it), else ``agy`` on ``PATH``. A
+    ``cli_path`` the file declares for another kind is not the ``agy`` binary
+    and is never run as one.
 
     Raises:
         ProviderConfigError: Not found; the message names where it was looked for.
     """
-    env_cli = configured_env_value(("REPOACH_ANTIGRAVITY_CLI_PATH",), route.root)
-    claude_env_cli = configured_env_value(("REPOACH_CLAUDE_CODE_CLI_PATH",), route.root)
-    section_cli = (
-        route.section.cli_path.strip()
-        if route.kind == "antigravity" and claude_env_cli is None
-        else ""
-    )
-    wanted = (env_cli or "").strip() or section_cli or DEFAULT_ANTIGRAVITY_CLI
+    env_cli = (configured_env_value(("REPOACH_ANTIGRAVITY_CLI_PATH",), route.root) or "").strip()
+    if env_cli:
+        wanted, origin = env_cli, "REPOACH_ANTIGRAVITY_CLI_PATH"
+    else:
+        file_section = load_project_config(route.root).provider
+        file_cli = file_section.cli_path.strip()
+        if file_cli and file_section.kind in ("", "antigravity"):
+            wanted, origin = file_cli, "[provider].cli_path"
+        else:
+            wanted, origin = DEFAULT_ANTIGRAVITY_CLI, "PATH"
     found = shutil.which(wanted)
     if found is None:
         raise ProviderConfigError(
-            f"provider antigravity: agy CLI not found ({wanted!r}); install Antigravity CLI "
-            "and sign in, or set REPOACH_ANTIGRAVITY_CLI_PATH / [provider].cli_path"
+            f"provider antigravity: agy CLI not found ({wanted!r}, from {origin}); install "
+            "Antigravity CLI and sign in, or set REPOACH_ANTIGRAVITY_CLI_PATH / [provider].cli_path"
         )
     return found
 
 
 def antigravity_version(cli: str) -> str:
-    """Return the ``agy --version`` string or raise :class:`ProviderConfigError`.
+    """Return the ``agy --version`` string, refusing a version below the supported floor.
+
+    Runs with :func:`antigravity_cli_env`, so the probe inherits no foreign
+    credential. The floor and the parsing are the gateway transport's own
+    (:func:`~repoach.llm_proxy.providers.antigravity.agy_version_problem`).
 
     Raises:
-        ProviderConfigError: The command failed to run or exited non-zero.
+        ProviderConfigError: The command failed to run, exited non-zero,
+            printed no ``X.Y.Z`` version, or printed one below ``1.5.8``.
     """
     try:
         completed = subprocess.run(
@@ -620,13 +635,11 @@ def antigravity_version(cli: str) -> str:
         raise ProviderConfigError(
             f"provider antigravity: '{cli} --version' did not run: {exc}"
         ) from exc
-    version = (completed.stdout or completed.stderr).strip()
-    if completed.returncode != 0 or not version:
-        raise ProviderConfigError(
-            f"provider antigravity: '{cli} --version' failed (rc {completed.returncode}: "
-            f"{version[:200]!r}); reinstall Antigravity CLI"
-        )
-    return version.splitlines()[0].strip()
+    output = completed.stdout or completed.stderr
+    problem = agy_version_problem(completed.returncode, output)
+    if problem is not None:
+        raise ProviderConfigError(f"provider antigravity: {problem} ({cli})")
+    return output.strip().splitlines()[0].strip()
 
 
 def anthropic_credential(root: Path) -> tuple[str, str] | None:
@@ -728,6 +741,7 @@ def build_direct_provider(route: ProviderRoute, *, timeout_s: float) -> DirectPr
         )
     if route.kind == "antigravity":
         cli = antigravity_cli(route)
+        antigravity_version(cli)
 
         def antigravity_transport() -> BaseProvider:
             return AntigravityProvider(
