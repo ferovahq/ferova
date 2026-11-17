@@ -1,7 +1,7 @@
 ---
 id: SP-GATE-NAMES-FORMAT-SKEW
 title: Umbrella — the released merge gate names every value a newer develop wrote that it cannot read, and never reads a non-judgement as green
-version: 0.2
+version: 0.3
 status: approved
 author: agent
 created: 2026-11-17
@@ -90,9 +90,25 @@ the child that acts on it.
   `merge-on-ci.yml` and the skew is a tested contract (O1); an unknown
   key in the head's `repoach.toml` is a named refusal (O2); one
   `LEDGER_FORMAT` integer over every ledger table the gate reads (O3);
-  `github-actions[bot]` is admitted by an `if` clause only for the
-  same-repo `develop` → `main` pull request (O4); `scripts/skew_replay.sh`
+  the merge identity is admitted by an `if` clause only for the
+  same-repo `develop` → `main` pull request (O4; amended 2026-11-17 to
+  a member-class identity, decision h); `scripts/skew_replay.sh`
   is a manual step of `docs/releasing.md` (O5).
+- (h) Owner, 2026-11-17, amendment of child 4 (its 0.3): on #307 the
+  bot's run was first held at `action_required` by the repository's
+  `fork-pr-contributor-approval = all_external_contributors`, and the
+  owner's re-run was then `skipped` by the allowlist — two barriers.
+  The policy is **kept** (the second barrier against fork code on
+  self-hosted runners). The release pull request's head is pushed by a
+  member-class identity instead of `github-actions[bot]`: both merge
+  lanes merge with a GitHub App's token (`repoach-merge`, installed on
+  the organisation, contents and pull-requests write on this
+  repository), the owner's fine-grained token as the measured
+  fallback; the clause of O4 admits `vars.REPOACH_MERGE_ACTOR`, never a
+  literal bot. Which actor GitHub classes is undocumented, so the
+  identity is trusted only after a throwaway same-repo pull request
+  opened and pushed by it concludes other than `action_required` with
+  no approval given (child 4, D7 and C1).
 
 ## End state
 
@@ -156,7 +172,7 @@ produced.
 | 1 | SP-SKIPPED-REQUIRED-CHECK-IS-NOT-GREEN | F7, F8 (R1): a skipped required check is green; one constant in two copies | ~30 + 150 lines, one recorded fixture | — | agent |
 | 2 | SP-LEDGER-FORMAT-IS-VERSIONED | F4–F6: an unknown ledger value is a traceback; no format version on the ledger | ~220 + 260 lines, one SQL fixture, one script | — | agent |
 | 3 | SP-HEAD-CONFIG-SKEW-IS-NAMED | F9: an unknown key in the head's `repoach.toml` is a traceback | ~40 + 120 lines | — | agent |
-| 4 | SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR | F8 (R3): the release pull request's `CI` is skipped for the bot actor | ~12 lines of YAML + 80 lines of test | SP-CI-JOBS-NO-OP-WHEN-NOT-AFFECTED (same file, lands after #310) | hand (`ci.yml` is on no bot's path) |
+| 4 | SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR | F8 (R3): the release pull request's `CI` is held for approval, then skipped, for the bot actor; 0.3: the head is pushed by a member-class identity (an App, or the owner's token), chosen by a live oracle, admitted only for the same-repo `develop` → `main` pull request; the approval policy stays strictest | ~30 lines of YAML (clause + token mint in two merge steps) + 120 lines of test; one secret, two variables (owner setup) | SP-CI-JOBS-NO-OP-WHEN-NOT-AFFECTED (same file, lands after #310) | hand (`ci.yml` is on no bot's path) |
 
 - G2 (no traceback): over the first twenty `merge-on-ci.yml` runs after 3 lands, no run concludes `failure` with a Python traceback in "Run the merge gate at head"; every non-merge ends in exit 5 with a `SKIP_*` outcome in the attempts comment.
 - G3 (named on the pull request): every skew refusal is one line of the merge attempts comment carrying the reader version, the writer version or head, and the value refused.
@@ -244,7 +260,7 @@ flowchart LR
 | O1 | `main`'s code in `merge-on-ci.yml` with the skew as a tested contract, or `develop`'s code there | as recommended: `main`'s code, the contract |
 | O2 | An unknown head `repoach.toml` key refused by name, or ignored with a named line | as recommended: refused by name |
 | O3 | One `LEDGER_FORMAT` integer, or one per table | as recommended: one integer |
-| O4 | Admit `github-actions[bot]` by an `if` clause for the same-repo `develop` → `main` pull request only, or keep the close/reopen procedure | as recommended: the `if` clause |
+| O4 | Admit the merge identity by an `if` clause for the same-repo `develop` → `main` pull request only, or keep the close/reopen procedure | as recommended: the `if` clause; amended the same day (decision h): the identity is member-class (App, else the owner's token), not `github-actions[bot]`, and the approval policy is kept |
 | O5 | `scripts/skew_replay.sh` as a manual step of `docs/releasing.md`, or a `repoach release gate` report line | as recommended: the manual step |
 
 The questions as they were asked, kept for the record:
