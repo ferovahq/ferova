@@ -28,10 +28,17 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
+from fastapi.testclient import TestClient
 
-from repoach.llm_proxy.providers.claude_code.client import cli_result_error
+from repoach.llm.capability import CapabilityTier
+from repoach.llm_proxy.api.services import ClaudeProxyService, _classify_failover_reason
+from repoach.llm_proxy.config import settings as settings_module
+from repoach.llm_proxy.config.settings import Settings
+from repoach.llm_proxy.providers.base import ProviderConfig
+from repoach.llm_proxy.providers.claude_code.client import ClaudeCodeProvider, cli_result_error
 from repoach.llm_proxy.providers.claude_code.usage_limit import (
     DEFAULT_HOLD_S,
     MAX_HOLD_S,
@@ -43,7 +50,7 @@ from repoach.llm_proxy.providers.claude_code.usage_limit import (
     is_usage_limit,
     parse_usage_limit,
 )
-from repoach.llm_proxy.providers.exceptions import SubscriptionLimitError
+from repoach.llm_proxy.providers.exceptions import ProviderError, SubscriptionLimitError
 from repoach.llm_proxy.routing import get_breaker, reset_breaker
 from repoach.llm_proxy.routing.breaker import SUBSCRIPTION_EXHAUSTED, wall_clock
 from repoach.llm_proxy.routing.refs import ModelRef
@@ -53,6 +60,8 @@ from repoach.project.config import (
     ConfigError,
     parse_project_config,
 )
+from repoach.providers.errors import GatewayTransportError, SubscriptionExhaustedError
+from tests.unit.test_proxy_output_cap_is_not_transport import _ask, _gateway
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = REPO_ROOT / "tests" / "fixtures" / "claude_code" / "usage_limit.json"
@@ -426,3 +435,197 @@ def test_the_configured_default_hold_replaces_1800_s(
     assert unnamed is not None
     assert unnamed.ttl_s == 600.0
     assert configured_default_hold_s(tmp_path / "absent") == DEFAULT_HOLD_S
+
+
+NIM = "nvidia_nim/z-ai/glm-5.2"
+FIVE_HOUR_TTL_S = 6_600.0
+"""13:50 UTC (the five-hour answer's reset) minus the pinned 12:00 UTC."""
+FIVE_HOUR_SENTENCE = "subscription exhausted on claude_code until 13:50 UTC (the CLI's own answer)"
+
+
+class _CliProcess:
+    pid = 424246
+
+    def __init__(self, stdout: str) -> None:
+        self.returncode = 1
+        self._stdout = stdout
+
+    async def communicate(self, input: bytes | None = None) -> tuple[bytes, bytes]:
+        return self._stdout.encode(), b""
+
+    async def wait(self) -> int:
+        return self.returncode
+
+
+class _Spawns:
+    """Counts every ``claude`` spawn and answers each with the recorded five-hour result."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.stdout = json.dumps(_result_object(_recorded("five_hour")))
+
+    async def __call__(self, *args: Any, **kwargs: Any) -> _CliProcess:
+        self.calls += 1
+        return _CliProcess(self.stdout)
+
+
+class _DeadNim:
+    """A NIM hop that fails at dispatch, ahead of the ``claude_code`` tail."""
+
+    rate_limiter = None
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def stream_response(self, *args: Any, **kwargs: Any) -> Any:
+        self.calls += 1
+        raise ProviderError("NIM function gone")
+        yield ""
+
+
+def _app(
+    monkeypatch: pytest.MonkeyPatch, chains: dict[str, str], nim: _DeadNim | None = None
+) -> tuple[TestClient, ClaudeProxyService]:
+    from repoach.llm_proxy.api.app import create_app
+    from repoach.llm_proxy.api.dependencies import get_settings
+    from repoach.llm_proxy.api.routes import get_proxy_service
+
+    for name, value in chains.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("REPOACH_BREAKER_ENABLED", "true")
+    monkeypatch.setenv("REPOACH_BREAKER_STATE_PERSIST_ENABLED", "false")
+    monkeypatch.setattr(settings_module, "_configured_env_files", lambda _cfg: ())
+    settings = Settings(_env_file=None)
+    claude = ClaudeCodeProvider(ProviderConfig(api_key="unused"), cli_path="claude-stub")
+    service = ClaudeProxyService(
+        settings=settings,
+        provider_getter=lambda provider_id: nim if provider_id == "nvidia_nim" else claude,
+        token_counter=lambda *args, **kwargs: 0,
+    )
+    app = create_app()
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_proxy_service] = lambda: service
+    return TestClient(app), service
+
+
+ALL_TIERS = {
+    "MODEL": "claude_code/sonnet",
+    "MODEL_OPUS": "claude_code/opus",
+    "MODEL_SONNET": "claude_code/sonnet",
+    "MODEL_HAIKU": "claude_code/haiku",
+}
+
+
+def _ask_tier(gateway: Any, capability: CapabilityTier) -> Any:
+    from repoach.llm_proxy.api.models.agent_v1 import Message, TextBlock
+
+    return gateway.call(
+        capability=capability,
+        system=None,
+        messages=[Message(role="user", content=[TextBlock(text="review this diff")])],
+        tools=[],
+        max_tokens=1024,
+        temperature=0.1,
+    )
+
+
+def _held_s(ref: ModelRef) -> float | None:
+    return next(
+        (
+            e.ttl_remaining_s
+            for e in get_breaker().snapshot(time.monotonic())
+            if e.ref == ref and e.reason == SUBSCRIPTION_EXHAUSTED
+        ),
+        None,
+    )
+
+
+def _spawning(spawns: _Spawns) -> Any:
+    return patch(
+        "repoach.llm_proxy.providers.claude_code.client.asyncio.create_subprocess_exec",
+        new=spawns,
+    )
+
+
+@pytest.mark.parametrize("answer_id", ["five_hour", "seven_day"])
+def test_the_failover_reads_the_answer_as_subscription_exhausted(answer_id: str) -> None:
+    error = cli_result_error(_result_object(_recorded(answer_id)), "req_3", now=WEEKLY_NOW)
+    assert _classify_failover_reason(error) == SUBSCRIPTION_EXHAUSTED
+
+
+@pytest.mark.parametrize("payload", NOT_A_USAGE_LIMIT)
+def test_the_failover_never_reads_another_answer_as_subscription_exhausted(
+    payload: dict[str, Any],
+) -> None:
+    error = cli_result_error(payload, "req_4", now=FIVE_HOUR_NOW)
+    assert _classify_failover_reason(error) != SUBSCRIPTION_EXHAUSTED
+
+
+def test_holds_every_claude_code_ref_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    spawns = _Spawns()
+    client, _service = _app(monkeypatch, ALL_TIERS)
+    with client, _spawning(spawns):
+        gateway = _gateway(monkeypatch, client)
+        with pytest.raises(SubscriptionExhaustedError) as first:
+            _ask(gateway)
+        assert spawns.calls == 1
+        for ref in (OPUS, SONNET, HAIKU):
+            held = _held_s(ref)
+            assert held is not None, f"{ref} is not held"
+            assert held == pytest.approx(FIVE_HOUR_TTL_S, abs=1.0)
+        for capability in (CapabilityTier.SONNET, CapabilityTier.HAIKU):
+            with pytest.raises(SubscriptionExhaustedError) as skipped:
+                _ask_tier(gateway, capability)
+            assert "until 13:50 UTC (held since the CLI's answer)" in str(skipped.value)
+        assert spawns.calls == 1
+
+    assert str(first.value).startswith(
+        f"{FIVE_HOUR_SENTENCE}; every hop ahead of it in the chain failed or was skipped"
+    )
+    assert first.value.retryable is False
+    assert not isinstance(first.value, GatewayTransportError)
+
+
+def test_never_escalates_to_the_six_hour_quarantine(monkeypatch: pytest.MonkeyPatch) -> None:
+    spawns = _Spawns()
+    client, service = _app(monkeypatch, ALL_TIERS)
+    get_breaker().trip(OPUS, now=time.monotonic(), ttl_s=0.0, reason="provider_error")
+    get_breaker().trip(OPUS, now=time.monotonic(), ttl_s=0.0, reason="provider_error")
+    with client, _spawning(spawns):
+        gateway = _gateway(monkeypatch, client)
+        for answer in range(3):
+            if answer:
+                get_breaker().down_refs(time.monotonic() + MAX_HOLD_S + 10)
+            with pytest.raises(SubscriptionExhaustedError):
+                _ask(gateway)
+            assert get_breaker().reason_of(OPUS, time.monotonic()) == SUBSCRIPTION_EXHAUSTED
+    assert spawns.calls == 3
+
+    assert service._settings.breaker_ttl_quarantine_s == 21_600.0
+    for ref in (OPUS, SONNET, HAIKU):
+        held = _held_s(ref)
+        assert held is not None
+        assert held == pytest.approx(FIVE_HOUR_TTL_S, abs=1.0)
+    entry = next(e for e in get_breaker().snapshot(time.monotonic()) if e.ref == OPUS)
+    assert entry.consecutive_failures == 2
+
+
+def test_a_chain_whose_held_tail_was_filtered_names_the_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    nim = _DeadNim()
+    client, _service = _app(
+        monkeypatch, {"MODEL": NIM, "MODEL_OPUS": f"{NIM},claude_code/opus"}, nim
+    )
+    get_breaker().hold(
+        OPUS, now=time.monotonic(), ttl_s=FIVE_HOUR_TTL_S, reason=SUBSCRIPTION_EXHAUSTED
+    )
+    with client:
+        gateway = _gateway(monkeypatch, client)
+        with pytest.raises(SubscriptionExhaustedError) as raised:
+            _ask(gateway)
+    assert nim.calls == 1
+    assert str(raised.value).startswith(
+        "subscription exhausted on claude_code until 13:50 UTC "
+        "(held since the CLI's answer); every hop ahead of it in the chain failed or was skipped"
+    )

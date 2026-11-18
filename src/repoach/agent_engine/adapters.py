@@ -35,6 +35,7 @@ from ..providers.errors import (
     GatewayError,
     GatewayOutputCapError,
     GatewayTransportError,
+    SubscriptionExhaustedError,
 )
 from ..providers.protocol import agent_request
 
@@ -42,6 +43,9 @@ _log = get_logger(__name__)
 
 OUTPUT_CAP_ERROR_CODE = "output_cap_exceeded"
 """The gateway's ``AgentError.code`` for a reply past its output cap (``agent_dispatcher``)."""
+
+SUBSCRIPTION_ERROR_CODE = "subscription_exhausted"
+"""The gateway's ``AgentError.code`` for a chain lost to the CLI's usage limit (SP-SUBSCRIPTION-LIMIT-IS-NAMED)."""
 
 
 def _retry_after_s(resp: Any) -> float | None:
@@ -150,6 +154,10 @@ class ProxyGatewayClient:
             GatewayOutputCapError: HTTP 200 with ``stop_reason="error"``
                 and code ``output_cap_exceeded`` — the reply outgrew its
                 cap; the same request would fail the same way.
+            SubscriptionExhaustedError: HTTP 200 with ``stop_reason="error"``
+                and code ``subscription_exhausted`` — the chain's last hop
+                is held for the CLI's usage limit; the message names until
+                when.
             GatewayError: 4xx other than the retryable subset,
                 non-JSON body, or response that fails AgentResponse
                 validation.
@@ -225,6 +233,9 @@ class ProxyGatewayClient:
             if code == OUTPUT_CAP_ERROR_CODE:
                 _log.warning("proxy_gateway.output_cap_exceeded", error_message=message[:400])
                 raise GatewayOutputCapError(f"gateway error {code!r}: {message!r}")
+            if code == SUBSCRIPTION_ERROR_CODE:
+                _log.warning("proxy_gateway.subscription_exhausted", error_message=message[:400])
+                raise SubscriptionExhaustedError(message)
             _log.warning(
                 "proxy_gateway.chain_exhausted",
                 error_code=code,
@@ -248,4 +259,5 @@ __all__ = [
     "GatewayOutputCapError",
     "GatewayTransportError",
     "ProxyGatewayClient",
+    "SubscriptionExhaustedError",
 ]

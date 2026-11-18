@@ -9,6 +9,8 @@ provider raises the same types and every retry and verdict rule
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from ..core.config import GatewayConfigError
 
 
@@ -69,6 +71,24 @@ class ProviderAuthError(GatewayError):
     retryable = False
 
 
+class SubscriptionExhaustedError(GatewayError):
+    """The subscription behind the provider ran out of its usage window (SP-SUBSCRIPTION-LIMIT-IS-NAMED).
+
+    The ``claude`` CLI answered its usage limit, directly or as the last
+    hop of the gateway's chain. The window resets at a time the answer
+    named, often hours away, so ``retryable = False`` stops every retry
+    loop at the first attempt and the transport window never waits for
+    it. The message names the provider and when the hold lifts;
+    ``resets_at`` is that time when the answer named one.
+    """
+
+    retryable = False
+
+    def __init__(self, message: str = "", *, resets_at: datetime | None = None) -> None:
+        super().__init__(message)
+        self.resets_at = resets_at
+
+
 class ProviderRequestError(GatewayError):
     """The provider refused the request itself (HTTP 400, 404, 422).
 
@@ -118,4 +138,5 @@ __all__ = [
     "ProviderAuthError",
     "ProviderConfigError",
     "ProviderRequestError",
+    "SubscriptionExhaustedError",
 ]
