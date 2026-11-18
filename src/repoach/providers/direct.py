@@ -43,7 +43,11 @@ from ..llm_proxy.api.models.agent_v1 import (
 )
 from ..llm_proxy.api.models.anthropic import ThinkingConfig
 from ..llm_proxy.providers.base import BaseProvider
-from ..llm_proxy.providers.exceptions import OutputCapExceededError, ProviderError
+from ..llm_proxy.providers.exceptions import (
+    OutputCapExceededError,
+    ProviderError,
+    SubscriptionLimitError,
+)
 from ..llm_proxy.providers.openai_generic import GenericOpenAIProvider
 from .errors import (
     GatewayError,
@@ -51,6 +55,7 @@ from .errors import (
     GatewayTransportError,
     ProviderAuthError,
     ProviderRequestError,
+    SubscriptionExhaustedError,
 )
 from .protocol import agent_request
 
@@ -80,6 +85,9 @@ CLI_AUTH_MARKERS: tuple[str, ...] = (
     "authentication",
 )
 """Fragments of a ``claude`` CLI failure that mean the login is missing or expired."""
+
+DIRECT_SUBSCRIPTION_TAIL = "no metered hop configured"
+"""What a direct provider's usage-limit error adds: it has no chain to fall back on (SP-SUBSCRIPTION-LIMIT-IS-NAMED D4)."""
 
 
 class MeteredChatTransport(GenericOpenAIProvider):
@@ -302,8 +310,11 @@ class DirectProvider:
         return GatewayError(detail)
 
     def _cli_error(self, exc: ProviderError) -> GatewayError:
-        """Map a raised transport error; a login problem or a reply past its cap is never retried."""
+        """Map a raised transport error; a login problem, a reply past its cap or a usage limit is never retried."""
         text = str(exc)
+        if isinstance(exc, SubscriptionLimitError):
+            sentence = exc.sentence(provider=self.name, tail=DIRECT_SUBSCRIPTION_TAIL)
+            return SubscriptionExhaustedError(sentence, resets_at=exc.resets_at)
         if isinstance(exc, OutputCapExceededError):
             return GatewayOutputCapError(f"{self.name}: {text[:2000]}")
         if exc.status_code in AUTH_STATUSES or any(m in text.lower() for m in CLI_AUTH_MARKERS):

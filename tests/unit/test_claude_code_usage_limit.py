@@ -33,6 +33,8 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
+from repoach.agent_engine.agent_loop import AgentLoop
+from repoach.agent_engine.transport_window import configured_transport_window_s
 from repoach.llm.capability import CapabilityTier
 from repoach.llm_proxy.api.services import ClaudeProxyService, _classify_failover_reason
 from repoach.llm_proxy.config import settings as settings_module
@@ -629,3 +631,33 @@ def test_a_chain_whose_held_tail_was_filtered_names_the_hold(
         "subscription exhausted on claude_code until 13:50 UTC "
         "(held since the CLI's answer); every hop ahead of it in the chain failed or was skipped"
     )
+
+
+def test_direct_provider_raises_not_retryable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repoach.core import config as core_config
+    from tests.unit.test_provider_select import PROVIDER_ENV
+    from tests.unit.test_universal_install import _repo
+
+    monkeypatch.setenv("REPOACH_DB_PATH", str(tmp_path / "review.db"))
+    for name in PROVIDER_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("REPOACH_LLM_PROXY_BASE_URL", raising=False)
+    monkeypatch.setenv("REPOACH_PROVIDER", "claude_code")
+    monkeypatch.setenv("REPOACH_TRANSPORT_RETRY_WINDOW_S", "300")
+    monkeypatch.setattr(
+        "repoach.agent_engine.agent_loop.configured_transport_window_s",
+        configured_transport_window_s,
+    )
+    monkeypatch.chdir(_repo(tmp_path / "clone"))
+    monkeypatch.setattr(core_config, "_settings", None)
+    spawns = _Spawns()
+    with _spawning(spawns), pytest.raises(SubscriptionExhaustedError) as raised:
+        AgentLoop(capability=CapabilityTier.OPUS).run_oneshot("review this diff")
+
+    assert SubscriptionExhaustedError.retryable is False
+    assert raised.value.retryable is False
+    assert raised.value.resets_at == datetime(2026, 1, 1, 13, 50, tzinfo=UTC)
+    assert str(raised.value) == f"{FIVE_HOUR_SENTENCE}; no metered hop configured"
+    assert spawns.calls == 1
