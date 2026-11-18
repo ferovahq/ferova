@@ -23,12 +23,27 @@ unchanged.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+import os
+import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from repoach.llm_proxy.providers.claude_code.client import cli_result_error
+from repoach.llm_proxy.providers.claude_code.usage_limit import (
+    DEFAULT_HOLD_S,
+    MAX_HOLD_S,
+    RESET_SKEW_S,
+    USAGE_LIMIT_API_ERROR,
+    clock,
+    configured_default_hold_s,
+    hold_sentence,
+    is_usage_limit,
+    parse_usage_limit,
+)
+from repoach.llm_proxy.providers.exceptions import SubscriptionLimitError
 from repoach.llm_proxy.routing import get_breaker, reset_breaker
 from repoach.llm_proxy.routing.breaker import SUBSCRIPTION_EXHAUSTED, wall_clock
 from repoach.llm_proxy.routing.refs import ModelRef
@@ -142,3 +157,272 @@ def test_a_default_hold_outside_one_second_to_five_hours_is_refused(
         parse_project_config(
             f"[provider]\nsubscription_hold_s = {value}\n", tmp_path / "repoach.toml"
         )
+
+
+FIVE_HOUR_RESET = datetime(2026, 1, 1, 13, 50, tzinfo=UTC)
+WEEKLY_RESET = datetime(2026, 10, 25, 5, 0, tzinfo=UTC)
+FORBIDDEN_KEYS = {
+    "session_id",
+    "sessionId",
+    "uuid",
+    "parentUuid",
+    "cwd",
+    "gitBranch",
+    "requestId",
+    "timestamp",
+    "quotaLimits",
+    "message",
+    "overageDisabledReason",
+}
+
+
+def _text_only(text: str, **fields: Any) -> dict[str, Any]:
+    """An error result carrying ``text``, with no ``api_error`` unless ``fields`` sets one."""
+    return {"type": "result", "subtype": "success", "is_error": True, "result": text, **fields}
+
+
+def _keys(value: Any) -> set[str]:
+    if isinstance(value, dict):
+        return set(value) | {k for v in value.values() for k in _keys(v)}
+    if isinstance(value, list):
+        return {k for v in value for k in _keys(v)}
+    return set()
+
+
+def test_the_fixture_is_redacted_and_tagged_with_the_cli_version() -> None:
+    fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    assert not _keys(fixture) & FORBIDDEN_KEYS
+    assert [a["id"] for a in fixture["answers"]] == ["five_hour", "seven_day"]
+    for answer in fixture["answers"]:
+        assert answer["cli_version"].startswith("2.1.")
+        assert answer["error"] == "rate_limit"
+        assert answer["api_error"] == USAGE_LIMIT_API_ERROR
+        assert answer["api_error_status"] == 429
+        assert answer["text"].endswith("(UTC)")
+    assert "Europe/" not in FIXTURE.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("answer_id", "form", "now", "resets_at", "ttl_s"),
+    [
+        ("five_hour", "result", FIVE_HOUR_NOW, FIVE_HOUR_RESET, 6_600.0),
+        ("five_hour", "assistant", FIVE_HOUR_NOW, FIVE_HOUR_RESET, 6_600.0),
+        ("seven_day", "result", WEEKLY_NOW, WEEKLY_RESET, MAX_HOLD_S),
+        ("seven_day", "assistant", WEEKLY_NOW, WEEKLY_RESET, MAX_HOLD_S),
+    ],
+)
+def test_fixture_answer_is_subscription_exhausted_with_the_parsed_reset(
+    answer_id: str, form: str, now: datetime, resets_at: datetime, ttl_s: float
+) -> None:
+    answer = _recorded(answer_id)
+    payload = _result_object(answer) if form == "result" else answer
+    error = cli_result_error(payload, "req_1", prefix="claude CLI exited 1: ", now=now)
+
+    assert isinstance(error, SubscriptionLimitError)
+    assert error.resets_at == resets_at
+    assert error.ttl_s == ttl_s
+    assert error.limit.capped is (ttl_s == MAX_HOLD_S)
+    assert not error.limit.defaulted
+
+
+def test_the_reset_comes_from_resets_at_when_the_answer_carries_it() -> None:
+    answer = {**_recorded("five_hour"), "text": "You've hit your 5-hour limit"}
+    limit = parse_usage_limit(answer, now=FIVE_HOUR_NOW, default_hold_s=DEFAULT_HOLD_S)
+    assert limit is not None
+    assert limit.resets_at == FIVE_HOUR_RESET
+    assert not limit.defaulted
+
+
+NOT_A_USAGE_LIMIT = [
+    pytest.param(
+        _text_only(
+            "API Error: 400 You have reached your specified API usage limits.",
+            api_error_status=400,
+        ),
+        id="api-key-specified-usage-limits",
+    ),
+    pytest.param(
+        _text_only("Your group's usage limit is set to $0", api_error_status=403),
+        id="auth-group-usage-limit-zero",
+    ),
+    pytest.param(
+        _text_only(
+            "Claude Code can't use your Claude subscription, usually because a payment is "
+            "past due · Pay or renew at https://claude.ai/settings/billing",
+        ),
+        id="auth-subscription-unusable",
+    ),
+    pytest.param(_text_only("Daily limit reached"), id="daily-limit-reached"),
+    pytest.param(
+        _text_only(
+            "Request rejected (429) · this may be a temporary capacity issue.",
+            error="rate_limit",
+            api_error_status=429,
+        ),
+        id="rate-limit-temporary-capacity",
+    ),
+    pytest.param(
+        _text_only(
+            "Usage credits required for 1M context",
+            error="rate_limit",
+            api_error="long_context_credits_required",
+            api_error_status=429,
+        ),
+        id="1m-context-credits",
+    ),
+    pytest.param(
+        _text_only("Usage credits required for 1M context", error="rate_limit"),
+        id="1m-context-credits-text-only",
+    ),
+    pytest.param(
+        _text_only("Context limit reached · /compact or /clear to continue"),
+        id="context-limit",
+    ),
+    pytest.param(_text_only("You've hit your monthly spend limit."), id="spend-limit-text"),
+    pytest.param(
+        _text_only(
+            "You've hit your 5-hour limit · resets 1:50pm (UTC)",
+            api_error="model_requires_usage_credits",
+        ),
+        id="another-api-error-wins-over-the-text",
+    ),
+    pytest.param(
+        _text_only("note: You've hit your 5-hour limit · resets 1:50pm (UTC)"),
+        id="not-at-the-start",
+    ),
+]
+
+
+@pytest.mark.parametrize("payload", NOT_A_USAGE_LIMIT)
+def test_another_cli_error_is_not_a_usage_limit(payload: dict[str, Any]) -> None:
+    error = cli_result_error(payload, "req_2", now=FIVE_HOUR_NOW)
+    assert not is_usage_limit(payload)
+    assert not isinstance(error, SubscriptionLimitError)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "You've hit your 5-hour limit · resets 1:50pm (UTC)",
+        "You've hit your weekly limit · resets Oct 25, 5am (UTC)",
+        "You've hit your Opus limit · resets 3pm (UTC)",
+        "You've hit your Sonnet limit",
+        "You've reached your Fable limit.",
+        "You’ve hit your 5-hour limit",
+    ],
+    ids=["5-hour", "weekly", "opus", "sonnet", "fable", "typographic-apostrophe"],
+)
+def test_an_answer_without_api_error_falls_back_to_its_first_words(text: str) -> None:
+    assert is_usage_limit(_text_only(text))
+    assert parse_usage_limit(_text_only(text), now=FIVE_HOUR_NOW, default_hold_s=DEFAULT_HOLD_S)
+
+
+def test_rate_limit_alone_is_not_the_usage_limit() -> None:
+    answer = _recorded("five_hour")
+    throttled = {**_result_object(answer), "api_error": None, "error": "rate_limit"}
+    throttled["result"] = "Request rejected (429) · this may be a temporary capacity issue."
+    assert not is_usage_limit(throttled)
+    assert is_usage_limit({**throttled, "api_error": USAGE_LIMIT_API_ERROR})
+
+
+def test_a_clock_time_just_past_earns_the_default_hold() -> None:
+    at_13_02 = datetime(2026, 1, 1, 13, 2, tzinfo=UTC)
+    just_past = parse_usage_limit(
+        _text_only(
+            "You've hit your 5-hour limit · resets 1pm (UTC)", api_error=USAGE_LIMIT_API_ERROR
+        ),
+        now=at_13_02,
+        default_hold_s=DEFAULT_HOLD_S,
+    )
+    assert just_past is not None
+    assert just_past.defaulted and not just_past.capped
+    assert just_past.resets_at == datetime(2026, 1, 1, 13, 0, tzinfo=UTC)
+    assert just_past.ttl_s == DEFAULT_HOLD_S
+    assert hold_sentence(just_past, tail="t") == (
+        "subscription exhausted on claude_code until about 13:32 UTC "
+        "(default; the CLI named 13:00 UTC, already past); t"
+    )
+
+    tomorrow = parse_usage_limit(
+        _text_only("You've hit your weekly limit · resets 5am (UTC)"),
+        now=datetime(2026, 1, 1, 5, 0, tzinfo=UTC) + timedelta(seconds=RESET_SKEW_S + 1),
+        default_hold_s=DEFAULT_HOLD_S,
+    )
+    assert tomorrow is not None
+    assert tomorrow.resets_at == datetime(2026, 1, 2, 5, 0, tzinfo=UTC)
+    assert tomorrow.capped and tomorrow.ttl_s == MAX_HOLD_S
+
+    answer = _recorded("five_hour")
+    past_epoch = parse_usage_limit(
+        answer, now=FIVE_HOUR_RESET + timedelta(minutes=1), default_hold_s=DEFAULT_HOLD_S
+    )
+    assert past_epoch is not None
+    assert past_epoch.defaulted and past_epoch.ttl_s == DEFAULT_HOLD_S
+
+
+def test_a_zone_abbreviation_is_read_not_the_machine_zone() -> None:
+    previous = os.environ.get("TZ")
+    os.environ["TZ"] = "UTC"
+    time.tzset()
+    try:
+        now = datetime(2026, 11, 15, 12, 2, tzinfo=UTC).astimezone()
+        limit = parse_usage_limit(
+            _text_only("You've hit your 5-hour limit · resets 15:00 CET"),
+            now=now,
+            default_hold_s=DEFAULT_HOLD_S,
+        )
+    finally:
+        if previous is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = previous
+        time.tzset()
+    assert limit is not None
+    assert limit.resets_at == datetime(2026, 11, 15, 14, 0, tzinfo=UTC)
+    assert limit.ttl_s == 118 * 60.0
+    assert clock(limit.resets_at) == "15:00 CET"
+
+
+def test_default_and_cap() -> None:
+    unnamed = parse_usage_limit(
+        _text_only("You've hit your 5-hour limit", api_error=USAGE_LIMIT_API_ERROR),
+        now=FIVE_HOUR_NOW,
+        default_hold_s=DEFAULT_HOLD_S,
+    )
+    assert unnamed is not None
+    assert unnamed.defaulted and not unnamed.capped
+    assert unnamed.resets_at is None
+    assert unnamed.ttl_s == DEFAULT_HOLD_S == 1800.0
+    assert hold_sentence(unnamed, tail="no metered hop configured") == (
+        "subscription exhausted on claude_code until about 12:30 UTC "
+        "(default; the CLI named no time); no metered hop configured"
+    )
+
+    weekly = parse_usage_limit(_recorded("seven_day"), now=WEEKLY_NOW)
+    assert weekly is not None
+    assert weekly.capped and not weekly.defaulted
+    assert weekly.ttl_s == MAX_HOLD_S == 18_000.0
+    assert weekly.until == WEEKLY_NOW + timedelta(hours=5)
+    assert hold_sentence(weekly, tail="x") == (
+        "subscription exhausted on claude_code until 17:00 UTC "
+        "(capped at 5 h; the CLI named 2026-10-25 05:00 UTC); x"
+    )
+
+
+def test_the_configured_default_hold_replaces_1800_s(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "repoach.toml").write_text(
+        "[provider]\nsubscription_hold_s = 600\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        "repoach.llm_proxy.providers.claude_code.usage_limit.project_root", lambda: tmp_path
+    )
+    assert configured_default_hold_s() == 600.0
+    unnamed = parse_usage_limit(
+        _text_only("You've hit your 5-hour limit", api_error=USAGE_LIMIT_API_ERROR),
+        now=FIVE_HOUR_NOW,
+    )
+    assert unnamed is not None
+    assert unnamed.ttl_s == 600.0
+    assert configured_default_hold_s(tmp_path / "absent") == DEFAULT_HOLD_S

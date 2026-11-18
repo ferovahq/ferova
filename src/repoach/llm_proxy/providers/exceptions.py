@@ -1,5 +1,6 @@
 """Unified exception hierarchy for providers."""
 
+from datetime import datetime
 from typing import Any
 
 
@@ -131,6 +132,35 @@ class OutputCapExceededError(ProviderError):
             error_type="output_cap_exceeded",
             raw_error=raw_error,
         )
+
+
+class SubscriptionLimitError(ProviderError):
+    """The ``claude`` CLI answered that the subscription's usage window ran out.
+
+    SP-SUBSCRIPTION-LIMIT-IS-NAMED. Not a fault of the ref that answered:
+    every ``claude_code`` ref is held until ``limit.until`` and released
+    then, never quarantined. ``limit`` is the parsed
+    :class:`~repoach.llm_proxy.providers.claude_code.usage_limit.UsageLimit`;
+    ``until`` is when the hold lifts as the D4 sentence names it
+    (``until 15:00 CET (the CLI's own answer)``), worded by the CLI client
+    that raised the error, so this module imports nothing of it.
+    """
+
+    def __init__(self, message: str, *, limit: Any, until: str, raw_error: Any = None):
+        super().__init__(
+            message,
+            status_code=429,
+            error_type="subscription_exhausted",
+            raw_error=raw_error,
+        )
+        self.limit = limit
+        self.until = until
+        self.resets_at: datetime | None = limit.resets_at
+        self.ttl_s: float = limit.ttl_s
+
+    def sentence(self, *, provider: str, tail: str) -> str:
+        """Return the D4 sentence naming ``provider`` and when its hold lifts, ending with ``tail``."""
+        return f"subscription exhausted on {provider} {self.until}; {tail}"
 
 
 class UnknownProviderTypeError(ValueError):
