@@ -306,6 +306,26 @@ Sentinel's answer on #288 was four replies of thinking and nothing else,
 $2.16 a try, and its failure tripped `claude_code/opus`, so the judge
 calls that followed found no opus candidate left.
 
+A Claude subscription that ran out of its usage window is not a
+transport error either. The `claude` CLI's usage-limit answer
+(`api_error` `usage_limit_reached`, status 429, `You've hit your 5-hour
+limit · resets 1:50pm (Europe/Paris)`; the error class `rate_limit` alone
+is shared with temporary throttles and is not enough) is the failover
+reason `subscription_exhausted`: one answer holds every `claude_code/*`
+ref of every configured chain at once, until the reset time the answer
+named, `[provider].subscription_hold_s` of `repoach.toml` (1800 s by
+default) when it named none or a time already past, never more than
+18 000 s (the window is five hours). The hold counts no strike, so
+it never escalates to the six-hour quarantine, and the first request
+after the reset is dispatched. A review whose chain loses its last hop
+to the hold ends `ERROR` with `[parse_failed:TRANSPORT] provider refused,
+not retried — SubscriptionExhaustedError: subscription exhausted on
+claude_code until 15:00 CET (the CLI's own answer); …`, which no loop
+and no `retry` job repeats (`incomplete_cause` is `other`); `/health`
+lists `holds` and `repoach chain-status` prints `claude_code:
+subscription_exhausted until 15:00 CET`
+(SP-SUBSCRIPTION-LIMIT-IS-NAMED).
+
 In CI each job proxy keeps its breaker in its own `runner.temp`
 (`REPOACH_BREAKER_PROBE_SEED_DB`), so one job's trips never lock the
 next. Locally the breaker is the project's ledger; at start the proxy
