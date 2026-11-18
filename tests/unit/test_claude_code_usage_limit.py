@@ -22,19 +22,23 @@ unchanged.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
 from repoach.agent_engine.agent_loop import AgentLoop
 from repoach.agent_engine.transport_window import configured_transport_window_s
+from repoach.cli.chain_status import _build_breaker_lines
 from repoach.llm.capability import CapabilityTier
 from repoach.llm_proxy.api.services import ClaudeProxyService, _classify_failover_reason
 from repoach.llm_proxy.config import settings as settings_module
@@ -51,6 +55,7 @@ from repoach.llm_proxy.providers.claude_code.usage_limit import (
     hold_sentence,
     is_usage_limit,
     parse_usage_limit,
+    status_line,
 )
 from repoach.llm_proxy.providers.exceptions import ProviderError, SubscriptionLimitError
 from repoach.llm_proxy.routing import get_breaker, reset_breaker
@@ -63,6 +68,8 @@ from repoach.project.config import (
     parse_project_config,
 )
 from repoach.providers.errors import GatewayTransportError, SubscriptionExhaustedError
+from repoach.review.review_retry import incomplete_cause
+from repoach.review.reviewer import ReviewVerdict, Sentinel
 from tests.unit.test_proxy_output_cap_is_not_transport import _ask, _gateway
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -661,3 +668,55 @@ def test_direct_provider_raises_not_retryable(
     assert raised.value.resets_at == datetime(2026, 1, 1, 13, 50, tzinfo=UTC)
     assert str(raised.value) == f"{FIVE_HOUR_SENTENCE}; no metered hop configured"
     assert spawns.calls == 1
+
+
+class _Health:
+    """The ``httpx.AsyncClient`` ``chain-status`` reads ``/health`` with: the app's own answer."""
+
+    def __init__(self, body: dict[str, Any]) -> None:
+        self._body = body
+
+    async def get(self, url: str, timeout: float) -> Any:
+        return SimpleNamespace(status_code=200, json=lambda: self._body)
+
+
+def test_review_error_line_and_status_line_name_the_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("REPOACH_TRANSPORT_RETRY_WINDOW_S", "300")
+    monkeypatch.setattr(
+        "repoach.agent_engine.agent_loop.configured_transport_window_s",
+        configured_transport_window_s,
+    )
+    monkeypatch.setattr(
+        "repoach.agent_engine.agent_loop.get_settings",
+        lambda: SimpleNamespace(
+            llm_proxy_base_url="http://testserver", llm_proxy_auth_token=SecretStr("t")
+        ),
+    )
+    monkeypatch.setattr("time.sleep", lambda *_a, **_kw: None)
+    spawns = _Spawns()
+    client, _service = _app(monkeypatch, ALL_TIERS)
+    with client, _spawning(spawns):
+        loop = AgentLoop(capability=CapabilityTier.OPUS, max_tokens=4096)
+        loop._client = _gateway(monkeypatch, client)
+        outcome = Sentinel(loop=loop).review_diff(
+            "diff --git a/x.py b/x.py\n+x = 1\n", pr_number=313
+        )
+        health = client.get("/health").json()
+
+    assert outcome.verdict is ReviewVerdict.ERROR
+    assert outcome.summary.startswith(
+        "[parse_failed:TRANSPORT] provider refused, not retried — SubscriptionExhaustedError: "
+        f"{FIVE_HOUR_SENTENCE}"
+    )
+    assert "provider_error" not in outcome.summary
+    assert spawns.calls == 1
+    assert incomplete_cause(ReviewVerdict.ERROR, [outcome], []) == "other"
+
+    expected = "claude_code: subscription_exhausted until 13:50 UTC"
+    assert status_line("claude_code", datetime(2026, 1, 1, 13, 50, tzinfo=UTC)) == expected
+    assert [(h["provider"], h["reason"], h["line"]) for h in health["holds"]] == [
+        ("claude_code", SUBSCRIPTION_EXHAUSTED, expected)
+    ]
+    lines = asyncio.run(_build_breaker_lines("http://testserver", _Health(health), {}))
+    assert f"  {expected}" in lines
+    assert not any("quarantined" in line and "subscription_exhausted" in line for line in lines)

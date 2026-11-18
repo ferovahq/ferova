@@ -10,6 +10,7 @@ from repoach.health.credits import get_cached_credits
 from repoach.llm_proxy.config.settings import Settings
 from repoach.llm_proxy.core.anthropic import get_token_count
 from repoach.llm_proxy.instance import current_instance
+from repoach.llm_proxy.providers.claude_code.usage_limit import hold_statuses
 from repoach.llm_proxy.routing import RoutingTable, Tier, get_breaker
 
 from . import dependencies
@@ -192,6 +193,10 @@ async def health(
       (SP-CHAIN-DEAD-HOP-QUARANTINE), one entry per currently-down ref
       with ``ref``, ``reason``, ``ttl_remaining_s``, and
       ``consecutive_failures``; empty when nothing is tripped.
+    * ``holds`` — one entry per provider held for its subscription's
+      usage limit (SP-SUBSCRIPTION-LIMIT-IS-NAMED D4): ``provider``,
+      ``reason``, ``until`` (ISO 8601) and ``line``, ``claude_code:
+      subscription_exhausted until 15:00 CET``; empty when none is held.
     * ``credits`` — the OpenRouter account balance (SP-CREDITS-CHECK)
       when ``open_router_api_key`` is configured and a snapshot is
       available; ``null`` when the key is absent or the fetch fails.
@@ -236,6 +241,9 @@ async def health(
             }
             for entry in breaker_entries
         ],
+        "holds": hold_statuses(
+            ((str(e.ref), e.reason, e.ttl_remaining_s) for e in breaker_entries),
+        ),
         "credits": credits,
     }
 
