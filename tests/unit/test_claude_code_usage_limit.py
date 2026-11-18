@@ -32,6 +32,12 @@ import pytest
 from repoach.llm_proxy.routing import get_breaker, reset_breaker
 from repoach.llm_proxy.routing.breaker import SUBSCRIPTION_EXHAUSTED, wall_clock
 from repoach.llm_proxy.routing.refs import ModelRef
+from repoach.project.config import (
+    SUBSCRIPTION_HOLD_DEFAULT_S,
+    SUBSCRIPTION_HOLD_MAX_S,
+    ConfigError,
+    parse_project_config,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = REPO_ROOT / "tests" / "fixtures" / "claude_code" / "usage_limit.json"
@@ -114,3 +120,25 @@ def test_a_hold_keeps_the_reason_of_a_longer_trip() -> None:
 def test_the_wall_clock_names_the_minute_in_the_moment_s_own_zone() -> None:
     assert wall_clock(datetime(2026, 1, 1, 13, 49, 45, tzinfo=UTC)) == "13:50 UTC"
     assert wall_clock(datetime(2026, 1, 1, 13, 50, 10, tzinfo=UTC)) == "13:50 UTC"
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [("", SUBSCRIPTION_HOLD_DEFAULT_S), ("subscription_hold_s = 600", 600)],
+    ids=["unset", "set"],
+)
+def test_the_default_hold_is_a_repoach_toml_key(line: str, expected: int, tmp_path: Path) -> None:
+    config = parse_project_config(f"[provider]\n{line}\n", tmp_path / "repoach.toml")
+    assert config.provider.subscription_hold_s == expected
+    assert SUBSCRIPTION_HOLD_DEFAULT_S == 1800
+    assert SUBSCRIPTION_HOLD_MAX_S == 18_000
+
+
+@pytest.mark.parametrize("value", ["0", "18001", "true"], ids=["zero", "past-the-cap", "bool"])
+def test_a_default_hold_outside_one_second_to_five_hours_is_refused(
+    value: str, tmp_path: Path
+) -> None:
+    with pytest.raises(ConfigError, match="subscription_hold_s"):
+        parse_project_config(
+            f"[provider]\nsubscription_hold_s = {value}\n", tmp_path / "repoach.toml"
+        )
