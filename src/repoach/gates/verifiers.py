@@ -776,6 +776,25 @@ def node_install_hint(root: Path) -> str | None:
     return "; ".join(hints) or None
 
 
+_TOOLCHAIN_INSTALL_HINTS: dict[Language, tuple[tuple[str, str], ...]] = {
+    Language.PYTHON: (
+        ("ruff", "python -m pip install ruff"),
+        ("pytest", "python -m pip install pytest"),
+    ),
+    Language.GO: (("go", "https://go.dev/doc/install"),),
+    Language.RUST: (("cargo", "https://rustup.rs/"),),
+}
+
+
+def missing_toolchain_install_hints(language: Language) -> tuple[tuple[str, str], ...]:
+    """Return the missing executable and install instructions for standard tools."""
+    return tuple(
+        (binary, hint)
+        for binary, hint in _TOOLCHAIN_INSTALL_HINTS.get(language, ())
+        if which(binary) is None
+    )
+
+
 def availability_table(root: Path, config: GatesConfig) -> list[AvailabilityRow]:
     """Return the per-language verifier availability for ``doctor --gates``."""
     rows: list[AvailabilityRow] = []
@@ -803,6 +822,7 @@ __all__ = [
     "VerifierReport",
     "VerifierStatus",
     "availability_table",
+    "missing_toolchain_install_hints",
     "node_install_hint",
     "run_verifiers",
 ]
