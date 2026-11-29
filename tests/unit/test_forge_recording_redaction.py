@@ -1753,7 +1753,8 @@ def test_a_forge_failure_exits_2_naming_its_class_and_never_what_the_cli_printed
     argv = ["--forge", "github", "--case", "c", "--method", "reviews", "--out", str(out)]
     assert rec.main(argv) == 2
     err = capsys.readouterr()
-    assert (err.out, err.err) == ("", f"forge call failed ({expected})\n")
+    missing = ": needs the 'gh' CLI on PATH" if returncode == 127 else ""
+    assert (err.out, err.err) == ("", f"forge call failed ({expected}){missing}\n")
     for value in ("zqlogin", "zqsecret", "zqcorp", "zqteam", "zqrepo", "fatal"):
         assert value not in err.err
     assert not out.exists()

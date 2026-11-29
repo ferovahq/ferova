@@ -2018,9 +2018,10 @@ Amendment (0.30, 2026-11-29): review round 11 of PR #319.
 `scripts/record_forge_fixture.py` wrote a `ForgeError` as its message, and
 `raise_for_gh` builds that message from up to 500 characters of `gh`'s stderr,
 which can name a private remote, a login or a token-shaped value. It now writes
-`forge call failed (<class>)` (`forge_refusal`), the most specific class raised
-(`ForgeError`, `ForgeUnavailableError`, `ForgeNotFoundError`,
-`ForgeForbiddenError`, ...), and exits 2 as before; the other refusals keep
+`forge call failed (<class>)`, the most specific class raised (`ForgeError`,
+`ForgeUnavailableError`, `ForgeNotFoundError`, `ForgeForbiddenError`, ...),
+followed for a missing CLI by `: needs the '<gh|glab>' CLI on PATH` (the
+binary the forge sets, never its output), and exits 2 as before; the other refusals keep
 their messages, which name no value. Test:
 `test_a_forge_failure_exits_2_naming_its_class_and_never_what_the_cli_printed`.
 
