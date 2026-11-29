@@ -5,12 +5,13 @@ description: Launch N sonnets in parallel on independent specs, each in an isola
 
 # parallel-sonnet-dispatch
 
-Used 2026-04-28 to land 5 specs in 30 minutes (CH-11b,
-Source resilience, CH-08, Sofascore-down test, doc audit). Pattern:
+Run several specs at once when they cannot collide. Pattern:
 
 ## When to use
 
-- ≥2 specs that touch **disjoint files** (no merge-time conflict).
+- ≥2 specs that touch **disjoint files** (no merge-time conflict); the
+  `owns` and `depends_on` frontmatter of each spec, or
+  `repoach arch graph`, shows the overlap.
 - Each spec has a clear PLAN, DISCIPLINE block, and DELIVERABLE
   contract.
 - The orchestrator (opus) can wait asynchronously without blocking on
@@ -36,14 +37,17 @@ Source resilience, CH-08, Sofascore-down test, doc audit). Pattern:
 5. When notifications come in, review each sonnet's output:
    - `git log <worktree-branch>` to confirm commits landed there.
    - `git worktree list` to confirm isolation held.
-   - If commits landed on `main` instead of the worktree branch
-     (isolation failure), see `agent-isolation-respect`.
+   - If commits landed on `develop` or `main` instead of the worktree
+     branch (isolation failure), see `agent-isolation-respect`.
 
-6. Merge sequentially — handle merge-time conflicts.
+6. Land sequentially: one PR per spec against `develop`; when an
+   earlier one lands first, merge `origin/develop` into the next branch
+   (never rebase a pushed branch).
 
 ## Anti-patterns
 
-- Dispatching 5 sonnets all touching `workflow.py`: their commits will
-  ALL conflict at merge time, costing more than serial dispatch.
+- Dispatching several sonnets all touching
+  `src/repoach/review/orchestrator.py`: their PRs will ALL conflict,
+  costing more than serial dispatch.
 - Polling sonnet output via `TaskOutput` in a tight loop: the agent's
   own waits cost cache and tokens.
