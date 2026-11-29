@@ -1,11 +1,11 @@
 ---
 id: SP-RECORDER-REDACTS-BY-CLASS
 title: The forge recorder replaces every login by its class word, drops names and avatars, makes user ids synthetic at record time, and refuses a fixture it cannot classify
-version: 0.29
+version: 0.30
 status: approved
 author: agent
 created: 2026-11-18
-updated: 2026-11-25
+updated: 2026-11-29
 
 owns:
   code: [scripts/record_forge_fixture.py, scripts/redact_forge_fixtures.py, tests/unit/test_forge_recording_redaction.py, tests/unit/test_forge_recording_acceptance_corpus.py, tests/unit/test_forge_closure.py, tests/unit/test_forge_recorder_sweep.py]
@@ -2011,6 +2011,18 @@ to impose.
 
 Counts: 1 108 rows = 796 planted + 312 ordinary = 890 written + 216 refused + 2
 bounded, 26 residuals.
+
+Amendment (0.30, 2026-11-29): review round 11 of PR #319.
+
+(a) **D4, a forge failure is named by its class.** `main()` of
+`scripts/record_forge_fixture.py` wrote a `ForgeError` as its message, and
+`raise_for_gh` builds that message from up to 500 characters of `gh`'s stderr,
+which can name a private remote, a login or a token-shaped value. It now writes
+`forge call failed (<class>)` (`forge_refusal`), the most specific class raised
+(`ForgeError`, `ForgeUnavailableError`, `ForgeNotFoundError`,
+`ForgeForbiddenError`, ...), and exits 2 as before; the other refusals keep
+their messages, which name no value. Test:
+`test_a_forge_failure_exits_2_naming_its_class_and_never_what_the_cli_printed`.
 
 ## Intent
 
