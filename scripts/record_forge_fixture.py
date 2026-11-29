@@ -70,9 +70,26 @@ from repoach.forge.fixture_pipeline import FixtureWriteError, OriginRemoteError,
 from repoach.forge.protocol import ForgeError
 from repoach.forge.recording import NeedleError, SyntheticIdsExhaustedError
 
-__all__ = ["FIXTURE_ROOT", "main"]
+__all__ = ["FIXTURE_ROOT", "forge_refusal", "main"]
 
 FIXTURE_ROOT = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "forge"
+
+
+def forge_refusal(exc: ForgeError) -> str:
+    """The line a forge failure prints: its class and a fixed reason, never its message.
+
+    A :class:`~repoach.forge.protocol.ForgeError` carries what ``gh`` or ``glab`` printed
+    (:func:`repoach.forge.github.raise_for_gh` keeps up to 500 characters of stderr), which can
+    name a private remote, a login or a token-shaped value; the recorder's other refusals name a
+    reason, a kind, an ordinal or a path, never a value (PR #319 round 11).
+
+    Args:
+        exc: The forge failure that stopped the recording.
+
+    Returns:
+        ``forge call failed (<class>)``, the class being the most specific one raised.
+    """
+    return f"forge call failed ({type(exc).__name__})"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -113,9 +130,11 @@ def main(argv: list[str] | None = None) -> int:
         FixtureWriteError,
         SyntheticIdsExhaustedError,
         NeedleError,
-        ForgeError,
     ) as exc:
         sys.stderr.write(f"{exc}\n")
+        return 2
+    except ForgeError as exc:
+        sys.stderr.write(f"{forge_refusal(exc)}\n")
         return 2
     sys.stdout.write(f"{path}\n")
     return 0

@@ -51,7 +51,7 @@ from repoach.forge.fixture_reading import (
     decode_json_values,
     fixture_strings,
 )
-from repoach.forge.github import GitHubForge
+from repoach.forge.github import GitHubForge, raise_for_gh
 from repoach.forge.gitlab import GitLabForge
 from repoach.forge.protocol import Forge, ForgeError
 from repoach.forge.recording import (
@@ -1699,7 +1699,6 @@ def test_a_remote_userinfo_is_never_kept() -> None:
         fixture_pipeline.OriginRemoteError,
         SyntheticIdsExhaustedError,
         NeedleError,
-        ForgeError,
     ],
 )
 def test_every_refusal_class_of_the_recorder_exits_2_and_writes_nothing(
@@ -1719,6 +1718,44 @@ def test_every_refusal_class_of_the_recorder_exits_2_and_writes_nothing(
     assert rec.main(argv) == 2
     err = capsys.readouterr()
     assert (err.out, err.err) == ("", "refused at exchanges[0]\n")
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("returncode", "expected"),
+    [
+        (1, "ForgeError"),
+        (127, "ForgeUnavailableError"),
+        (1, "ForgeNotFoundError"),
+        (1, "ForgeForbiddenError"),
+    ],
+)
+def test_a_forge_failure_exits_2_naming_its_class_and_never_what_the_cli_printed(
+    returncode: int,
+    expected: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """PR #319 round 11: a ``ForgeError`` carries the CLI's stderr; ``main`` prints its class only."""
+    status = {"ForgeNotFoundError": "HTTP 404", "ForgeForbiddenError": "HTTP 403"}.get(expected, "")
+    printed = (
+        f"{status} fatal: https://zqlogin:zqsecret@git.zqcorp.internal/zqteam/zqrepo.git "
+        "is not readable by zqlogin"
+    )
+
+    def _refuse(**_kw: object) -> Path:
+        raise_for_gh(CommandResult(returncode, "", printed, ["gh", "api"]))
+        raise AssertionError("raise_for_gh returned")
+
+    monkeypatch.setattr(rec, "record_live", _refuse)
+    out = tmp_path / "out"
+    argv = ["--forge", "github", "--case", "c", "--method", "reviews", "--out", str(out)]
+    assert rec.main(argv) == 2
+    err = capsys.readouterr()
+    assert (err.out, err.err) == ("", f"forge call failed ({expected})\n")
+    for value in ("zqlogin", "zqsecret", "zqcorp", "zqteam", "zqrepo", "fatal"):
+        assert value not in err.err
     assert not out.exists()
 
 
@@ -7452,7 +7489,7 @@ def test_record_refuses_an_unknown_method_and_a_replay_that_issues_another_call(
         )
         == 2
     )
-    assert capsys.readouterr().err.endswith("needs the 'gh' CLI on PATH\n")
+    assert capsys.readouterr().err == "forge call failed (ForgeError)\n"
 
 
 def _public_functions(tree: ast.Module) -> list[ast.FunctionDef]:
