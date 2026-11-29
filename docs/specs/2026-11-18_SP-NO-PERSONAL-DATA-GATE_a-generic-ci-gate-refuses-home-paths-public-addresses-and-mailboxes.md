@@ -1,11 +1,11 @@
 ---
 id: SP-NO-PERSONAL-DATA-GATE
 title: A generic gate refuses absolute home paths, public addresses, personal mailboxes and an untracked per-maintainer deny-list, with a declared allow-list and redacted output, and would have refused today's tree
-version: 0.5
+version: 0.6
 status: approved
 author: agent
 created: 2026-11-18
-updated: 2026-11-18
+updated: 2026-11-29
 
 owns:
   code: [src/repoach/lint/no_personal_data.py, scripts/lint_no_personal_data.py, .github/no-personal-data.toml, tests/unit/test_no_personal_data_gate.py, tests/unit/test_no_personal_data_scanner.py, tests/fixtures/personal_data/]
@@ -40,6 +40,20 @@ statement made precise.
 Amendment (0.3, 2026-11-18): the verifier's NO-GO on 0.2. Stale
 detection is per rule for a list-valued entry (D4), and the fixture
 directory's entry lists the three rules its files exercise, not four.
+
+Amendment (0.6, 2026-11-29): what SP-RECORDER-REDACTS-BY-CLASS (PR #319)
+changed here, in one place. D1 `home_path` reads every decoded form, an
+image-based Linux home, a Windows profile and that profile under the POSIX
+mounts (WSL, Git-Bash, MSYS2, Cygwin, Docker Desktop); the recorder holds the
+copy and a test holds the two byte-equal. D3 and the Interfaces: the
+variable is one entry per line and a comma is refused with exit 2, since the
+runner masks a secret's lines, never the parts of a line. The deny-list's
+names, contract and reader (`read_denylist`) live in
+`repoach.core.denylist`, which this gate imports. Its matcher
+(`denylist_patterns`, `denylist_hit`) is the recorder's rule, not D1's: a
+token ends at any character but a letter or a digit, so `control-<entry>` is
+a hit there; this gate keeps D1's boundary, where `-` and `_` are word
+characters.
 
 ## Intent
 

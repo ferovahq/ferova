@@ -1,11 +1,11 @@
 ---
 id: SP-UNIVERSAL-FORGE
 title: Forge protocol with GitHub and GitLab implementations and one conformance suite
-version: 0.2
+version: 0.3
 status: draft
 author: agent
 created: 2026-10-18
-updated: 2026-11-18
+updated: 2026-11-29
 
 owns:
   code: [src/repoach/forge/, tests/unit/test_forge_conformance.py, tests/unit/test_forge_select.py, tests/fixtures/forge/]
@@ -20,6 +20,8 @@ constraints: {}
 # Forge protocol with GitHub and GitLab implementations
 
 Amendment (0.2, 2026-11-18): personal strings replaced by placeholders (SP-SCRUB-PERSONAL-DATA-AT-HEAD D2); the fixture oracle is the class lint (D6).
+
+Amendment (0.3, 2026-11-29): `depends_on` gains SP-UNIVERSAL-INSTALL, since `src/repoach/forge/fixture_pipeline.py` imports `NotARepositoryError` from `src/repoach/core/paths.py`, which that spec owns (SP-RECORDER-REDACTS-BY-CLASS, PR #319); no behaviour of this spec changes.
 
 ## Intent
 

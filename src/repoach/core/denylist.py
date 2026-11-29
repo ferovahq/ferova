@@ -7,8 +7,12 @@ never printed, logged or bound to a name a traceback can show.
 This module is the one source of the deny-list (PR #319 round 9, 4689482906): its names
 (:data:`DENYLIST_ENV`, :data:`DENYLIST_FILE_NAME`, :data:`DENYLIST_MIN_LENGTH`), its contract (one
 entry per line, ``#`` comments in the file, a comma in the variable refused) and its reader
-(:func:`read_denylist`, :func:`denylist_patterns`, :func:`denylist_hit`). The gate of
-SP-NO-PERSONAL-DATA-GATE imports them from here when it lands and adds no copy. It stands in
+(:func:`read_denylist`). The gate of SP-NO-PERSONAL-DATA-GATE imports them from here when it
+lands and adds no copy. :func:`denylist_patterns` and :func:`denylist_hit` are the recorder's
+matching rule, not that gate's D1 ``denylist`` rule: an entry is a token where every character
+but a letter or a digit delimits, so ``control-<entry>`` and ``<entry>_x`` are hits and a
+fixture holding one is refused, where D1 counts ``-`` and ``_`` as word characters and leaves
+``control-<entry>`` unflagged in the tree (PR #319 round 10). It stands in
 ``repoach.core`` (round 10, 4688673733), outside the forge package: a lint imports the reader and
 its names without loading a forge. Two places
 restate a name because they cannot import it, and neither is a source: the ``env`` of the
@@ -203,7 +207,13 @@ def _read_entries(config_dir: Path | None) -> tuple[Denylist, bool, str]:
 
 
 def denylist_patterns(entries: list[str]) -> list[re.Pattern[str]]:
-    """SP-NO-PERSONAL-DATA-GATE D1 ``denylist``: each entry, folded (:func:`entry_fold`), a whole token.
+    """Each entry, folded (:func:`entry_fold`), a whole token: the recorder's rule, stricter than D1's.
+
+    A token ends at any character but a letter or a digit
+    (:func:`repoach.core.text_forms.token_pattern`), so ``-`` and ``_`` delimit and
+    ``control-<entry>`` is a hit. SP-NO-PERSONAL-DATA-GATE D1
+    matches with ``(?<![A-Za-z0-9_-])<entry>(?![A-Za-z0-9_-])`` and does not flag it: a tree lint
+    avoids that false positive, a recorder refuses the fixture instead (PR #319 round 10).
 
     Args:
         entries: The deny-list entries, in order.
