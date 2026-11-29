@@ -76,7 +76,7 @@ LANGUAGE_TABLE: tuple[LanguageSpec, ...] = (
         "vitest",
     ),
     LanguageSpec(Language.GO, (".go",), (), (), "go"),
-    LanguageSpec(Language.RUST, (".rs",), (), (), ""),
+    LanguageSpec(Language.RUST, (".rs",), (), ("cargo_check",), "cargo"),
     LanguageSpec(Language.VERILOG, (".v", ".sv", ".vh", ".svh"), (), ("verilator",), ""),
     LanguageSpec(Language.C, (".c", ".h"), (), ("gcc",), ""),
     LanguageSpec(

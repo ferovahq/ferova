@@ -1,11 +1,12 @@
 """Promised-test selectors in every supported form (SP-UNIVERSAL-GATES G8).
 
-A plan promises tests by selector.  Four forms are understood:
+A plan promises tests by selector.  The supported forms are:
 
 * pytest — ``tests/x.py::test_y`` (class segments allowed);
 * Vitest — ``src/x.test.ts > name`` (``describe > it`` chains allowed;
   ``::`` accepted as the separator too);
 * Go — ``./pkg -run TestY``;
+* Rust — ``cargo test module::test_name``;
 * declared command — ``cmd:<name>``, where ``<name>`` is a key of the
   project's ``[commands]`` table in ``repoach.toml``; a plan can never
   carry a free-form command line, only point at one the project wrote.
@@ -17,14 +18,18 @@ did not declare parses, but is never present and never runs green.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 
+from ..core.logging import get_logger
 from . import typescript as ts
 from .commands import run_argv, run_command
 from .config import GatesConfig, load_gates_config
+
+_log = get_logger(__name__)
 
 _JS_TEST_SUFFIXES: tuple[str, ...] = (".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs")
 """Suffixes a Vitest test file may carry."""
@@ -35,6 +40,9 @@ _COMMAND_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _GO_RE = re.compile(r"^(?P<pkg>\.{1,2}(?:/[^\s]*)?)\s+-run\s+(?P<name>\S+)$")
 """``./pkg -run TestY`` (also ``./...``)."""
 
+_CARGO_RE = re.compile(r"cargo\s+test\s+(?P<name>[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)")
+"""A Cargo test-harness name, without Cargo or harness flags."""
+
 
 class SelectorKind(StrEnum):
     """The test runner a selector addresses."""
@@ -42,6 +50,7 @@ class SelectorKind(StrEnum):
     PYTEST = "pytest"
     VITEST = "vitest"
     GO = "go"
+    CARGO = "cargo"
     COMMAND = "cmd"
 
 
@@ -103,6 +112,9 @@ def parse_selector(text: str) -> TestSelector | None:
     go = _GO_RE.match(raw)
     if go:
         return TestSelector(SelectorKind.GO, raw, file=go.group("pkg"), names=(go.group("name"),))
+    cargo = _CARGO_RE.fullmatch(raw)
+    if cargo:
+        return TestSelector(SelectorKind.CARGO, raw, names=(cargo.group("name"),))
     if " > " in raw:
         file_part, *names = (part.strip() for part in raw.split(" > "))
     elif "::" in raw:
@@ -123,11 +135,14 @@ def parse_selector(text: str) -> TestSelector | None:
 def promised_file(text: str) -> str | None:
     """Return the test file a selector promises, ``None`` when it names no file.
 
-    Go selectors name a package directory and ``cmd:`` selectors a
-    declared command: neither is a file a plan step must create.
+    Go, Cargo and ``cmd:`` selectors do not name a specific test file.
     """
     parsed = parse_selector(text)
-    if parsed is not None and parsed.kind in (SelectorKind.GO, SelectorKind.COMMAND):
+    if parsed is not None and parsed.kind in (
+        SelectorKind.GO,
+        SelectorKind.CARGO,
+        SelectorKind.COMMAND,
+    ):
         return None
     return selector_file(text)
 
@@ -153,19 +168,42 @@ def selector_file(text: str) -> str:
     return text.split("::", 1)[0]
 
 
+def _cargo_test_present(root: Path, name: str) -> bool:
+    """Look for a Rust test declaration by its trailing name without running Cargo."""
+    pattern = re.compile(
+        r"(?m)^\s*#\[\s*(?:\w+::)*test\s*(?:\([^\n]*\))?\s*\]"
+        r"\s*(?:#\[[^\n]*\]\s*)*(?:async\s+)?fn\s+" + re.escape(name) + r"\s*\("
+    )
+    for directory, dirs, files in os.walk(root):
+        dirs[:] = [entry for entry in dirs if entry != "target" and not entry.startswith(".")]
+        for filename in files:
+            source = Path(directory) / filename
+            if source.suffix != ".rs" or source.is_symlink() or not source.is_file():
+                continue
+            try:
+                text = source.read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                _log.debug("gates.cargo_selector_read_failed", path=str(source), error=str(exc))
+                continue
+            if pattern.search(text):
+                return True
+    return False
+
+
 def selector_present(root: Path, selector: TestSelector, config: GatesConfig | None = None) -> bool:
     """Whether a non-pytest selector's file and test name exist at head.
 
     Args:
         root: The project root.
-        selector: A parsed Vitest, Go or ``cmd`` selector (pytest
+        selector: A parsed Vitest, Go, Cargo or ``cmd`` selector (pytest
             selectors are judged by :func:`repoach.review.spec_gate.promised_present`).
         config: The project configuration; read from ``root`` when omitted.
 
     Returns:
         Vitest: the file exists and declares ``it``/``test``/``describe``
         with the trailing name.  Go: a ``*_test.go`` in the package
-        declares ``func <name>(``.  ``cmd``: the name is a key of the
+        declares ``func <name>(``. Cargo: a Rust source declares a test
+        function with the trailing name. ``cmd``: the name is a key of the
         project's ``[commands]``.  Pytest selectors return False here.
     """
     if selector.kind is SelectorKind.VITEST:
@@ -186,6 +224,8 @@ def selector_present(root: Path, selector: TestSelector, config: GatesConfig | N
             pattern.search(path.read_text(encoding="utf-8", errors="replace"))
             for path in package.glob("*_test.go")
         )
+    if selector.kind is SelectorKind.CARGO:
+        return _cargo_test_present(root, selector.name.rsplit("::", 1)[-1])
     if selector.kind is SelectorKind.COMMAND:
         resolved = config if config is not None else load_gates_config(root)
         return undeclared_command_reason(selector, resolved) is None
@@ -197,7 +237,7 @@ def run_selector(root: Path, selector: TestSelector, config: GatesConfig) -> tup
 
     Args:
         root: The project root.
-        selector: A parsed Vitest, Go or ``cmd`` selector.
+        selector: A parsed Vitest, Go, Cargo or ``cmd`` selector.
         config: The project configuration (timeout, declared commands).
 
     Returns:
@@ -215,6 +255,14 @@ def run_selector(root: Path, selector: TestSelector, config: GatesConfig) -> tup
     if selector.kind is SelectorKind.GO:
         argv = ["go", "test", selector.file, "-run", f"^{selector.name}$"]
         result = run_argv(argv, cwd=root, timeout_s=config.timeout_s)
+        return result.passed, result.tail
+    if selector.kind is SelectorKind.CARGO:
+        argv = ["cargo", "test", "--workspace", selector.name, "--", "--exact"]
+        result = run_argv(argv, cwd=root, timeout_s=config.timeout_s)
+        if result.passed and not re.search(
+            r"(?m)^test result: ok\. [1-9][0-9]* passed\b", result.stdout
+        ):
+            return False, f"{result.tail}\nno passing Cargo test matched {selector.name!r}"
         return result.passed, result.tail
     if selector.kind is SelectorKind.VITEST:
         target = root / selector.file
