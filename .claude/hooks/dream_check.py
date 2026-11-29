@@ -7,8 +7,10 @@ Checks two conditions:
 
 If both are met, emits a SHORT reminder to stdout nudging the operator
 to run ``/dream`` when convenient. It NEVER triggers the consolidation
-itself — the reflective pass lives in the ``/dream`` slash command
-(``.claude/commands/dream.md``) and runs only on deliberate invocation.
+itself — the reflective pass is the maintainer's global ``/dream``
+command (``~/.claude/commands/dream.md``, shared by every project; the
+repository keeps no copy), run weekly by OpenClaw and on deliberate
+invocation.
 
 This separation (reminder vs. auto-trigger) means the dream can never
 hijack a non-interactive ``claude -p`` session: a headless subprocess
@@ -110,9 +112,10 @@ def main():
 
 DREAM_REMINDER = """\
 [dream-mode] A memory dream is due — {new_sessions} sessions since the last on \
-{last_dream}, {memory_files} memory files. Run `/dream` when convenient for a \
-reflective consolidation pass (merge redundant memories, prune stale facts, \
-refresh the index). This is a reminder only; nothing runs automatically."""
+{last_dream}, {memory_files} memory files. Run `/dream` \
+(~/.claude/commands/dream.md) when convenient for a consolidation pass \
+(merge redundant memories, prune stale facts, compact instruction files to \
+their budget). This is a reminder only; nothing runs automatically."""
 
 
 if __name__ == "__main__":

@@ -35,3 +35,9 @@ You are now acting as the **{Role}** for this project.
 Keep "Your Role / Approach / When to invoke" stable — Dream Mode treats them
 as personality and won't auto-edit them. Add a "Common debugging" or "Current
 Status" section that Dream Mode *can* refresh as the project state evolves.
+Each command file stays under 15 000 bytes.
+
+`/dream` is not in this directory: the maintainer's single procedure for every
+project is `~/.claude/commands/dream.md` (run weekly by OpenClaw and on demand;
+it lands repository changes as a PR). `.claude/hooks/dream_check.py` only
+reminds that a dream is due.
