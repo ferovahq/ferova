@@ -1,11 +1,11 @@
 ---
 id: SP-RECORDER-REDACTS-BY-CLASS
 title: The forge recorder replaces every login by its class word, drops names and avatars, makes user ids synthetic at record time, and refuses a fixture it cannot classify
-version: 0.30
+version: 0.31
 status: approved
 author: agent
 created: 2026-11-18
-updated: 2026-11-29
+updated: 2026-11-30
 
 owns:
   code: [scripts/record_forge_fixture.py, scripts/redact_forge_fixtures.py, tests/unit/test_forge_recording_redaction.py, tests/unit/test_forge_recording_acceptance_corpus.py, tests/unit/test_forge_closure.py, tests/unit/test_forge_recorder_sweep.py]
@@ -2024,6 +2024,29 @@ followed for a missing CLI by `: needs the '<gh|glab>' CLI on PATH` (the
 binary the forge sets, never its output), and exits 2 as before; the other refusals keep
 their messages, which name no value. Test:
 `test_a_forge_failure_exits_2_naming_its_class_and_never_what_the_cli_printed`.
+
+Amendment (0.31, 2026-11-30): verifier round on PR #319 at `85e216d`.
+
+(a) **D4, the recorder's logs name a field by its class.** 0.30 (a) kept the
+CLI's words out of `main()`'s own line, but not out of the logs: the script
+pointed structlog's unconfigured default (every level, every field) at
+stderr, and the forge modules log what `gh` or `glab` printed
+(`github.py` `forge.github.not_a_collaborator error=exc.message[:120]`,
+`gh.pr_list_failed stderr=res.stderr[:200]`, `gitlab.py` the same with
+`[:200]`), plus a `login=`. A fake `gh` answering `HTTP 404` with a token
+and a URL had both reach the terminal. `main()` now runs `record_live`
+inside `fixture_pipeline.recorder_logs_on_stderr()`: a log line keeps its
+level, its event name and its numbers, booleans and `None`, and writes every
+other value as its type's name (`error='str'`), on stderr; the previous
+structlog configuration is put back on exit. The forge modules' own logging is
+unchanged (out of scope: they log for the CLI's operator). The script takes
+`recorder_logs_on_stderr` from the pipeline instead of calling
+`route_default_logs_to_stderr`. Tests:
+`test_the_recorder_logs_no_word_of_what_the_cli_printed` (fake `gh` 404 in a
+fresh interpreter, no marker on stderr),
+`test_the_recorder_log_policy_names_each_field_by_class_and_puts_the_old_one_back`,
+`test_the_live_script_is_the_command_line_of_the_pipeline` (its allowed
+names follow).
 
 ## Intent
 

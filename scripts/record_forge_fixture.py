@@ -48,7 +48,8 @@ refuses (a known value, a host that is neither a placeholder nor public,
 a public address, a mailbox that is neither a placeholder nor a
 documentation literal) exits 2 naming a reason, a kind, an ordinal and
 the key path, never the value, and writes nothing. ``source`` names the
-forge and the date, never the checkout's folder. Logs go to stderr;
+forge and the date, never the checkout's folder. Logs go to stderr, each
+field but a number named by its type only (no word of what the CLI printed);
 stdout is the fixture's path or nothing.
 
 ``--trim N`` keeps only the first ``N`` items of every JSON array in
@@ -64,9 +65,13 @@ import sys
 from pathlib import Path
 
 from repoach.core.denylist import DenylistError
-from repoach.core.logging import route_default_logs_to_stderr
 from repoach.forge.fixture_judge import UnclassifiedValueError
-from repoach.forge.fixture_pipeline import FixtureWriteError, OriginRemoteError, record_live
+from repoach.forge.fixture_pipeline import (
+    FixtureWriteError,
+    OriginRemoteError,
+    record_live,
+    recorder_logs_on_stderr,
+)
 from repoach.forge.protocol import ForgeError
 from repoach.forge.recording import NeedleError, SyntheticIdsExhaustedError
 
@@ -82,7 +87,9 @@ def main(argv: list[str] | None = None) -> int:
     :class:`~repoach.forge.protocol.ForgeError` carries what ``gh`` or ``glab`` printed
     (:func:`repoach.forge.github.raise_for_gh` keeps up to 500 characters of stderr), which can
     name a private remote, a login or a token-shaped value (PR #319 round 11). A missing CLI is
-    also named by the binary the forge set, ``gh`` or ``glab``.
+    also named by the binary the forge set, ``gh`` or ``glab``. For the same reason the run logs
+    through :func:`~repoach.forge.fixture_pipeline.recorder_logs_on_stderr`: a log line names
+    its event and its numbers, and every other field by its type only (PR #319 round 12).
 
     Args:
         argv: The command line after the program name; ``sys.argv[1:]`` when ``None``.
@@ -90,7 +97,6 @@ def main(argv: list[str] | None = None) -> int:
     Returns:
         ``0`` when the fixture is written, ``2`` on a refusal (the reason on stderr).
     """
-    route_default_logs_to_stderr()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--forge", required=True, choices=["github", "gitlab"])
     parser.add_argument("--cwd", type=Path, default=Path.cwd())
@@ -102,16 +108,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=FIXTURE_ROOT)
     ns = parser.parse_args(argv)
     try:
-        path = record_live(
-            forge_name=ns.forge,
-            cwd=ns.cwd,
-            case=ns.case,
-            method=ns.method,
-            args=json.loads(ns.args),
-            kwargs=json.loads(ns.kwargs),
-            trim=ns.trim,
-            out_root=ns.out,
-        )
+        with recorder_logs_on_stderr():
+            path = record_live(
+                forge_name=ns.forge,
+                cwd=ns.cwd,
+                case=ns.case,
+                method=ns.method,
+                args=json.loads(ns.args),
+                kwargs=json.loads(ns.kwargs),
+                trim=ns.trim,
+                out_root=ns.out,
+            )
     except (
         UnclassifiedValueError,
         DenylistError,

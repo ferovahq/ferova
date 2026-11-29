@@ -30,11 +30,13 @@ from types import ModuleType
 from typing import Any, cast
 
 import pytest
+import structlog
 import yaml
 from structlog.testing import capture_logs
 
 from repoach.core import denylist as deny_list
 from repoach.core import text_forms
+from repoach.core.logging import get_logger
 from repoach.forge import (
     closure,
     closure_tables,
@@ -1758,6 +1760,69 @@ def test_a_forge_failure_exits_2_naming_its_class_and_never_what_the_cli_printed
     for value in ("zqlogin", "zqsecret", "zqcorp", "zqteam", "zqrepo", "fatal"):
         assert value not in err.err
     assert not out.exists()
+
+
+_LEAK_DRIVER = """
+import importlib.util, sys
+from pathlib import Path
+from repoach.forge.github import GitHubForge
+from repoach.forge.runner import CommandResult
+spec = importlib.util.spec_from_file_location("record_forge_fixture", sys.argv[1])
+rec = importlib.util.module_from_spec(spec)
+sys.modules["record_forge_fixture"] = rec
+spec.loader.exec_module(rec)
+tmp = Path(sys.argv[2])
+def build(**kw):
+    binary = tmp / "gh"
+    binary.write_text("")
+    forge = GitHubForge(cwd=tmp, gh_path=str(binary), bot_login="review-agent-x")
+    forge._spawn = lambda argv, *, input_data=None: CommandResult(
+        returncode=1, stdout="", stderr=sys.argv[3], argv=list(argv))
+    return forge
+from repoach.forge import fixture_pipeline
+fixture_pipeline.select_forge = build
+argv = ["--forge", "github", "--cwd", str(tmp), "--case", "c", "--method", "is_maintainer",
+        "--args", '["zqmember"]', "--out", str(tmp / "out")]
+sys.exit(rec.main(argv))
+"""
+
+
+def test_the_recorder_logs_no_word_of_what_the_cli_printed(tmp_path: Path) -> None:
+    """D4 (0.31, PR #319 round 12): a fake ``gh`` answering 404 with a token and a URL leaks neither.
+
+    ``GitHubForge.is_maintainer`` logs ``forge.github.not_a_collaborator`` with ``error=`` the
+    first 120 characters of the CLI's stderr and ``login=`` the login asked about; under the
+    recorder the line keeps its event name and writes those fields as ``'str'``.
+    """
+    driver = _checkout(tmp_path) / "leak_driver.py"
+    driver.write_text(_LEAK_DRIVER)
+    script = str(ROOT / "scripts" / "record_forge_fixture.py")
+    printed = (
+        "HTTP 404: Not Found (https://zqlogin:zqsecret@git.zqcorp.internal/zqteam/zqrepo) "
+        "token ghp_zqtoken0123456789"
+    )
+    done = _run_script([sys.executable, str(driver), script, str(tmp_path), printed], tmp_path)
+    assert "event='forge.github.not_a_collaborator'" in done.stderr, done.stderr
+    assert "error='str'" in done.stderr
+    for value in ("zqlogin", "zqsecret", "zqcorp", "zqteam", "zqrepo", "zqtoken", "zqmember"):
+        assert value not in done.stderr, value
+
+
+def test_the_recorder_log_policy_names_each_field_by_class_and_puts_the_old_one_back(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """D4 (0.31): numbers stay, every other value is its type's name; the caller's configuration returns."""
+    before = structlog.get_config()
+    with fixture_pipeline.recorder_logs_on_stderr():
+        get_logger("repoach.forge.gitlab").warning(
+            "forge.gitlab.example", stderr="zqsecret printed", number=3, ok=True, gone=None
+        )
+    err = capsys.readouterr()
+    assert err.out == ""
+    assert err.err == (
+        "level='warning' event='forge.gitlab.example' stderr='str' number=3 ok=True gone=None\n"
+    )
+    assert structlog.get_config() == before
 
 
 @pytest.mark.parametrize(
@@ -8177,13 +8242,13 @@ def test_the_live_script_is_the_command_line_of_the_pipeline() -> None:
         and (node.module or "").startswith(("repoach.forge", "repoach.core.denylist"))
         for alias in node.names
     }
-    assert taken == {"record_live", *_caught_by_main(rec)}
+    assert taken == {"record_live", "recorder_logs_on_stderr", *_caught_by_main(rec)}
     called = {
         node.func.id
         for node in ast.walk(tree)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
     }
-    assert called == {"main", "record_live", "route_default_logs_to_stderr", "Path"}
+    assert called == {"main", "record_live", "recorder_logs_on_stderr", "Path"}
     for name in ("record_live", "build_roles", "origin_url", "git_env", "OriginRemoteError"):
         assert getattr(fixture_pipeline, name).__module__ == fixture_pipeline.__name__, name
 

@@ -32,11 +32,15 @@ import json
 import os
 import re
 import subprocess
-from collections.abc import Callable, Sequence
+import sys
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+import structlog
 
 from repoach.core.denylist import Denylist, read_denylist
 from repoach.core.logging import get_logger
@@ -598,6 +602,53 @@ def _replay(
         return serialize_result(getattr(forge, method)(*typed_args, **typed_kwargs)), None
     except ForgeError as exc:
         return None, type(exc).__name__
+
+
+def _field_by_class(_logger: object, _name: str, event: dict[str, Any]) -> dict[str, Any]:
+    """Keep a log event's name, level and numbers; write every other field as its type's name."""
+    kept: dict[str, Any] = {}
+    for key, value in event.items():
+        if key in {"event", "level"} or value is None or isinstance(value, (bool, int, float)):
+            kept[key] = value
+        else:
+            kept[key] = type(value).__name__
+    return kept
+
+
+def _stderr_logger(*_args: object) -> structlog.PrintLogger:
+    """A print logger on the ``sys.stderr`` current when the logger is made."""
+    return structlog.PrintLogger(file=sys.stderr)
+
+
+@contextmanager
+def recorder_logs_on_stderr() -> Iterator[None]:
+    """For the recorder's run, log to stderr with each field's value named by its class only.
+
+    SP-RECORDER-REDACTS-BY-CLASS 0.31 (D4, PR #319 round 12): the forge modules log what
+    ``gh`` or ``glab`` printed (an ``error=`` of a :class:`~repoach.forge.protocol.ForgeError`'s
+    message, a ``stderr=`` of the CLI's), and a login or a path in other fields; any of them can
+    name a private remote, a person or a token-shaped value. While the recorder runs, a log line
+    keeps its level, its event name and its numbers, booleans and ``None``; every other value is
+    written as its type's name (``error='str'``). The previous structlog configuration is put back
+    on exit, so an in-process caller keeps its own.
+
+    Yields:
+        Nothing; the configuration holds inside the ``with`` block.
+    """
+    previous = structlog.get_config()
+    structlog.configure(
+        processors=[
+            structlog.processors.add_log_level,
+            _field_by_class,
+            structlog.processors.KeyValueRenderer(key_order=["level", "event"]),
+        ],
+        logger_factory=_stderr_logger,
+        cache_logger_on_first_use=False,
+    )
+    try:
+        yield
+    finally:
+        structlog.configure(**previous)
 
 
 def record_live(
