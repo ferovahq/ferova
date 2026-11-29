@@ -28,7 +28,7 @@ DISCIPLINE
   and report what's missing.
 ```
 
-Never `wip(...)`: `.githooks/commit-msg` refuses any header whose type
+Never a `wip` type: `.githooks/commit-msg` refuses any header whose type
 is not in the list above. No step counters (`1/3`) or sprint codes in
 the header either.
 
