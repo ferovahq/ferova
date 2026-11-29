@@ -1,11 +1,11 @@
 ---
 id: SP-CHAINS-SINGLE-SOURCE
 title: Make chains.env the authoritative single source for capability chains
-version: 0.1
+version: 0.2
 status: approved
 author: agent
 created: 2026-06-21
-updated: 2026-06-21
+updated: 2026-11-29
 
 owns:
   code: [chains.env]                       # the canonical capability-chain file (non-importable; import tier never fires)
@@ -18,6 +18,24 @@ constraints: {}
 ---
 
 # SP-CHAINS-SINGLE-SOURCE — make chains.env the authoritative single source for capability chains
+
+## Amended (0.2, 2026-11-29) by SP-CHAINS-PER-USER
+
+NG3 is superseded. The chains are per user: each user's chain lives in a
+user chains file outside any checkout (`$REPOACH_CHAINS_FILE`, else
+`$XDG_CONFIG_HOME/repoach/chains.env`). The repository tracks only a
+template (`src/repoach/llm_proxy/config/chains.example.env`) and repoach's
+own CI chains (`.github/review-chains.env`). The rest of this spec still
+holds once re-targeted:
+
+- G1 and G3 (the chains file is read last and beats `.env`) apply to the
+  resolved user chains file.
+- G2 (bare `MODEL_*` keys only) is unchanged.
+- `format:capability-chains` stays owned here.
+
+When SP-CHAINS-PER-USER untracks `chains.env` (its slice S4), the same PR
+drops `chains.env` from `owns.code` and re-targets
+`tests/unit/test_chains_single_source.py` as its D9 states.
 
 ## Intent
 End the `chains.env` ↔ `.env` drift on the four capability chains
@@ -55,7 +73,8 @@ are the proxy's own config resolution.
 - NG2: Does NOT change any other `FEROVA_*` alias — only the four chains.
 - NG3: Does NOT preserve a per-machine `.env` override of the chains
   (operator's call): a machine-specific chain is made by editing
-  `chains.env`, the canonical file.
+  `chains.env`, the canonical file. *Superseded by SP-CHAINS-PER-USER
+  (2026-11-29): the chain is per user, in the user chains file.*
 - NG4: Does NOT touch `core/config.py` (no `MODEL_*` fields there).
 
 ## Assumptions
