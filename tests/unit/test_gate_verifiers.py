@@ -313,11 +313,11 @@ def test_markdown_broken_link_is_red(tmp_path: Path) -> None:
     assert links.detail == "README.md:1: broken link: docs/nope.md"
 
 
-def test_go_has_no_verifier_and_says_so(tmp_path: Path) -> None:
+def test_go_without_go_toolchain_names_the_binary(tmp_path: Path, bare_path: Path) -> None:
     _write(tmp_path, "main.go", "package main\n")
     report = run_verifiers(tmp_path, ["main.go"], _config("go"))
-    assert [(o.status, o.detail) for o in report.outcomes] == [
-        (VerifierStatus.NOT_APPLICABLE, "no verifier for go")
+    assert [(o.verifier, o.status, o.detail) for o in report.outcomes] == [
+        ("go_vet", VerifierStatus.NOT_APPLICABLE, "binary not found: go")
     ]
 
 

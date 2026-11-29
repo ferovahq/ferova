@@ -12,12 +12,8 @@ takes.
 | language | detected by | lint | test | verifier | status | maintainer |
 | --- | --- | --- | --- | --- | --- | --- |
 | Python | `.py` | ruff | pytest | `python_syntax`, `python_imports`, `python_house_lint`, `python_docstring` | stable | @jwfaye |
+| Go | `.go` | `go vet` | `go test` | `go_vet` | experimental | — |
 | TypeScript | `.ts`, `.tsx`, `.mts`, `.cts` | eslint | vitest | `tsc`, `eslint`, `ts_imports`, `jsdoc` | stable | @jwfaye |
 
-Go and Rust are already detected (`LANGUAGE_TABLE` has rows for
-`Language.GO` and `Language.RUST`, `.go` / `.rs` extensions) but
-neither has a verifier yet, so neither is in the table above — adding
-one is an open `good first spec` issue (`Language support: Go`,
-`Language support: Rust`). A language proposed with no linter
-available ships with `lint: none` and `status: experimental` rather
-than waiting for one.
+A language proposed with no linter available ships with `lint: none`
+and `status: experimental`.
