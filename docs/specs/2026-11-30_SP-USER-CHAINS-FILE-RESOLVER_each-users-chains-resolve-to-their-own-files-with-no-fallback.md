@@ -1,7 +1,7 @@
 ---
 id: SP-USER-CHAINS-FILE-RESOLVER
 title: Each user's review and Coder chains resolve to files outside the repository, composed by hand or by chains-init, with no fallback
-version: "0.12"
+version: "0.13"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -34,7 +34,7 @@ constraints: {}
 
 ## Intent
 
-Amended (0.12, 2026-11-30): S3 split into S3a (this spec) and S3b.
+Amended (0.13, 2026-11-30): digest of D2-D4, D6-D9, D11 restored.
 
 Slice S3a of SP-CHAINS-PER-USER: the resolver and the CLI. The umbrella
 holds the facts, decisions and rationale, and is normative. After S3a each
@@ -50,6 +50,7 @@ missing one. `chains.env` stays tracked but is not read; S4 untracks it.
   Only the proxy entry and `job_proxy.sh` read
   `$REPOACH_PROXY_CHAIN_ROLE` (unset = review); every CLI command passes
   its own role through `settings_for_role`.
+- D2-D4, D6-D9, D11: the Interface and criteria below digest them.
 - D5 (owner, 2026-11-30): S3a removes the two `source` steps from
   `.github/workflows/auto-review.yml`, with the owner's approval. S3a's own
   `pull_request` run has no `source`; its review workspace is the base ref
@@ -130,8 +131,8 @@ CLI:
 - `repoach doctor`: per role
   `chains[<role>]: <path> (<variable|xdg>, <present|absent>)`.
 
-Catch sites of `ChainsFileError` and `ChainsUnconfiguredError` (from the
-umbrella; library code never catches them):
+Catch sites of the two errors (from the umbrella; library code never
+catches them):
 
 | # | Site | Catches | Outcome |
 |---|------|---------|---------|
@@ -191,7 +192,7 @@ See the umbrella.
   refusal creates a file.
   `tests/unit/test_chains_source_required.py`
 - [ ] AC4: `chains-init` (D4) resolves the target with
-  `resolve_chains_path`, so it can create a file named by a role variable.
+  `resolve_chains_path`, so a role variable may name a new file.
   It writes the packaged template byte-for-byte to both roles' files, or to
   one with `--role`. With one selected file existing it exits 2 and writes
   neither; with `--force` it backs each existing file up to `.bak`. Files

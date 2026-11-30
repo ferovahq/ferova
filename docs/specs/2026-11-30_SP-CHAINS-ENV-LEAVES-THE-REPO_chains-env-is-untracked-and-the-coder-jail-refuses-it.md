@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-ENV-LEAVES-THE-REPO
 title: chains.env leaves the repository, the Coder jail refuses the new chain file names, and the docs name the user chains file
-version: "0.11"
+version: "0.12"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -39,6 +39,9 @@ constraints: {}
 # chains.env leaves the repository
 
 ## Intent
+
+Amended (0.12, 2026-11-30, review findings): the Decisions digest D9, which
+AC8b cites.
 
 Amended (0.11, 2026-11-30, review findings): S3 is split into S3a and S3b;
 S4 follows S3b.
@@ -100,6 +103,8 @@ wording is normative):
   `chains.env` and a modified one blocks the pull; users must run
   `migrate-config` before pulling S4, which the S3a PR body states. After
   `migrate-config` the pull succeeds (S3a, AC6b).
+- D9 (the S4 rows): the `test_routing_*` and Coder-jail pins are
+  re-targeted, none weakened (AC8b).
 - D10: `is_path_allowed` also refuses the basenames
   `chains.example.env` and `coder-chains.env`. `chains.env` stays refused.
 - From the slice list: `.github/affected-jobs.toml` drops the root
