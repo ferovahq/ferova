@@ -15,7 +15,7 @@ from typing import Any
 
 from repoach.core import text_forms
 from repoach.core.denylist import Denylist, read_denylist
-from repoach.core.redaction import SECRET_VALUE_PATTERNS
+from repoach.core.redaction import SECRET_TOKEN_PATTERNS
 from repoach.forge import closure
 from repoach.forge.fixture_reading import (
     RECORDED_SOURCE_HEAD_RE,
@@ -25,11 +25,6 @@ from repoach.forge.fixture_reading import (
     scanned_strings,
     secret_keys,
 )
-
-SECRET_TOKEN_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
-    pattern for pattern in SECRET_VALUE_PATTERNS if "@" not in pattern.pattern
-)
-"""The forge-token shapes of :data:`repoach.core.redaction.SECRET_VALUE_PATTERNS`; a mailbox is the closure oracle's to judge (D3, 0.17)."""
 
 CONSTANT_FIELDS: frozenset[str] = frozenset({"forge", "method"})
 """Top-level fields the recorder writes from closed enumerations (0.11 R6, 0.12 D3), judged by the deny-list only.
@@ -88,7 +83,11 @@ def generic_class(text: str) -> str | None:
 
 
 def has_secret_token(text: str) -> bool:
-    r"""Whether a forge token shape (:data:`SECRET_TOKEN_PATTERNS`) is in ``text``.
+    r"""Whether a forge token shape (:data:`repoach.core.redaction.SECRET_TOKEN_PATTERNS`) is in ``text``.
+
+    A mailbox (:data:`repoach.core.redaction.MAILBOX_PATTERNS`) is the closure oracle's to judge
+    (D3, 0.17), so only the named token tuple is read here, never a filter of
+    :data:`repoach.core.redaction.SECRET_VALUE_PATTERNS` (PR #319 round 14).
 
     Judged in every decoded form of ``text`` (:func:`repoach.core.text_forms.decoded_forms`, the one
     decoder the home-path rule and the deny-list read), so a token whose prefix or delimiter is
@@ -114,7 +113,7 @@ def find_secret_tokens(text: str) -> list[str]:
         text: A recorded stdout or any other string.
 
     Returns:
-        Each token-shaped match of :data:`SECRET_TOKEN_PATTERNS`, then each secret-shaped key of
+        Each token-shaped match of :data:`repoach.core.redaction.SECRET_TOKEN_PATTERNS`, then each secret-shaped key of
         every JSON value ``text`` decodes to.
     """
     found = [m.group(0) for pattern in SECRET_TOKEN_PATTERNS for m in pattern.finditer(text)]

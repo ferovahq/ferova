@@ -4310,8 +4310,10 @@ def test_record_refuses_in_the_fixed_order_and_keeps_only_the_token_secret_gate(
     assert fixture_judge.find_secret_tokens(json.dumps({"runners_token": "x"}))
     assert fixture_judge.find_secret_tokens(json.dumps({"ok": "x"})) == []
     assert recording.find_secrets("ab@mail-provider.org")
-    assert all("@" not in p.pattern for p in fixture_judge.SECRET_TOKEN_PATTERNS)
-    assert len(fixture_judge.SECRET_TOKEN_PATTERNS) == len(recording.SECRET_VALUE_PATTERNS) - 1
+    assert fixture_judge.SECRET_TOKEN_PATTERNS is redaction.SECRET_TOKEN_PATTERNS
+    assert recording.SECRET_VALUE_PATTERNS == (
+        redaction.SECRET_TOKEN_PATTERNS + redaction.MAILBOX_PATTERNS
+    )
 
 
 def test_userinfo_class_accepts_shell_variables() -> None:
@@ -8362,7 +8364,7 @@ def test_the_live_script_is_the_command_line_of_the_pipeline() -> None:
         and (node.module or "").startswith(("repoach.forge", "repoach.core.denylist"))
         for alias in node.names
     }
-    assert taken == {"record_live", "recorder_logs_on_stderr", *_caught_by_main(rec)}
+    assert taken == {"record_live", "recorder_logs_on_stderr", *_caught_by_main(rec, "record_live")}
     called = {
         node.func.id
         for node in ast.walk(tree)
