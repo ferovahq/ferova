@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-ENV-LEAVES-THE-REPO
 title: chains.env leaves the repository, the Coder jail refuses the new chain file names, and the docs name the user chains file
-version: 0.6
+version: 0.7
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -23,6 +23,10 @@ constraints: {}
 # chains.env leaves the repository
 
 ## Intent
+
+Amended (0.7, 2026-11-30, review findings): the state S4 starts from and
+leaves is the S3 and S4 rows of the umbrella's table "State after each
+slice".
 
 Amended (0.6, 2026-11-30, review findings): the template comparison is check
 C3 of the umbrella's table "One-time checks by slice".
@@ -51,7 +55,8 @@ no diff.
   pinned.
 - F13: the Coder jail refuses the exact basename `chains.env` at any
   depth, plus the `.github/` prefix.
-- S3 has merged: nothing reads a root `chains.env` any more, the
+- S3 has merged (table "State after each slice"): nothing reads a root
+  `chains.env` any more, the
   template `chains.example.env` is tracked and packaged, and the CI jobs
   no longer `source` any chain file.
 

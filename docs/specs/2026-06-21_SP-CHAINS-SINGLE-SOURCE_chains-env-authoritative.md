@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-SINGLE-SOURCE
 title: Make chains.env the authoritative single source for capability chains
-version: 0.3
+version: 0.4
 status: approved
 author: agent
 created: 2026-06-21
@@ -19,38 +19,46 @@ constraints: {}
 
 # SP-CHAINS-SINGLE-SOURCE — make chains.env the authoritative single source for capability chains
 
-## Amended (0.3, 2026-11-30) by SP-CHAINS-PER-USER
+## Amended (0.4, 2026-11-30) by SP-CHAINS-PER-USER
 
-Version 0.2 (2026-11-29) was the first wording of this note, replaced by
-this one before any merge; 0.3 is the first amended version on `develop`.
+Versions 0.2 (2026-11-29) and 0.3 were earlier wordings of this note,
+replaced by this one before any merge; 0.4 is the first amended version
+on `develop`.
 
 Pending: the design of SP-CHAINS-PER-USER is approved (owner decisions,
 2026-11-30); the umbrella and its four slice specs are `proposed` until
 each slice is implemented, and no code has changed yet. NG3 will be
-superseded once its slices S3 and S4 land (SP-USER-CHAINS-FILE-RESOLVER,
-SP-CHAINS-ENV-LEAVES-THE-REPO). From then on the chains will be per user: each user owns a
-review chain and a separate Coder chain, each in a user chains file
-outside any checkout (`$REPOACH_CHAINS_FILE`, else
+superseded in behaviour when S3 lands (SP-USER-CHAINS-FILE-RESOLVER) and
+in the repository when S4 lands (SP-CHAINS-ENV-LEAVES-THE-REPO). From S3
+the chains will be per user: each user owns a review chain and a separate
+Coder chain, each in a user chains file outside any checkout (`$REPOACH_CHAINS_FILE`, else
 `$XDG_CONFIG_HOME/repoach/chains.env`; `$REPOACH_CODER_CHAINS_FILE`, else
 `$XDG_CONFIG_HOME/repoach/coder-chains.env`), written by hand or composed
 by `repoach chains-init`. The repository will track only a template that
 is never read as a chain (`src/repoach/llm_proxy/config/chains.example.env`)
 and the chains of the CI user, which is one more user: its review chain
 `.github/review-chains.env` and its Coder chain `.github/coder-chains.env`.
-A missing chains file is refused, with no fallback of any kind. Until
-then this spec applies as written. After S4 the rest of it still holds
-once re-targeted:
+A missing chains file is refused, with no fallback of any kind.
 
-- G1 and G3 (the chains file is read last and beats `.env`) apply to the
-  resolved user chains file of the proxy's role.
-- G2 (bare `MODEL_*` keys only) is unchanged, for both chains.
-- `format:capability-chains` stays owned here.
+What applies between the slices is the umbrella's table "State after each
+slice", which this note does not restate. In short:
+
+- Until S3 merges, the body below applies as written to the root
+  `chains.env`, except that from S2 the CI jobs `source` their own
+  `.github/` chain file instead of it, and that value wins as an
+  `os.environ` value (A2).
+- At S3, G1 and G3 (the chains file is read last and beats `.env`) move
+  to the resolved user chains file of the proxy's role: the resolver
+  stops reading the root `chains.env` then, while the file is still
+  tracked.
+- At S4, only `owns.code` changes: it drops `chains.env`.
+- G2 (bare `MODEL_*` keys only) is unchanged at every slice, for both
+  chains, and `format:capability-chains` stays owned here.
 
 Two of the four slices of SP-CHAINS-PER-USER touch this spec. Slice S3
-(SP-USER-CHAINS-FILE-RESOLVER, AC8a) re-targets
-`tests/unit/test_chains_single_source.py` as its D9 states, because the
-resolver stops reading the root `chains.env` in S3, while the file is
-still tracked. Slice S4 (SP-CHAINS-ENV-LEAVES-THE-REPO) untracks
+(SP-USER-CHAINS-FILE-RESOLVER, AC8a) moves G1 and G3 as above and
+re-targets `tests/unit/test_chains_single_source.py` as its D9 states.
+Slice S4 (SP-CHAINS-ENV-LEAVES-THE-REPO) untracks
 `chains.env` and, in the same PR, drops it from `owns.code`; its other
 changes (the Coder jail, the `test_routing_*` pins, the docs) do not touch
 this spec.
@@ -92,7 +100,7 @@ are the proxy's own config resolution.
 - NG3: Does NOT preserve a per-machine `.env` override of the chains
   (operator's call): a machine-specific chain is made by editing
   `chains.env`, the canonical file. *To be superseded by SP-CHAINS-PER-USER
-  (approved, 2026-11-30) once its S3/S4 land: the chains will then be per
+  (approved, 2026-11-30) from its S3 on: the chains will then be per
   user, in the user chains files.*
 - NG4: Does NOT touch `core/config.py` (no `MODEL_*` fields there).
 

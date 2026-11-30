@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-PER-USER
 title: Umbrella — each user owns their capability chains in a file outside the repository
-version: 0.9
+version: "0.10"
 status: proposed
 author: jfaye
 created: 2026-11-29
@@ -22,6 +22,15 @@ constraints: {}
 ---
 
 # Umbrella — each user owns their capability chains in a file outside the repository
+
+Amendment (0.10, 2026-11-30, review findings): one more table, "State
+after each slice" (Delivery slices), is the single source for what each
+role reads after S1, S2, S3 and S4, what G1 to G3 of
+SP-CHAINS-SINGLE-SOURCE apply to at each point, and what the legacy
+`chains.env` path does per role. It is the review role's alone:
+`legacy_chains_file`, the deprecation line and `migrate_chains` never
+apply to the `coder` role (D7, Interface). SP-CHAINS-SINGLE-SOURCE and the
+slice specs refer to the table and do not restate it.
 
 Amendment (0.9, 2026-11-30, review findings): two tables are now the single
 source for what the slices used to restate. "Catch sites" (Interface) lists
@@ -416,9 +425,13 @@ working directory without naming it: `scripts/job_proxy.sh:135`
     - Both present and different: `MigrationRefusedError`.
     - `--dry-run` prints the step.
   - While a `<project_root>/chains.env` exists that is not the resolved
-    file, the proxy and the four CLI commands print one deprecation line
+    file, a `review` proxy and each chain command running with role
+    `review` (`chains-audit`, `chain-status`, and `autopilot` or
+    `regenerate-chains` with `--role review`) print one deprecation line
     (`paths.notify_deprecated`): "ignoring <root>/chains.env; run 'repoach
-    migrate-config' to move it to <user file>".
+    migrate-config' to move it to <user file>". The `coder` role has no
+    legacy file: a `coder` proxy and a `--role coder` command print no
+    line. Neither role reads the file (D1).
   - `/chains.env` is added to `.gitignore`. The tracked file leaves the
     index by `git rm chains.env` in S4; its content survives as the
     template created by S3, and in history.
@@ -656,12 +669,13 @@ def settings_for_role(role: ChainRole) -> Settings: ...
   nowhere else. Library code never catches them. Other specs point to
   that table and do not restate it.
 - `legacy_chains_file(root, resolution)` only decides whether to print
-  the D7 deprecation line; it never makes a file readable. The CLI passes
-  the project root it already resolves for `.repoach.env` (F6). The proxy
-  passes `Path.cwd()`, which is the `WorkingDirectory` of the deployed
-  unit (F17). It is consulted for the review role only. That keeps a working-directory dependence, but only for a
-  warning: the file read stays `resolution.path` (D1), so F3 is not
-  reintroduced.
+  the D7 deprecation line; it never makes a file readable. It concerns the
+  review role only: it returns `None` for a `coder` resolution (table "State
+  after each slice"). The CLI passes the project root it already resolves
+  for `.repoach.env` (F6). The proxy passes `Path.cwd()`, which is the
+  `WorkingDirectory` of the deployed unit (F17). That keeps a
+  working-directory dependence, but only for a warning: the file read
+  stays `resolution.path` (D1), so F3 is not reintroduced.
 
 `src/repoach/agent_engine/adapters.py`, next to `ProxyGatewayClient`
 (already imported by every review-side caller; the module imports nothing
@@ -772,7 +786,8 @@ the base ref's `.github/coder-chains.env`.
 - `.github/coder-chains.env` absent from the base ref → the Coder job's
   proxy-start step fails; the CI user's review chain is not used in its
   place.
-- Checkout still holds `chains.env` → deprecation line, file not read.
+- Checkout still holds `chains.env` → file not read by either role; the
+  review role prints the deprecation line, the `coder` role none (D7).
 - S3's own `pull_request` run → reviewed with the base's root `chains.env`,
   equal to `.github/review-chains.env` (D5, C2).
 - `--chains-path` pointing at a tracked file, directly or through a
@@ -866,6 +881,24 @@ edited independently: the Coder file from S2 on, and the template and the
 CI file always (S4 AC7d). Between C1 and C2 the S1 sync rule keeps the root
 file and the CI review file equal; it is a rule for the PRs of that
 window, enforced by C2, not by a test.
+
+### State after each slice
+
+Authoritative; SP-CHAINS-SINGLE-SOURCE and the slice specs refer to this
+table and do not restate it. A row is the state once that slice has
+merged, for every run that uses the merged code.
+
+| After | Review role reads | Coder role reads | G1 and G3 of SP-CHAINS-SINGLE-SOURCE apply to | Root `chains.env` | Legacy path, review role | Legacy path, `coder` role |
+|-------|-------------------|------------------|-----------------------------------------------|--------------------|--------------------------|------------------------------|
+| S1 | the root `chains.env`, through the working directory | the same root file (one shared proxy; no Coder role yet) | the root `chains.env`, as written | tracked, read | none: the root file is the chain | none |
+| S2 | as S1; the CI jobs also `source` their `.github/` file into `os.environ`, which wins (A2 of that spec), and the role variables are inert | as S1 | as S1 | tracked, read | none | none |
+| S3 | the user chains file of D1 (`$REPOACH_CHAINS_FILE`, else XDG `chains.env`); absent: exit 2 (D2) | the Coder chains file of D1, loaded by a `coder` proxy only; the Coder client loads none (D12) | the user chains file of the proxy's role (S3 re-targets the pins, AC8a); G2 unchanged | tracked, read by nothing; only S3's own `pull_request` run still reads it (D5, C2) | a checkout `chains.env` is not read; one deprecation line; `migrate_chains` (D7) | no legacy file: `legacy_chains_file` returns `None`, no line, `migrate_chains` never creates a Coder file |
+| S4 | as S3 | as S3 | as S3; `owns.code` of that spec drops `chains.env`, its only change | untracked and ignored | as S3, for a copy still on disk | as S3 |
+
+The legacy path is the review role's alone: `legacy_chains_file`, the
+deprecation line and `migrate_chains` never apply to the `coder` role
+(D7, Interface). The S1 to S4 sync rule above runs to S4 so that S4's PR
+needs no extra case; after S3 merges nothing reads the root file.
 
 ### Acceptance criteria by slice
 
@@ -1011,7 +1044,9 @@ Amendment above). The decisions below are unchanged:
   included; only a proxy loads a chains file, the Coder loads none (D1,
   D12); each value comparison belongs to one slice (One-time checks);
   S3's own `pull_request` run reads the base's root `chains.env` and S3
-  still removes `source` (D5); the template is created by S3 and never
+  still removes `source` (D5); the table "State after each slice" is the
+  one statement of what applies between slices, and the legacy path is
+  the review role's alone (D7); the template is created by S3 and never
   compared by a test (S3 AC7e, S4 AC7d); the slice specs stay under
   12 000 characters (AC4).
 - Also accepted: exported `MODEL_*` never replace a missing file (D2);

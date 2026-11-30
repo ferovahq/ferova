@@ -1,7 +1,7 @@
 ---
 id: SP-CI-JOBS-READ-CI-CHAINS
 title: The review and Coder jobs read the CI user's chains from .github through the role variables
-version: 0.3
+version: 0.4
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -22,6 +22,10 @@ constraints: {}
 # The CI jobs take their chains from the base ref's CI chain files
 
 ## Intent
+
+Amended (0.4, 2026-11-30, review findings): what the proxy reads before and
+after S2 is the S1 and S2 rows of the umbrella's table "State after each
+slice".
 
 Amended (0.3, 2026-11-30, review findings): the Coder URL export of
 `job_proxy.sh` is split between S2 and S3 (transition below), and the root
@@ -49,7 +53,8 @@ approval.
   `auto-review.yml`, byte-identical to `scripts/job_proxy.sh`; a run uses
   the workflow file of its event (the merged PR's for `pull_request`, the
   default branch's for comment and review events).
-- The role variables are inert until S3 (nothing reads them), so S2
+- The role variables are inert until S3 (nothing reads them; table "State
+  after each slice"), so S2
   keeps the `source` of the job's own chain file; S3 removes it.
 
 ## Decisions

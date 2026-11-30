@@ -1,7 +1,7 @@
 ---
 id: SP-USER-CHAINS-FILE-RESOLVER
 title: Each user's review and Coder chains resolve to files outside the repository, composed by hand or by chains-init, with no fallback
-version: 0.6
+version: 0.7
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -30,12 +30,13 @@ constraints: {}
 
 ## Intent
 
-Amended (0.6, 2026-11-30, review findings): D5 states what S3's own run
-reads (C2); the Coder loads no chains file. 0.5: two-step Coder URL (D12).
+Amended (0.7, 2026-11-30, review findings): the legacy path and its
+deprecation line are the review role's alone (D7, AC2); the umbrella's table
+"State after each slice" says what applies after S3.
 
-Slice S3 of SP-CHAINS-PER-USER, the code slice. The umbrella holds the
-facts F1–F18, the decisions D1–D12, the Interface and the rationale and is
-normative; this spec restates only what S3 implements. After S3 each user
+Slice S3 of SP-CHAINS-PER-USER, the code slice. The umbrella holds F1–F18,
+D1–D12, the Interface and the rationale and is normative; this spec
+restates only what S3 implements. After S3 each user
 owns a review chain and a Coder chain, each in a file outside every
 checkout, resolved per role; a missing file is refused loudly (exit 2) and
 nothing stands in for it. S3 also creates the template that `chains-init`
@@ -74,20 +75,20 @@ Digest of the umbrella decisions this slice implements:
   `source` until S4 is rejected.
 - D6: the writers take `--role`, default to the user file, and refuse an
   absent, tracked, template or foreign-owned target.
-- D7: `migrate-config` gains `migrate_chains` (review role only) and the
-  deprecation line. It runs no git (AC6b).
+- D7: `migrate-config` gains `migrate_chains` and the deprecation line,
+  both for the review role only (`legacy_chains_file` returns `None` for
+  `coder`). It runs no git (AC6b).
 - D8, D9, D11: the `doctor` lines, the re-targets that do not depend on
-  the rename, the foreign-owner and group/world-writable refusal.
+  the rename, the owner and mode refusal.
 - D12: the Coder's own proxy (AC12): `coder_llm_proxy_base_url`,
   `chain_role` in `/health`, `require_gateway_chain_role`, the
-  `job_proxy.sh` export (S2 added the Coder variable; S3 drops the old one
-  for the `coder` role), the `coder` unit.
+  `job_proxy.sh` export (S3 drops the old variable for `coder`), the
+  `coder` unit.
 
 Also in S3: `tests/conftest.py::_hermetic_xdg_dirs` deletes the four
 variables of AC7c; `RestartPreventExitStatus=2` on both proxy units. The
 PR body tells users to run `repoach migrate-config` before pulling S4, and
-branches cut before S3 to merge `develop` (their Coder job fails loudly
-until then).
+branches cut before S3 to merge `develop` (D12).
 
 ## Goals
 
@@ -111,16 +112,17 @@ As the umbrella's Interface: the resolver and `settings_for_role` in
 `llm_proxy/config/settings.py`, `require_gateway_chain_role` in
 `agent_engine/adapters.py`, `core.config`, the CLI, the `coder` unit, the
 template, `scripts/job_proxy.sh` and `auto-review.yml` (D5). Catch sites:
-the umbrella's table (proxy entry, CLI frontier, `doctor`).
+the umbrella's table.
 
 ## Behavior
 
-As the umbrella's Behavior.
+As the umbrella's Behavior and the S3 row of its table "State after each
+slice".
 
 ## Architecture Impact
 
 - Adds dependency: SP-USER-CHAINS-FILE-RESOLVER -> each spec of its
-  `depends_on` (the umbrella's edges, S2 for ordering, `job_proxy.sh`).
+  `depends_on`.
 - New / changed coupling: `settings.py` gains the resolver, no new
   module, no new import edge.
 
@@ -144,12 +146,14 @@ See the umbrella.
   file (AC11), and returns `exists=False` for an absent XDG file;
   `require_chain_source` raises `ChainsUnconfiguredError` for that (AC3),
   so `Settings()` builds without the XDG file. `XDG_CONFIG_HOME` is
-  honoured, a relative one ignored; a change of either variable after
-  import takes effect. A cwd or project-root `chains.env` is not read and
-  emits one deprecation line. A `coder` proxy never opens the review file
-  and a `review` proxy never the Coder file; an unknown `REPOACH_PROXY_CHAIN_ROLE` raises `ChainsFileError` from
-  `Settings()`. With `REPOACH_PROXY_CHAIN_ROLE=coder` (or `developer`)
-  exported, `settings_for_role("review")` loads the review file,
+  honoured, a relative one ignored; a later change of either variable
+  takes effect. No role reads a cwd or project-root `chains.env`;
+  the review role emits one deprecation line for it, a `coder` proxy and
+  `--role coder` commands none (D7). A `coder` proxy never opens the review
+  file and a `review` proxy never the Coder file; an unknown
+  `REPOACH_PROXY_CHAIN_ROLE` raises `ChainsFileError` from `Settings()`.
+  With `REPOACH_PROXY_CHAIN_ROLE=coder` (or `developer`) exported,
+  `settings_for_role("review")` loads the review file,
   `settings_for_role("coder")` the Coder file, and `chains-audit` and
   `chain-status` load the review file.
   `tests/unit/test_chains_file_resolution.py`
