@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-ENV-LEAVES-THE-REPO
 title: chains.env leaves the repository, the Coder jail refuses the new chain file names, and the docs name the user chains file
-version: 0.9
+version: "0.10"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -38,6 +38,8 @@ constraints: {}
 # chains.env leaves the repository
 
 ## Intent
+
+Amended (0.10, 2026-11-30, review findings): AC8b states its assertions.
 
 Amended (0.9, 2026-11-30, review findings): adds the five SP-CHAINPILOT
 owners that 0.8 missed.
@@ -186,10 +188,17 @@ N/A: a file move and a jail rule.
   chain file; that comparison is the one-time verification of the
   Decisions, reported in the PR.
   `tests/unit/test_chains_per_user_tracking.py`
-- [ ] AC8b: re-targeted pins (D9) are green with the stated assertions:
-  `tests/unit/test_routing_chain.py`,
-  `tests/unit/test_routing_refs.py`,
-  `tests/unit/test_review_coder_loop.py`.
+- [ ] AC8b: re-targeted pins are green with the assertions of the
+  umbrella's D9 table (SP-CHAINS-PER-USER, column After), digested here.
+  `tests/unit/test_routing_chain.py` and
+  `tests/unit/test_routing_refs.py` are parametrised over the three
+  tracked chain-format files (the template,
+  `.github/review-chains.env`, `.github/coder-chains.env`), with the same
+  round-trip assertions on each.
+  `tests/unit/test_review_coder_loop.py` keeps its `chains.env` cases
+  (`chains.env`, `a/b/chains.env` refused) and adds the refusal of
+  `chains.example.env`, `coder-chains.env`, `a/b/coder-chains.env`,
+  `.github/review-chains.env` and `.github/coder-chains.env` (D10).
 
 ## Open Questions
 

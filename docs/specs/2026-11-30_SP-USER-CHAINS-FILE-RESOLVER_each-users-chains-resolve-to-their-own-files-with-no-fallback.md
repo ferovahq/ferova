@@ -1,7 +1,7 @@
 ---
 id: SP-USER-CHAINS-FILE-RESOLVER
 title: Each user's review and Coder chains resolve to files outside the repository, composed by hand or by chains-init, with no fallback
-version: "0.10"
+version: "0.11"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -38,7 +38,7 @@ constraints: {}
 
 ## Intent
 
-Amended (0.10, 2026-11-30): one more dependency (umbrella).
+Amended (0.11, 2026-11-30): AC8a cites D9.
 
 Slice S3 of SP-CHAINS-PER-USER, the code slice. The umbrella holds F1–F18,
 D1–D12, the Interface and the rationale and is normative; this spec
@@ -204,7 +204,8 @@ See the umbrella.
   template never read at runtime. No resolver returns its path. No
   assertion compares it with another chain file.
   `tests/unit/test_chains_template.py`
-- [ ] AC8a: re-targeted pins (D9) are green with the stated assertions:
+- [ ] AC8a: re-targeted pins are green with the assertions of the
+  umbrella's D9 table (SP-CHAINS-PER-USER, column After):
   `tests/unit/test_chains_single_source.py`,
   `tests/unit/test_settings_chains_env_precedence.py`,
   `tests/unit/test_proxy_env_residue.py::test_env_files_excludes_foreign_path`,
