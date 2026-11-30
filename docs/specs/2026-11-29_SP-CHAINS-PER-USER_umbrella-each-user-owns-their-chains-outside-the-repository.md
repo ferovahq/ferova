@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-PER-USER
 title: Umbrella — each user owns their capability chains in a file outside the repository
-version: "0.18"
+version: "0.19"
 status: proposed
 author: jfaye
 created: 2026-11-29
@@ -25,6 +25,9 @@ constraints: {}
 ---
 
 # Umbrella — each user owns their capability chains in a file outside the repository
+
+Amendment (0.19, 2026-11-30, review findings): the Approval cites AC4 under
+SP-CHAINS-INIT-AND-WRITERS, where 0.18 moved it.
 
 Amendment (0.18, 2026-11-30, review findings): one more rule of the slice
 contract of 0.17. *Own scope*: each slice states its own Goals, Non-Goals
@@ -1181,8 +1184,9 @@ Amendment above). The decisions below are unchanged:
   never a fallback, and `chains-init` may copy it (D3).
 - Clarification (2026-11-30, no change of decision): path resolution is
   split from loading so that `chains-init` can create a file the loader
-  would refuse (D1, D4, Interface, and AC2 and AC4 of SP-USER-CHAINS-FILE-RESOLVER); D12 and `migrate-config`
-  are confirmed unchanged.
+  would refuse (D1, D4, Interface, AC2 of SP-USER-CHAINS-FILE-RESOLVER and
+  AC4 of SP-CHAINS-INIT-AND-WRITERS); D12 and `migrate-config` are
+  confirmed unchanged.
 - Q3: the Coder has its own chain, distinct from the review chain and
   resolved on the same principle: per user, composed by hand or by
   `chains-init`, no fallback, loud refusal when missing (D1, D4, D12). In
