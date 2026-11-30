@@ -702,8 +702,9 @@ def record_live(
         FixtureWriteError: The fixture cannot be written under ``out_root``.
         SyntheticIdsExhaustedError: The recording needs a synthetic id past its range.
         NeedleError: A structured value is a class word or a placeholder.
-        ForgeError: The forge cannot be selected: ``ForgeUnavailableError`` when its CLI is not
-            installed.
+        ForgeUnavailableError: The forge cannot be selected because its CLI is not installed;
+            its declared ``binary`` names ``gh`` or ``glab``.
+        ForgeError: Any other forge failure the selection or the live call raises.
         repoach.project.config.ConfigError: The checkout's ``repoach.toml`` or an environment
             value is invalid.
     """

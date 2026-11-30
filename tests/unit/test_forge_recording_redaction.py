@@ -7524,6 +7524,7 @@ def test_every_exception_main_catches_is_one_the_entry_point_documents() -> None
         "FixtureWriteError",
         "SyntheticIdsExhaustedError",
         "NeedleError",
+        "ForgeUnavailableError",
         "ForgeError",
         "ConfigError",
         "TypeError",
