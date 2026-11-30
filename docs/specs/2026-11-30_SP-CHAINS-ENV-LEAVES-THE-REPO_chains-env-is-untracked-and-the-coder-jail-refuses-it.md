@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-ENV-LEAVES-THE-REPO
 title: chains.env leaves the repository, the Coder jail refuses the new chain file names, and the docs name the user chains file
-version: 0.5
+version: 0.6
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -23,6 +23,9 @@ constraints: {}
 # chains.env leaves the repository
 
 ## Intent
+
+Amended (0.6, 2026-11-30, review findings): the template comparison is check
+C3 of the umbrella's table "One-time checks by slice".
 
 Amended (0.5, 2026-11-30, review findings): S4 also drops the root
 `chains.env` entry of `.github/affected-jobs.toml`, which S2 keeps (AC7d),
@@ -69,9 +72,10 @@ wording is normative):
   `chains.example.env` and `coder-chains.env`. `chains.env` stays refused.
 - From the slice list: `.github/affected-jobs.toml` drops the root
   `chains.env` entry (F12). A one-time verification step in the S4 PR, not a
-  test: at S4's base the PR compares the `MODEL_*` values of the template
-  and of `.github/review-chains.env`, reports the comparison in its
-  `## Measured`, and fixes any drift in the CI file within S4. No test
+  test (check C3 of the umbrella): at S4's base the PR compares the
+  `MODEL_*` values of the template and of `.github/review-chains.env`,
+  reports the comparison in its `## Measured`, and fixes any drift in the CI
+  file within S4. No test
   asserts that equality afterwards, because it would force every later CI
   chain change into the shipped template and couple two independent
   files. Docs and docstrings name the user chains file (G7); in the same

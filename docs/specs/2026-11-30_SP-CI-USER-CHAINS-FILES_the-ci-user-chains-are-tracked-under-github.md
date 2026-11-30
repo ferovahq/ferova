@@ -1,7 +1,7 @@
 ---
 id: SP-CI-USER-CHAINS-FILES
 title: The CI user's review chain and Coder chain are tracked under .github, beside the root chains.env
-version: 0.2
+version: 0.3
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -23,6 +23,9 @@ constraints: {}
 # The CI user's two chains exist at base before anything reads them
 
 ## Intent
+
+Amended (0.3, 2026-11-30, review findings): G2 is the one-time check C1 of
+the umbrella's table "One-time checks by slice", reported in this PR.
 
 Amended (0.2, 2026-11-30, review findings): the decisions below are a
 digest of D5, not a verbatim copy; the facts now run to F18.
@@ -69,7 +72,9 @@ Digest of D5 of SP-CHAINS-PER-USER (the umbrella's wording is normative):
 - G1: both files are tracked, parse with `Chain.parse` and carry exactly
   the three `MODEL_*` keys (A2 of the umbrella), each with its own header.
 - G2: `chains.env` and the two new files agree on the `MODEL_*` values at
-  S1's base.
+  S1's base. This is a one-time check (C1 of the umbrella), reported in the
+  S1 PR's `## Measured`, not a test: AC7a asserts only tracked, parse and
+  keys, because a lasting equality would couple files that diverge from S2.
 
 ## Non-Goals
 
@@ -92,7 +97,8 @@ SP-CHAINS-SINGLE-SOURCE (`format:capability-chains`). No code interface.
 ### Nominal
 
 The two files are added in one PR next to the unchanged `chains.env`.
-Nothing reads them yet.
+Nothing reads them yet. The PR compares the `MODEL_*` values of the three
+files and reports it (C1).
 
 ### Edge cases
 
@@ -102,6 +108,8 @@ Nothing reads them yet.
 ### Failure scenarios
 
 - A header or key is malformed → `Chain.parse` fails, the AC is red.
+- The `MODEL_*` values of the three files differ at S1's base (C1) → the
+  new files are fixed within S1 before it merges.
 
 ## Architecture Impact
 

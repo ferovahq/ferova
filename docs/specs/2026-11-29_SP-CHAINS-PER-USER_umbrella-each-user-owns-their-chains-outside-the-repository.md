@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-PER-USER
 title: Umbrella — each user owns their capability chains in a file outside the repository
-version: 0.8
+version: 0.9
 status: proposed
 author: jfaye
 created: 2026-11-29
@@ -22,6 +22,16 @@ constraints: {}
 ---
 
 # Umbrella — each user owns their capability chains in a file outside the repository
+
+Amendment (0.9, 2026-11-30, review findings): two tables are now the single
+source for what the slices used to restate. "Catch sites" (Interface) lists
+the three places that catch `ChainsFileError` and `ChainsUnconfiguredError`,
+`doctor` included. "One-time checks" (Delivery slices) says which slice
+reports which value comparison (C1 to C3), so S1's G2 and S3's reliance on
+the root `chains.env` are owned. Only a proxy loads a chains file: the Coder
+is a gateway client and loads none (D1, D12). D5 states what S3's own
+`pull_request` run reads. The Approval lists the review decisions already
+settled on this PR.
 
 Amendment (0.8, 2026-11-30, review findings): the Coder URL export of
 `scripts/job_proxy.sh` moves in two steps, so that each merge keeps its own
@@ -169,7 +179,7 @@ working directory without naming it: `scripts/job_proxy.sh:135`
   | Role | Used by | Variable | Default file |
   |------|---------|----------|--------------|
   | `review` | the reviewers, `chains-audit`, `chain-status` | `$REPOACH_CHAINS_FILE` | `user_config_dir() / "chains.env"` |
-  | `coder` | the Coder (`repoach review fix`, CI Coder job) | `$REPOACH_CODER_CHAINS_FILE` | `user_config_dir() / "coder-chains.env"` |
+  | `coder` | the Coder, through its `coder` proxy (`repoach review fix`, CI Coder job) | `$REPOACH_CODER_CHAINS_FILE` | `user_config_dir() / "coder-chains.env"` |
 
   A proxy process serves exactly one role, chosen at start by
   `$REPOACH_PROXY_CHAIN_ROLE` (`review` or `coder`; unset means
@@ -216,9 +226,12 @@ working directory without naming it: `scripts/job_proxy.sh:135`
     builds without the XDG file, and raises `ChainsFileError` only for an
     unknown role, a relative or missing role variable, or an unsafe file.
 
-  The proxy and the Coder load and require; `chains-init` and the writers
-  only resolve the path. Both steps apply to each role, the Coder chain
-  included.
+  Only a proxy loads and requires a chains file: the `review` proxy the
+  review file, the `coder` proxy the Coder file; the four chain commands
+  load the file of their own role through `settings_for_role`. The Coder
+  (`repoach review fix`) is a gateway client: it reads no chains file and
+  imports no resolver (D12). `chains-init` and the writers only resolve the
+  path. Both steps apply to each role, the Coder chain included.
 
   For each role, the rule picks one path and stops. It is not a chain of fallbacks: an
   explicit `$REPOACH_CHAINS_FILE` that is unusable never falls through to
@@ -346,6 +359,17 @@ working directory without naming it: `scripts/job_proxy.sh:135`
     `source` steps (owner decision, 2026-11-30): from S3 the proxy reads
     the role variable itself. That workflow edit needs the owner's
     approval and is made in the S3 implementation PR.
+  - *S3's own `pull_request` run* uses S3's workflow, which has no
+    `source`, while the review job's workspace is the base ref
+    (F11, `auto-review.yml:195-198`), that is S2 code. There
+    `REPOACH_CHAINS_FILE` is inert and the proxy reads the root
+    `chains.env` through the working directory (F3,
+    `settings.py:31-51`). So that run reviews S3 with the base's root
+    `chains.env`, which must carry the same `MODEL_*` values as
+    `.github/review-chains.env`: the S1 to S4 sync (Delivery slices) holds
+    for it, and S3 reports it as check C2. Keeping `source` until S4 is
+    rejected: it contradicts the owner decision above, and after S3 it
+    would let the environment override the file the proxy now reads.
   - The `.github/` prefix already puts both files in the Coder jail
     (F13).
 
@@ -509,9 +533,10 @@ working directory without naming it: `scripts/job_proxy.sh:135`
 
 - G1: The proxy resolves the user chains file per D1, at construction,
   and never reads a working-directory or project-root `chains.env`.
-- G2: Without the user chains file of a role, the proxy of that role,
-  the four chain commands (each with its own explicit role, D1) and the Coder (coder role) refuse
-  with exit 2 and the D2 line, whatever `MODEL_*` is exported. Nothing
+- G2: Without the user chains file of a role, the proxy of that role
+  and the four chain commands (each with its own explicit role, D1) refuse
+  with exit 2 and the D2 line, whatever `MODEL_*` is exported. The Coder
+  loads no file and refuses without its gateway URL (D2, D12). Nothing
   substitutes for the file, and neither role's file substitutes for the
   other. `Settings()` still builds when the absent file is the XDG
   default (D1).
@@ -608,14 +633,15 @@ def settings_for_role(role: ChainRole) -> Settings: ...
   `ChainsFileError` for a role variable naming a missing file, and for an
   existing file owned by another user or writable by group or others
   (D11). It never raises for an absent XDG file: it returns
-  `exists=False`. The proxy, the Coder and the other readers use it. The
+  `exists=False`. The proxy entry, the four chain commands (through
+  `settings_for_role`) and `doctor` use it; the Coder never does (D12). The
   same pair serves the `coder` role.
 - `require_chain_source` raises `ChainsUnconfiguredError` (message = the
   D2 line) when `resolution.exists` is false, which after
   `resolve_chains_file` means the absent XDG file (a missing role
   variable file already raised `ChainsFileError`). It is the only
   function that refuses the absent XDG file, and the frontier callers
-  (proxy entry, Coder, the four chain commands) call it; `Settings()`
+  (proxy entry, the four chain commands) call it; `Settings()`
   does not. Exported `MODEL_*` values do not change that outcome.
 - `_env_files(role: ChainRole | None = None)` returns
   `(.env, [$FCC_ENV_FILE], resolve_chains_file(role or proxy_chain_role()).path)`.
@@ -626,15 +652,9 @@ def settings_for_role(role: ChainRole) -> Settings: ...
   `$REPOACH_PROXY_CHAIN_ROLE` is not read. The CLI commands build their
   proxy `Settings` only through it (D1).
 - Error contract. `ChainsFileError` and `ChainsUnconfiguredError` are
-  caught at two places only: the proxy entry
-  (`python -m repoach.llm_proxy`) and the CLI frontier (the four chain
-  commands, `chains-init`, `migrate-config`, `review fix`). Both print the exception
-  message as one line and exit 2, with no traceback. Library code never
-  catches them.
-- `doctor` calls `resolve_chains_file(role)` for each role directly and
-  never builds proxy `Settings`. On `ChainsFileError` it prints
-  `chains[<role>]: <value> (<variable>, invalid: <reason>)` and goes on
-  with its other checks, so D2's "doctor is unaffected" holds.
+  caught at the three sites of the table "Catch sites" below, and
+  nowhere else. Library code never catches them. Other specs point to
+  that table and do not restate it.
 - `legacy_chains_file(root, resolution)` only decides whether to print
   the D7 deprecation line; it never makes a file readable. The CLI passes
   the project root it already resolves for `.repoach.env` (F6). The proxy
@@ -695,6 +715,22 @@ Files:
   proxy unit.
 - `chains.env`: untracked in S4, `/chains.env` ignored.
 
+Catch sites of `ChainsFileError` and `ChainsUnconfiguredError`
+(authoritative; the slice specs refer to this table):
+
+| # | Site | Slice | Catches | Outcome |
+|---|------|-------|---------|---------|
+| 1 | proxy entry, `python -m repoach.llm_proxy` | S3 | both | the message as one line, exit 2, no traceback |
+| 2 | CLI frontier: `chains-audit`, `chain-status`, `autopilot`, `regenerate-chains`, `chains-init`, `migrate-config` | S3 | both | same as 1 |
+| 3 | `repoach doctor` | S3 | `ChainsFileError` only | prints `chains[<role>]: <value> (<variable>, invalid: <reason>)`, goes on with its other checks, exit code as today |
+
+`doctor` calls `resolve_chains_file(role)` for each role directly. It never
+calls `require_chain_source` and never builds proxy `Settings`, so an
+absent XDG file is only `absent` for it and D2's "doctor is unaffected"
+holds. `repoach review fix` is not a catch site: it loads no chains file
+(D1) and exits 2 on its own errors, a missing
+`REPOACH_CODER_LLM_PROXY_BASE_URL` or a `GatewayChainRoleError` (D12).
+
 ## Behavior
 
 ### Nominal
@@ -737,6 +773,8 @@ the base ref's `.github/coder-chains.env`.
   proxy-start step fails; the CI user's review chain is not used in its
   place.
 - Checkout still holds `chains.env` → deprecation line, file not read.
+- S3's own `pull_request` run → reviewed with the base's root `chains.env`,
+  equal to `.github/review-chains.env` (D5, C2).
 - `--chains-path` pointing at a tracked file, directly or through a
   symlink → exit 2, file untouched, no `.bak`.
 - `git` executable missing → the writers exit 2 (fail closed), file
@@ -767,11 +805,12 @@ carries exactly the selectors of the slice it implements.
   because both jobs read these files from the base ref (D5) and base must
   hold them first. From S1 until S4 merges, `chains.env` and
   `.github/review-chains.env` carry the same `MODEL_*` values: a review
-  chain change in that window edits both files in the same PR. The Coder
-  file is not read until S2; from S2 on it is edited independently and is
-  not synced with either. The template needs no sync: S3 creates it as a
-  copy of `chains.env`, and S4 compares it once with
-  `.github/review-chains.env` (a one-time verification, not a test).
+  chain change in that window edits both files in the same PR (S3's own
+  run depends on it, D5). S1's PR reports check C1 (the three files agree
+  at its base). The Coder file is not read until S2; from S2 on it is
+  edited independently and is not synced with either. The template needs
+  no sync: S3 creates it as a copy of `chains.env`, and S4 compares it once
+  with `.github/review-chains.env` (check C3, not a test).
 - S2 — `auto-review.yml` switches the review job to
   `.github/review-chains.env` through `REPOACH_CHAINS_FILE`, and the Coder
   job to the base ref's `.github/coder-chains.env` through
@@ -801,15 +840,32 @@ carries exactly the selectors of the slice it implements.
   `repoach migrate-config` before pulling S4, and `repoach chains-init
   --role coder` (or to write `coder-chains.env` by hand) before running
   the Coder locally, and tells branches cut before S3 to merge `develop`
-  (D12).
+  (D12). S3's PR reports check C2.
 - S4 — `git rm chains.env`, `/chains.env` in `.gitignore`, the root
   `chains.env` entry out of `.github/affected-jobs.toml` (F12), Coder jail
   (D10), `test_routing_*` re-targets (over the template and the two CI
-  chain files), docs and docstrings (G7). A one-time verification in the
-  PR, not a test: at S4's base the template and
-  `.github/review-chains.env` carry identical `MODEL_*` values (any drift
-  is fixed in the CI file within S4). In the same PR,
+  chain files), docs and docstrings (G7). Check C3 in the PR, not a test:
+  at S4's base the template and `.github/review-chains.env` carry
+  identical `MODEL_*` values (any drift is fixed in the CI file within S4). In the same PR,
   SP-CHAINS-SINGLE-SOURCE `owns.code` drops `chains.env`.
+
+### One-time checks by slice
+
+Authoritative; each slice spec refers to its row and does not restate the
+table. Each check is a comparison of `MODEL_*` values made once, at the
+base of the slice's own PR, and reported in that PR's `## Measured`.
+
+| Check | Slice | Compared at the slice's base | If they differ |
+|-------|-------|------------------------------|----------------|
+| C1 | S1 | `chains.env`, `.github/review-chains.env` and `.github/coder-chains.env` carry the same `MODEL_*` values (S1 G2) | fixed in S1 before merge |
+| C2 | S3 | `chains.env` and `.github/review-chains.env` carry the same `MODEL_*` values (S3's own `pull_request` run reads the root file, D5) | fixed by a PR merged before S3 |
+| C3 | S4 | the template and `.github/review-chains.env` carry the same `MODEL_*` values | fixed in the CI file within S4 |
+
+None is a test. A lasting equality assertion would couple files that are
+edited independently: the Coder file from S2 on, and the template and the
+CI file always (S4 AC7d). Between C1 and C2 the S1 sync rule keeps the root
+file and the CI review file equal; it is a rule for the PRs of that
+window, enforced by C2, not by a test.
 
 ### Acceptance criteria by slice
 
@@ -950,6 +1006,14 @@ Amendment above). The decisions below are unchanged:
   `chains-init` except `repoach onboard` of the future
   SP-INSTALL-DAEMON (D4). S3 creates and owns the template; S4 only
   removes `chains.env` (D3, Delivery slices).
+- Settled in review of this PR, not reopened without a change of the cited
+  code: the catch sites are the three of the Interface table, `doctor`
+  included; only a proxy loads a chains file, the Coder loads none (D1,
+  D12); each value comparison belongs to one slice (One-time checks);
+  S3's own `pull_request` run reads the base's root `chains.env` and S3
+  still removes `source` (D5); the template is created by S3 and never
+  compared by a test (S3 AC7e, S4 AC7d); the slice specs stay under
+  12 000 characters (AC4).
 - Also accepted: exported `MODEL_*` never replace a missing file (D2);
   the "present file lacking a tier routes to `DEFAULT`" rule stays out
   of scope (NG4); the CI Coder chain is read from the base ref (D5).
