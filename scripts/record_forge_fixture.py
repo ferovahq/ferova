@@ -63,6 +63,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 from repoach.core.denylist import DenylistError
 from repoach.forge.fixture_judge import UnclassifiedValueError
@@ -89,7 +90,9 @@ def main(argv: list[str] | None = None) -> int:
     name a private remote, a login or a token-shaped value (PR #319 round 11). A missing CLI is
     also named by the binary the forge set, ``gh`` or ``glab``: the declared
     :attr:`~repoach.forge.protocol.ForgeUnavailableError.binary`, read on that class only
-    (PR #319 round 13). For the same reason the run logs through
+    (PR #319 round 13). A ``--args`` or ``--kwargs`` that is no JSON is refused before any forge
+    call, naming the flag and where the decoder stopped, never the text (PR #319 round 14). For
+    the same reason the run logs through
     :func:`~repoach.forge.fixture_pipeline.recorder_logs_on_stderr`: a log line names its event
     and its numbers, and every other field by its type only (PR #319 round 12).
 
@@ -109,6 +112,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--trim", type=int, default=None)
     parser.add_argument("--out", type=Path, default=FIXTURE_ROOT)
     ns = parser.parse_args(argv)
+    decoded: list[Any] = []
+    for flag, text in (("--args", ns.args), ("--kwargs", ns.kwargs)):
+        try:
+            decoded.append(json.loads(text))
+        except json.JSONDecodeError as exc:
+            where = f"line {exc.lineno} column {exc.colno}"
+            sys.stderr.write(f"{flag} is not JSON ({exc.msg} at {where})\n")
+            return 2
+    args, kwargs = decoded
     try:
         with recorder_logs_on_stderr():
             path = record_live(
@@ -116,8 +128,8 @@ def main(argv: list[str] | None = None) -> int:
                 cwd=ns.cwd,
                 case=ns.case,
                 method=ns.method,
-                args=json.loads(ns.args),
-                kwargs=json.loads(ns.kwargs),
+                args=args,
+                kwargs=kwargs,
                 trim=ns.trim,
                 out_root=ns.out,
             )

@@ -36,7 +36,7 @@ import yaml
 from structlog.testing import capture_logs
 
 from repoach.core import denylist as deny_list
-from repoach.core import text_forms
+from repoach.core import redaction, text_forms
 from repoach.core.logging import get_logger
 from repoach.forge import (
     closure,
@@ -1760,6 +1760,33 @@ def test_a_forge_failure_exits_2_naming_its_class_and_never_what_the_cli_printed
     assert (err.out, err.err) == ("", f"forge call failed ({expected}){missing}\n")
     for value in ("zqlogin", "zqsecret", "zqcorp", "zqteam", "zqrepo", "fatal"):
         assert value not in err.err
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("flag", ["--args", "--kwargs"])
+def test_recorder_exits_2_on_malformed_args_json(
+    flag: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """PR #319 round 14: an ``--args`` or ``--kwargs`` that is no JSON is the one-line exit 2.
+
+    It was a ``JSONDecodeError`` traceback and exit 1. The refusal names the flag and where the
+    decoder stopped, never the text, and comes before any forge call.
+    """
+
+    def _never(**_kw: object) -> Path:
+        raise AssertionError("record_live called")
+
+    monkeypatch.setattr(rec, "record_live", _never)
+    out = tmp_path / "out"
+    marker = "zqmalformed" + "4715"
+    argv = ["--forge", "github", "--case", "c", "--method", "reviews", "--out", str(out)]
+    assert rec.main([*argv, flag, f"[{marker}"]) == 2
+    err = capsys.readouterr()
+    assert (err.out, err.err) == ("", f"{flag} is not JSON (Expecting value at line 1 column 2)\n")
+    assert marker not in err.err
     assert not out.exists()
 
 
@@ -7499,13 +7526,26 @@ def _raises_names(function: Any) -> set[str]:
     return {m.rsplit(".", 1)[-1] for m in re.findall(r"^    ([A-Za-z_.]+):", section, re.M)}
 
 
-def _caught_by_main(module: ModuleType) -> set[str]:
-    """The exception names the ``except`` clauses of ``module.main`` catch."""
+def _caught_by_main(module: ModuleType, entry: str) -> set[str]:
+    """The exception names ``module.main`` catches around its call of ``entry``.
+
+    Only the ``except`` clauses of a ``try`` whose body calls ``entry`` count: the recorder's
+    decoding of ``--args`` and ``--kwargs`` (PR #319 round 14) guards no call of the entry point.
+    """
     tree = ast.parse(inspect.getsource(module.main))
     names: set[str] = set()
-    for handler in (n for n in ast.walk(tree) if isinstance(n, ast.ExceptHandler)):
-        kinds = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
-        names |= {k.attr if isinstance(k, ast.Attribute) else k.id for k in kinds}
+    for node in (n for n in ast.walk(tree) if isinstance(n, ast.Try)):
+        called = {
+            c.func.id
+            for stmt in node.body
+            for c in ast.walk(stmt)
+            if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
+        }
+        if entry not in called:
+            continue
+        for handler in node.handlers:
+            kinds = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+            names |= {k.attr if isinstance(k, ast.Attribute) else k.id for k in kinds}
     return names
 
 
@@ -7515,8 +7555,10 @@ def test_every_exception_main_catches_is_one_the_entry_point_documents() -> None
     Each script's ``main`` catches what its entry point raises; a name caught there and missing
     from the entry point's ``Raises:`` is an undocumented escape.
     """
-    assert _caught_by_main(rec) <= _raises_names(fixture_pipeline.record_live)
-    assert _caught_by_main(redact_fixtures) <= _raises_names(fixture_pipeline.redact_corpus)
+    assert _caught_by_main(rec, "record_live") <= _raises_names(fixture_pipeline.record_live)
+    assert _caught_by_main(redact_fixtures, "redact_corpus") <= _raises_names(
+        fixture_pipeline.redact_corpus
+    )
     assert {
         "SystemExit",
         "UnclassifiedValueError",
