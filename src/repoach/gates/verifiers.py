@@ -128,7 +128,7 @@ VerifierFn = Callable[[Path, list[str], GatesConfig], list[VerifierOutcome]]
 
 @dataclass(frozen=True)
 class CommandVerifier:
-    """An external checker run once per file; pure data.
+    """An external checker for individual files or for the project.
 
     Attributes:
         name: Verifier name.
@@ -141,6 +141,10 @@ class CommandVerifier:
             include paths or generated sources (a Verilog design that
             instantiates an hls4ml-generated module, a C file whose headers
             live under ``-I`` dirs): blocking on those would red every gate.
+        project_scoped: Run once for the project unless an argument contains
+            ``{file}``.
+        env: ``(name, value)`` pairs set in the child environment, replacing
+            inherited values, for the default and the overriding command.
     """
 
     name: str
@@ -148,6 +152,8 @@ class CommandVerifier:
     binary: str
     argv: tuple[str, ...]
     advisory_unless_declared: bool = False
+    project_scoped: bool = False
+    env: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -547,6 +553,15 @@ VERIFIERS: dict[str, Verifier] = {
     "eslint": FunctionVerifier("eslint", Language.TYPESCRIPT, _verify_eslint, ("eslint",)),
     "ts_imports": FunctionVerifier("ts_imports", Language.TYPESCRIPT, _verify_ts_imports),
     "jsdoc": FunctionVerifier("jsdoc", Language.TYPESCRIPT, _verify_jsdoc, advisory=True),
+    "go_vet": CommandVerifier(
+        "go_vet",
+        Language.GO,
+        "go",
+        ("vet", "./..."),
+        advisory_unless_declared=True,
+        project_scoped=True,
+        env=(("GOTOOLCHAIN", "local"),),
+    ),
     "bash_n": CommandVerifier("bash_n", Language.SHELL, "bash", ("-n", "{file}")),
     "shellcheck": CommandVerifier(
         "shellcheck", Language.SHELL, "shellcheck", ("--severity=warning", "--format=gcc", "{file}")
@@ -575,10 +590,19 @@ def _command_argv(verifier: CommandVerifier, config: GatesConfig) -> list[str]:
     return [verifier.binary, *verifier.argv]
 
 
+def _file_argument(path: str) -> str:
+    """Return ``path`` in a form no checker reads as an option.
+
+    A changed file is named by whoever wrote the change: a leading ``-`` or
+    ``+`` reads as a flag and a leading ``@`` as a response file.
+    """
+    return f"./{path}" if path.startswith(("-", "+", "@")) else path
+
+
 def _run_command_verifier(
     verifier: CommandVerifier, language: Language, root: Path, paths: list[str], config: GatesConfig
 ) -> list[VerifierOutcome]:
-    """Run a :class:`CommandVerifier` once per file."""
+    """Run the command per file or once for the project."""
     template = _command_argv(verifier, config)
     binary = which(template[0]) if "/" not in template[0] else template[0]
     if binary is None:
@@ -592,9 +616,16 @@ def _run_command_verifier(
             )
         ]
     failures: list[str] = []
-    for path in paths:
-        argv = [binary, *(arg.replace("{file}", path) for arg in template[1:])]
-        result = run_argv(argv, cwd=root, timeout_s=min(config.timeout_s, VERIFIER_TIMEOUT_S))
+    per_file = not verifier.project_scoped or any("{file}" in arg for arg in template[1:])
+    for path in paths if per_file else paths[:1]:
+        target = _file_argument(path)
+        argv = [binary, *(arg.replace("{file}", target) for arg in template[1:])]
+        result = run_argv(
+            argv,
+            cwd=root,
+            timeout_s=min(config.timeout_s, VERIFIER_TIMEOUT_S),
+            env_overrides=dict(verifier.env),
+        )
         if not result.passed:
             failures.append(result.tail)
     status = VerifierStatus.FAIL if failures else VerifierStatus.PASS
