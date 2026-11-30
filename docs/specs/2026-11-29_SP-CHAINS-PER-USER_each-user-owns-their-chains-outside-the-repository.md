@@ -45,7 +45,7 @@ Measured at `e24bd88` (`origin/develop`, 2026-11-29).
 
 | # | Fact | Where |
 |---|------|-------|
-| F1 | `chains.env` is tracked at the root, 110 lines, three keys: `MODEL_OPUS` (l. 90), `MODEL_SONNET` (l. 102), `MODEL_HAIKU` (l. 113). Its header says "To change a chain, even on one machine, edit it HERE." | `chains.env:13-14` |
+| F1 | `chains.env` is tracked at the root, 113 lines, three keys: `MODEL_OPUS` (l. 90), `MODEL_SONNET` (l. 102), `MODEL_HAIKU` (l. 113). Its header says "To change a chain, even on one machine, edit it HERE." | `chains.env:13-14` |
 | F2 | SP-CHAINS-SINGLE-SOURCE NG3 forbids a per-machine chain: "a machine-specific chain is made by editing `chains.env`, the canonical file". It owns `code: [chains.env]` and `format:capability-chains`. | `docs/specs/2026-06-21_SP-CHAINS-SINGLE-SOURCE_chains-env-authoritative.md` |
 | F3 | The proxy reads `Path(".env")`, `$FCC_ENV_FILE`, then `Path("chains.env")` last. Both are relative: they resolve against the process working directory, not the repository. | `src/repoach/llm_proxy/config/settings.py:31-51` |
 | F4 | `_env_files()` is evaluated once, at import, into `model_config`. | `src/repoach/llm_proxy/config/settings.py:572-576` |
@@ -161,11 +161,19 @@ Consumers of the name `chains.env` outside `docs/specs/` and `docs/plans/`
   `autopilot` and `regenerate-chains` `--chains-path` defaults become "the
   resolved user chains file" (D1). Before any write, the CLI refuses with
   exit 2 when:
-  - the target is tracked by the git repository that contains it
-    (`paths.is_tracked(target.parent, target)`, F16); this covers
-    `.github/review-chains.env` and the template;
   - the target does not exist (F9; replaces `regenerate-chains`'
-    traceback).
+    traceback). This check runs first;
+  - the target, resolved with `Path.resolve(strict=True)` so a symlink
+    into a checkout is followed, is tracked by the git repository that
+    contains it (`paths.is_tracked(resolved.parent, resolved)`, F16);
+    this covers `.github/review-chains.env` and the template;
+  - the tracking check cannot run: `is_tracked` raises
+    `NotARepositoryError` because the `git` executable is missing. The
+    guard fails closed rather than writing a file it could not check.
+
+  A resolved target outside any git repository is untracked by
+  definition: `git ls-files` exits non-zero there, and the write is
+  allowed. That is the default `~/.config/repoach/` case.
 
   The `.bak` stays `<target>.bak` beside the target, so under
   `~/.config/repoach/` by default. Enforcement lives in the CLI, the only
@@ -295,7 +303,25 @@ def legacy_chains_file(root: Path, resolution: ChainsFileResolution) -> Path | N
 - `require_chain_source` raises `ChainsUnconfiguredError` (message = the
   D2 line) when the file is absent and no `MODEL_*` is in `os.environ`.
 - `_env_files()` returns `(.env, [$FCC_ENV_FILE], resolve_chains_file().path)`;
-  `Settings` applies it per construction.
+  `Settings` applies it per construction, so an invalid
+  `$REPOACH_CHAINS_FILE` raises `ChainsFileError` from `Settings()`.
+- Error contract. `ChainsFileError` and `ChainsUnconfiguredError` are
+  caught at two places only: the proxy entry
+  (`python -m repoach.llm_proxy`) and the CLI frontier (the four chain
+  commands, `chains-init`, `migrate-config`). Both print the exception
+  message as one line and exit 2, with no traceback. Library code never
+  catches them.
+- `doctor` calls `resolve_chains_file()` directly and never builds proxy
+  `Settings`. On `ChainsFileError` it prints
+  `chains: <value> (REPOACH_CHAINS_FILE, invalid: <reason>)` and goes on
+  with its other checks, so D2's "doctor is unaffected" holds.
+- `legacy_chains_file(root, resolution)` only decides whether to print
+  the D7 deprecation line; it never makes a file readable. The CLI passes
+  the project root it already resolves for `.repoach.env` (F6). The proxy
+  passes `Path.cwd()`, which is the `WorkingDirectory` of the deployed
+  unit (F17). That keeps a working-directory dependence, but only for a
+  warning: the file read stays `resolution.path` (D1), so F3 is not
+  reintroduced.
 
 CLI (`src/repoach/cli/`):
 - `repoach chains-init [--force]`: exit 0 seeded, exit 2 refused.
@@ -324,14 +350,16 @@ stays clean. CI exports `REPOACH_CHAINS_FILE` to the tracked
 ### Edge cases
 
 - `REPOACH_CHAINS_FILE` relative → `ChainsFileError` at `Settings()`;
-  the proxy and CLI exit 2.
+  the proxy and CLI exit 2; `doctor` reports it as invalid.
 - `REPOACH_CHAINS_FILE` set to a missing file → same. An explicit choice
   never falls through to XDG.
 - `XDG_CONFIG_HOME` relative → ignored, `~/.config` used (F6).
 - `MODEL_OPUS` exported, no file → source present (env), proxy starts.
 - Checkout still holds `chains.env` → deprecation line, file not read.
-- `--chains-path` pointing at a tracked file → exit 2, file untouched,
-  no `.bak`.
+- `--chains-path` pointing at a tracked file, directly or through a
+  symlink → exit 2, file untouched, no `.bak`.
+- `git` executable missing → the writers exit 2 (fail closed), file
+  untouched.
 - `--chains-path` pointing at an untracked file inside a checkout →
   allowed (explicit user choice). Its `.bak` goes beside it, and only the
   root `chains.env.bak` is ignored, unchanged.
@@ -352,7 +380,11 @@ Ordered. Each slice is one PR, and each leaves CI green.
 
 - S1 — add `.github/review-chains.env` (copy of `chains.env`). No
   workflow change, because the review job reads the base ref (F11) and
-  base must hold the file first.
+  base must hold the file first. From S1 until S4 merges, `chains.env`
+  and `.github/review-chains.env` carry the same `MODEL_*` values: a
+  chain change in that window edits both files in the same PR. The
+  template needs no sync, since S4 creates it by `git mv` from
+  `chains.env`.
 - S2 — `auto-review.yml` switches both jobs to `REPOACH_CHAINS_FILE`
   (D5), plus `.github/affected-jobs.toml`. Needs the owner's approval
   (workflow change).
@@ -363,7 +395,9 @@ Ordered. Each slice is one PR, and each leaves CI green.
   longer read; the PR body tells users to run `repoach migrate-config`
   before pulling S4.
 - S4 — `git mv chains.env src/repoach/llm_proxy/config/chains.example.env`,
-  header rewrite, `/chains.env` in `.gitignore`, Coder jail (D10),
+  header rewrite, a check that the template and
+  `.github/review-chains.env` carry identical `MODEL_*` values at S4's
+  base (any drift is fixed in the CI file within S4), `/chains.env` in `.gitignore`, Coder jail (D10),
   `test_routing_*` re-targets, docs and docstrings (G7). In the same PR,
   SP-CHAINS-SINGLE-SOURCE `owns.code` drops `chains.env`.
 
@@ -436,7 +470,9 @@ flowchart TD
   `tests/unit/test_chains_init_cmd.py`
 - [ ] AC5: writers (D6). The default target is the resolved user file. A
   tracked target in a temp git repo exits 2 with the file byte-identical
-  and no `.bak`. An absent target exits 2 with no traceback. A successful
+  and no `.bak`, and so does a symlink outside the repo pointing at it.
+  With no `git` on `PATH` the write exits 2. An absent target exits 2
+  with no traceback. A successful
   `--apply` leaves `.bak` beside the target.
   `tests/unit/test_chains_writers_target_user_file.py`
 - [ ] AC6: migration (D7). `migrate-config` moves a checkout `chains.env`,
@@ -461,8 +497,8 @@ flowchart TD
   `tests/unit/test_review_coder_loop.py`,
   `tests/unit/test_proxy_output_cap_is_not_transport.py`,
   `tests/unit/test_env_example_completeness.py`.
-- [ ] AC9: `doctor` prints the `chains:` line for the present and absent
-  cases. `tests/unit/test_chains_source_required.py`
+- [ ] AC9: `doctor` prints the `chains:` line for the present, absent
+  and invalid `REPOACH_CHAINS_FILE` cases, and exits as it does today. `tests/unit/test_chains_source_required.py`
 - [ ] AC10: `scripts/ci_local.sh` is green. With a developer's real
   `~/.config/repoach/chains.env` and an exported `REPOACH_CHAINS_FILE` on
   the host, the suite's outcome is unchanged.

@@ -21,12 +21,15 @@ constraints: {}
 
 ## Amended (0.2, 2026-11-29) by SP-CHAINS-PER-USER
 
-NG3 is superseded. The chains are per user: each user's chain lives in a
-user chains file outside any checkout (`$REPOACH_CHAINS_FILE`, else
-`$XDG_CONFIG_HOME/repoach/chains.env`). The repository tracks only a
-template (`src/repoach/llm_proxy/config/chains.example.env`) and repoach's
-own CI chains (`.github/review-chains.env`). The rest of this spec still
-holds once re-targeted:
+Pending: SP-CHAINS-PER-USER is a draft and no code has changed yet. NG3
+will be superseded once its slices S3 and S4 land. From then on the
+chains will be per user: each user's chain will live in a user chains
+file outside any checkout (`$REPOACH_CHAINS_FILE`, else
+`$XDG_CONFIG_HOME/repoach/chains.env`), and the repository will track
+only a template (`src/repoach/llm_proxy/config/chains.example.env`) and
+repoach's own CI chains (`.github/review-chains.env`). Until then this
+spec applies as written. After S4 the rest of it still holds once
+re-targeted:
 
 - G1 and G3 (the chains file is read last and beats `.env`) apply to the
   resolved user chains file.
@@ -73,8 +76,9 @@ are the proxy's own config resolution.
 - NG2: Does NOT change any other `FEROVA_*` alias — only the four chains.
 - NG3: Does NOT preserve a per-machine `.env` override of the chains
   (operator's call): a machine-specific chain is made by editing
-  `chains.env`, the canonical file. *Superseded by SP-CHAINS-PER-USER
-  (2026-11-29): the chain is per user, in the user chains file.*
+  `chains.env`, the canonical file. *To be superseded by SP-CHAINS-PER-USER
+  (draft, 2026-11-29) once its S3/S4 land: the chain will then be per
+  user, in the user chains file.*
 - NG4: Does NOT touch `core/config.py` (no `MODEL_*` fields there).
 
 ## Assumptions
