@@ -21,7 +21,7 @@ from __future__ import annotations
 import functools
 import ipaddress
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from repoach.core import text_forms
 
@@ -200,6 +200,17 @@ class Known:
     def values(self, kind: str) -> tuple[str, ...]:
         """The values of one kind, in order."""
         return tuple(v for k, v in self.entries if k == kind)
+
+    def with_entries(self, added: tuple[tuple[str, str], ...]) -> Known:
+        """A copy with ``added`` after the entries, its literals and tokens unchanged.
+
+        Args:
+            added: ``(kind, casefolded value)`` pairs to append, in order.
+
+        Returns:
+            A new :class:`Known`; this one is left as it is.
+        """
+        return replace(self, entries=self.entries + added)
 
 
 def _canonical_host(host: str) -> str:

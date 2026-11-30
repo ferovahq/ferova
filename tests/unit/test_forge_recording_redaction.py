@@ -7771,6 +7771,34 @@ def test_the_denylist_hands_its_entries_to_no_caller() -> None:
         recording.known_values([], roles={}, denylist=cast(Any, ("zqentryone",)))
 
 
+def test_the_denylist_judges_any_holder_that_keeps_the_known_values_contract() -> None:
+    """PR #319 round 13: the copy is in :class:`repoach.core.denylist.KnownValues`, not a dataclass.
+
+    A holder that is no dataclass but declares ``entries`` and ``with_entries`` gets the
+    folded entries added through its own copy, and is left as it was.
+    """
+
+    class _Holder:
+        def __init__(self, entries: tuple[tuple[str, str], ...]) -> None:
+            self._entries = entries
+
+        @property
+        def entries(self) -> tuple[tuple[str, str], ...]:
+            return self._entries
+
+        def with_entries(self, added: tuple[tuple[str, str], ...]) -> _Holder:
+            return _Holder(self._entries + added)
+
+    holder = _Holder((("login", "zqlogin"),))
+    judged = deny_list.Denylist(("ZqEntryOne",)).judged_with(holder)
+    assert judged.entries == (("login", "zqlogin"), ("deny-list", "zqentryone"))
+    assert holder.entries == (("login", "zqlogin"),)
+    known = closure.Known((("login", "zqlogin"),), ("lit",), (("zqlogin", "author"),))
+    copied = known.with_entries((("deny-list", "zqentryone"),))
+    assert copied.values("deny-list") == ("zqentryone",) and known.values("deny-list") == ()
+    assert (copied.literals, copied.mapping()) == (known.literals, known.mapping())
+
+
 def test_git_env_keeps_the_git_variables_only(monkeypatch: pytest.MonkeyPatch) -> None:
     """PR #319 round 5 (4683465486): ``git_env`` drops the deny-list, every token and inline git config."""
     for key in [k for k in os.environ if k not in ("PATH", "HOME")]:

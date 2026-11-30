@@ -22,11 +22,10 @@ deny-list step of ``.github/workflows/ci.yml``, which a test holds equal to
 
 from __future__ import annotations
 
-import dataclasses
 import os
 import re
 from pathlib import Path
-from typing import Protocol, TypeVar
+from typing import Protocol, Self, TypeVar
 
 from repoach.core import text_forms
 from repoach.core.paths import user_config_dir
@@ -61,14 +60,19 @@ class DenylistError(Exception):
 
 
 class KnownValues(Protocol):
-    """What :meth:`Denylist.judged_with` reads of the oracle's known values: their entries.
+    """What :meth:`Denylist.judged_with` needs of the oracle's known values: their entries and a copy.
 
-    :class:`repoach.forge.closure.Known` is one; naming it here would import the oracle.
+    :class:`repoach.forge.closure.Known` is one; naming it here would import the oracle. The
+    copy is part of the contract (PR #319 round 13), so any conforming holder can be judged.
     """
 
     @property
     def entries(self) -> tuple[tuple[str, str], ...]:
         """``(kind, casefolded value)`` in order."""
+        ...
+
+    def with_entries(self, added: tuple[tuple[str, str], ...]) -> Self:
+        """A copy of this holder with ``added`` after its entries, everything else unchanged."""
         ...
 
 
@@ -125,8 +129,8 @@ class Denylist:
 
         The entries never leave the two opaque holders: this class hands them to the oracle's
         :class:`repoach.forge.closure.Known`, whose ``repr`` is a count too, and to no caller.
-        This module never imports the oracle (PR #319 round 8, 4688673733): ``known`` is copied
-        as the dataclass it is, so the reader depends on no forge module.
+        This module never imports the oracle (PR #319 round 8, 4688673733): ``known`` copies
+        itself through :meth:`KnownValues.with_entries`, so the reader depends on no forge module.
 
         Args:
             known: The recording's known values (:func:`repoach.forge.recording.known_values`).
@@ -136,7 +140,7 @@ class Denylist:
         """
         folded = dict.fromkeys(entry_fold(entry) for entry in self._entries)
         added = tuple(("deny-list", value) for value in folded)
-        return dataclasses.replace(known, entries=known.entries + added)
+        return known.with_entries(added)
 
 
 def read_denylist(config_dir: Path | None = None) -> Denylist:
