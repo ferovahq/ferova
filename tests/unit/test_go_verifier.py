@@ -1,3 +1,5 @@
+"""Tests for the ``go_vet`` verifier (SP-LANG-GO-VERIFIER)."""
+
 from __future__ import annotations
 
 import shutil
@@ -12,11 +14,35 @@ from repoach.gates.config import GatesConfig
 from repoach.gates.verifiers import VerifierStatus, run_verifiers
 
 
-def _config(command: str | None = None) -> GatesConfig:
+def _config(
+    command: str | None = None,
+    *,
+    advisory: tuple[str, ...] = (),
+    disabled: tuple[str, ...] = (),
+) -> GatesConfig:
     overrides = {"go_vet": command} if command is not None else {}
     return GatesConfig.from_mapping(
-        {"project": {"languages": ["go"]}, "gates": {"verifier_commands": overrides}}
+        {
+            "project": {"languages": ["go"]},
+            "gates": {
+                "verifier_commands": overrides,
+                "advisory_verifiers": list(advisory),
+                "disabled_verifiers": list(disabled),
+            },
+        }
     )
+
+
+def _fake_go(root: Path, monkeypatch: pytest.MonkeyPatch, script: str) -> list[str]:
+    """Put a shell ``go`` alone on ``PATH`` and write the two changed files."""
+    fake_go = root / "go"
+    fake_go.write_text(f"#!/bin/sh\n{script}\n")
+    fake_go.chmod(0o755)
+    monkeypatch.setenv("PATH", str(root))
+    files = ["one.go", "two.go"]
+    for path in files:
+        (root / path).write_text("package fixture\n")
+    return files
 
 
 @pytest.fixture
@@ -57,13 +83,7 @@ def test_go_vet_reports_diagnostics(go_module: Path) -> None:
 def test_go_vet_runs_a_project_command_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fake_go = tmp_path / "go"
-    fake_go.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> calls\n')
-    fake_go.chmod(0o755)
-    monkeypatch.setenv("PATH", str(tmp_path))
-    files = ["one.go", "two.go"]
-    for path in files:
-        (tmp_path / path).write_text("package fixture\n")
+    files = _fake_go(tmp_path, monkeypatch, 'printf "%s\\n" "$*" >> calls')
 
     assert run_verifiers(tmp_path, files, _config()).outcomes[0].status is VerifierStatus.PASS
     assert run_verifiers(tmp_path, files, _config("go vet {file}")).passed
@@ -72,6 +92,58 @@ def test_go_vet_runs_a_project_command_once(
         "vet one.go",
         "vet two.go",
     ]
+
+
+@pytest.mark.parametrize(
+    ("advisory", "status"),
+    [((), VerifierStatus.FAIL), (("go_vet",), VerifierStatus.ADVISORY)],
+)
+def test_go_vet_file_scoped_failures_are_all_reported(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    advisory: tuple[str, ...],
+    status: VerifierStatus,
+) -> None:
+    files = _fake_go(tmp_path, monkeypatch, 'printf "diagnostic for %s\\n" "$2"\nexit 1')
+
+    report = run_verifiers(tmp_path, files, _config("go vet {file}", advisory=advisory))
+
+    (outcome,) = report.outcomes
+    assert outcome.status is status
+    assert "diagnostic for one.go" in outcome.detail
+    assert "diagnostic for two.go" in outcome.detail
+
+
+def test_go_vet_override_marked_advisory_stays_advisory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = _fake_go(tmp_path, monkeypatch, "exit 1")
+
+    report = run_verifiers(tmp_path, files, _config("go vet ./...", advisory=("go_vet",)))
+
+    assert report.passed
+    assert report.outcomes[0].status is VerifierStatus.ADVISORY
+
+
+def test_go_vet_disabled_is_not_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    files = _fake_go(tmp_path, monkeypatch, "printf ran > calls")
+
+    report = run_verifiers(tmp_path, files, _config(disabled=("go_vet",)))
+
+    assert report.outcomes[0].status is VerifierStatus.NOT_APPLICABLE
+    assert report.outcomes[0].detail == "disabled by [gates].disabled_verifiers"
+    assert not (tmp_path / "calls").exists()
+
+
+@pytest.mark.parametrize("command", [None, "go vet {file}"])
+def test_go_vet_pins_the_local_toolchain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str | None
+) -> None:
+    files = _fake_go(tmp_path, monkeypatch, 'printf "%s\\n" "$GOTOOLCHAIN" >> toolchains')
+    monkeypatch.setenv("GOTOOLCHAIN", "auto")
+
+    assert run_verifiers(tmp_path, files, _config(command)).passed
+    assert set((tmp_path / "toolchains").read_text().splitlines()) == {"local"}
 
 
 def test_doctor_shows_go_vet_availability(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

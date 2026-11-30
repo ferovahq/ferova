@@ -142,6 +142,8 @@ class CommandVerifier:
             instantiates an hls4ml-generated module, a C file whose headers
             live under ``-I`` dirs): blocking on those would red every gate.
         project_scoped: Run once for the project unless the command uses ``{file}``.
+        env: ``(name, value)`` pairs set in the child environment, replacing
+            inherited values, for the default and the overriding command.
     """
 
     name: str
@@ -150,6 +152,7 @@ class CommandVerifier:
     argv: tuple[str, ...]
     advisory_unless_declared: bool = False
     project_scoped: bool = False
+    env: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -556,6 +559,7 @@ VERIFIERS: dict[str, Verifier] = {
         ("vet", "./..."),
         advisory_unless_declared=True,
         project_scoped=True,
+        env=(("GOTOOLCHAIN", "local"),),
     ),
     "bash_n": CommandVerifier("bash_n", Language.SHELL, "bash", ("-n", "{file}")),
     "shellcheck": CommandVerifier(
@@ -605,7 +609,12 @@ def _run_command_verifier(
     per_file = not verifier.project_scoped or any("{file}" in arg for arg in template[1:])
     for path in paths if per_file else paths[:1]:
         argv = [binary, *(arg.replace("{file}", path) for arg in template[1:])]
-        result = run_argv(argv, cwd=root, timeout_s=min(config.timeout_s, VERIFIER_TIMEOUT_S))
+        result = run_argv(
+            argv,
+            cwd=root,
+            timeout_s=min(config.timeout_s, VERIFIER_TIMEOUT_S),
+            env_overrides=dict(verifier.env),
+        )
         if not result.passed:
             failures.append(result.tail)
     status = VerifierStatus.FAIL if failures else VerifierStatus.PASS

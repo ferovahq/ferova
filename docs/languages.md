@@ -15,5 +15,7 @@ takes.
 | Go | `.go` | `go vet` | `go test` | `go_vet` | experimental | — |
 | TypeScript | `.ts`, `.tsx`, `.mts`, `.cts` | eslint | vitest | `tsc`, `eslint`, `ts_imports`, `jsdoc` | stable | @jwfaye |
 
-A language proposed with no linter available ships with `lint: none`
-and `status: experimental`.
+Rust (`.rs`) is detected but has no verifier yet, so it is not in the
+table above; adding one is an open `good first spec` issue
+(`Language support: Rust`). A language proposed with no linter available
+ships with `lint: none` and `status: experimental`.
