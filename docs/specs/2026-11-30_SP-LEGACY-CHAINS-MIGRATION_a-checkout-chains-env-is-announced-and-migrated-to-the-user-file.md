@@ -1,7 +1,7 @@
 ---
 id: SP-LEGACY-CHAINS-MIGRATION
 title: A checkout chains.env is announced and migrated to the user chains file, and doctor shows both chains
-version: "0.3"
+version: "0.4"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -25,6 +25,8 @@ constraints: {}
 # A checkout chains.env is announced and moved to the user chains file
 
 ## Intent
+
+Amended (0.4, 2026-12-01, review findings): every cited name is declared.
 
 Amended (0.3, 2026-12-01, review findings): the Interface names the
 module and owning spec of every signature.
@@ -145,14 +147,29 @@ Catch sites (from the umbrella; library code never catches
 `require_chain_source` and never builds proxy `Settings`, so an absent XDG
 file is only `absent` for it.
 
+Other names this slice cites (signatures as they stand after it):
+
+```python
+class ChainsFileError(ValueError): ...
+class ChainsUnconfiguredError(RuntimeError): ...
+class Settings(BaseSettings): ...
+def require_chain_source(resolution: ChainsFileResolution) -> None: ...
+def user_config_dir() -> Path: ...
+def notify_deprecated(message: str) -> None: ...
+class MigrationRefusedError(RuntimeError): ...
+def migrate_env(root: Path, *, dry_run: bool) -> str: ...
+def migrate_chains(root: Path, *, dry_run: bool) -> str: ...
+def migrate_config(dry_run: bool = False) -> None: ...
+```
+
 Modules and owners:
 
 | Names | Module | Owning spec |
 |---|---|---|
-| every name of the code block above | `src/repoach/llm_proxy/config/settings.py` | SP-PROXY-FIRST-BYTE-DEADLINE |
+| `ChainRole`, `ChainsFileResolution`, `ChainsFileError`, `ChainsUnconfiguredError`, `resolve_chains_path`, `resolve_chains_file`, `legacy_chains_file`, `chains_file_is_unsafe`, `require_chain_source`, `Settings` | `src/repoach/llm_proxy/config/settings.py` | SP-PROXY-FIRST-BYTE-DEADLINE |
 | `migrate_chains`, `migrate_config`, beside `migrate_env` and `MigrationRefusedError` | `src/repoach/cli/migrate_cmds.py` | unowned |
 | `doctor` | `src/repoach/cli/doctor_cmds.py` | unowned |
-| `notify_deprecated` | `src/repoach/core/paths.py` | SP-UNIVERSAL-INSTALL |
+| `notify_deprecated`, `user_config_dir` | `src/repoach/core/paths.py` | SP-UNIVERSAL-INSTALL |
 | proxy entry | `src/repoach/llm_proxy/__main__.py` | unowned |
 | `chains-audit`, `autopilot`, `regenerate-chains` | `src/repoach/cli/main.py` | unowned |
 | `chain-status` | `src/repoach/cli/chain_status.py` | SP-CHAIN-STATUS-DIGEST |

@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-PER-USER
 title: Umbrella — each user owns their capability chains in a file outside the repository
-version: "0.20"
+version: "0.21"
 status: proposed
 author: jfaye
 created: 2026-11-29
@@ -25,6 +25,11 @@ constraints: {}
 ---
 
 # Umbrella — each user owns their capability chains in a file outside the repository
+
+Amendment (0.21, 2026-12-01, review findings): *Declared names*: every
+project function or type a slice cites is declared there, with its
+signature, module and owner, whether the slice adds it, changes it or only
+uses it.
 
 Amendment (0.20, 2026-12-01, review findings): one more rule of the slice
 contract. *Named modules*: every signature names its module and the spec
@@ -1188,8 +1193,8 @@ flowchart TD
   `scripts/ci_local.sh` is green.
 - [ ] AC4: every slice spec is at most 11 400 characters (`wc -m`) when
   pushed, under the 12 000 the tooling reads, and meets the contract of
-  0.17, 0.18 and 0.20, its own Goals, Non-Goals and Assumptions and the
-  module and owner of every signature included; a slice that grows past it
+  0.17, 0.18, 0.20 and 0.21, its own Goals, Non-Goals and Assumptions and
+  the signature, module and owner of every name it cites included; a slice that grows past it
   is split before its PR.
 
 ## Open Questions

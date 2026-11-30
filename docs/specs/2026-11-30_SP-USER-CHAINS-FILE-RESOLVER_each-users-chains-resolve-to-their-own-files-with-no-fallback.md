@@ -1,7 +1,7 @@
 ---
 id: SP-USER-CHAINS-FILE-RESOLVER
 title: Each user's review and Coder chains resolve to files outside the repository, with no fallback
-version: "0.18"
+version: "0.19"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -30,6 +30,8 @@ constraints: {}
 # Each user's chains resolve to the user's own files, and a missing file is refused
 
 ## Intent
+
+Amended (0.19, 2026-12-01, review findings): every cited name is declared.
 
 Amended (0.18, 2026-12-01, review findings): AC2 covers the role of all
 four chain commands.
@@ -136,17 +138,29 @@ catches them):
 | 1 | proxy entry, `python -m repoach.llm_proxy` | both | the message as one line, exit 2, no traceback |
 | 2 | CLI frontier: `chains-audit`, `chain-status`, `autopilot`, `regenerate-chains` | both | same as 1 |
 
+Other names this slice cites (signatures as they stand after it):
+
+```python
+class Settings(BaseSettings): ...
+def _env_files(role: ChainRole | None = None) -> tuple[Path, ...]: ...
+def user_config_dir() -> Path: ...
+def _hermetic_xdg_dirs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None: ...
+```
+
 Modules and owners:
 
 | Names | Module | Owning spec |
 |---|---|---|
-| every name of the code block above, `_env_files`, `Settings` | `src/repoach/llm_proxy/config/settings.py` | SP-PROXY-FIRST-BYTE-DEADLINE |
+| `ChainRole`, `ChainsFileError`, `ChainsUnconfiguredError`, `ChainsFileResolution`, `proxy_chain_role`, `chains_file_is_unsafe`, `resolve_chains_path`, `resolve_chains_file`, `require_chain_source`, `settings_for_role`, `_env_files`, `Settings` | `src/repoach/llm_proxy/config/settings.py` | SP-PROXY-FIRST-BYTE-DEADLINE |
 | proxy entry | `src/repoach/llm_proxy/__main__.py` | unowned |
 | `chains-audit`, `autopilot`, `regenerate-chains` | `src/repoach/cli/main.py` | unowned |
 | `chain-status` | `src/repoach/cli/chain_status.py` | SP-CHAIN-STATUS-DIGEST |
 | `_hermetic_xdg_dirs` | `tests/conftest.py` | SP-STRUCTLOG-CACHE-TEST-FIXTURE |
 | `source` steps | `.github/workflows/auto-review.yml` | unowned |
 | `RestartPreventExitStatus=2` | `deploy/systemd/repoach-llm-proxy.service` | SP-SCRUB-PERSONAL-DATA-AT-HEAD |
+| `user_config_dir` | `src/repoach/core/paths.py` | SP-UNIVERSAL-INSTALL |
 
 ## Behavior
 

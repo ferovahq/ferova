@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-INIT-AND-WRITERS
 title: chains-init composes a user's chains from a packaged template, and the writers rewrite only the user chains file
-version: "0.3"
+version: "0.4"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -26,6 +26,8 @@ constraints: {}
 # chains-init and the writers target the user's own chains file
 
 ## Intent
+
+Amended (0.4, 2026-12-01, review findings): every cited name is declared.
 
 Amended (0.3, 2026-12-01, review findings): the writer commands build
 their settings for their own `--role` (D1).
@@ -93,7 +95,16 @@ Used from `src/repoach/llm_proxy/config/settings.py` (S3a):
 ChainRole = Literal["review", "coder"]
 
 class ChainsFileError(ValueError): ...
+class ChainsUnconfiguredError(RuntimeError): ...
 
+@dataclass(frozen=True)
+class ChainsFileResolution:
+    role: ChainRole
+    path: Path
+    source: Literal["REPOACH_CHAINS_FILE", "REPOACH_CODER_CHAINS_FILE", "xdg"]
+    exists: bool
+
+def resolve_chains_file(role: ChainRole) -> ChainsFileResolution: ...
 def resolve_chains_path(role: ChainRole) -> ChainsFileResolution: ...
 def chains_file_is_unsafe(path: Path) -> bool: ...
 def require_chain_source(resolution: ChainsFileResolution) -> None: ...
@@ -104,13 +115,17 @@ def settings_for_role(role: ChainRole) -> Settings: ...
 existence and raises `ChainsFileError` only for a relative role variable.
 `settings_for_role(role)` builds proxy `Settings` on that role's user
 chains file, ignoring `$REPOACH_PROXY_CHAIN_ROLE`.
-`require_chain_source` raises `ChainsUnconfiguredError` when the
-resolution's file is absent.
+`require_chain_source` takes the resolution that
+`resolve_chains_file(role)` returns and raises
+`ChainsUnconfiguredError` when its `exists` is false.
+`resolve_chains_file` raises `ChainsFileError` for a variable naming a
+missing file and for an unsafe file, and returns `exists=False` for an
+absent XDG file.
 `chains_file_is_unsafe` takes an existing file and is True for a foreign
 owner or group or world write access, symlinks followed.
 
-Unchanged signature, new staged-file mode:
-`write_chains_env(new_content: str, chains_path: Path, *, enabled: bool) -> bool`.
+`write_chains_env` keeps its signature (below); only its staged-file mode
+changes.
 
 CLI:
 
@@ -125,6 +140,22 @@ Catch sites (from the umbrella; library code never catches the errors):
 |---|------|---------|---------|
 | 2 | CLI frontier: `chains-init`, `autopilot`, `regenerate-chains` | `ChainsFileError` and `ChainsUnconfiguredError` | the message as one line, exit 2, no traceback |
 
+Other names this slice cites (signatures as they stand after it):
+
+```python
+class Settings(BaseSettings): ...
+class NotARepositoryError(RuntimeError): ...
+def is_tracked(root: Path, path: Path) -> bool: ...
+def write_chains_env(new_content: str, chains_path: Path, *, enabled: bool) -> bool: ...
+def apply_chain_rewrite(
+    plan, mutations, *, db_path: Path, chains_path: Path, recorded_at: datetime,
+    enabled: bool = False,
+): ...
+class Chain(BaseModel):
+    @classmethod
+    def parse(cls, spec: str) -> Chain: ...
+```
+
 Modules and owners:
 
 | Names | Module | Owning spec |
@@ -136,6 +167,8 @@ Modules and owners:
 | `chains-init` (new, beside the other chain commands), `autopilot`, `regenerate-chains` | `src/repoach/cli/main.py` | unowned |
 | the template | `src/repoach/llm_proxy/config/chains.example.env` | this spec |
 | `Chain.parse` | `src/repoach/llm_proxy/routing/chain.py` | unowned |
+| `Settings` | `src/repoach/llm_proxy/config/settings.py` | SP-PROXY-FIRST-BYTE-DEADLINE |
+| `ChainsUnconfiguredError`, `resolve_chains_file` | `src/repoach/llm_proxy/config/settings.py` | SP-PROXY-FIRST-BYTE-DEADLINE |
 
 ## Behavior
 

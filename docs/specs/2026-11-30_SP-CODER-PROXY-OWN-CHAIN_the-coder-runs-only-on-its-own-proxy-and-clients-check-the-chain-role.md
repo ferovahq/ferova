@@ -1,7 +1,7 @@
 ---
 id: SP-CODER-PROXY-OWN-CHAIN
 title: The Coder runs only on its own coder proxy, and every gateway client checks the proxy's chain role
-version: "0.4"
+version: "0.5"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -30,6 +30,8 @@ constraints: {}
 # The Coder runs only on its own proxy, and no client runs on the other role's chain
 
 ## Intent
+
+Amended (0.5, 2026-12-01, review findings): every cited name is declared.
 
 Amended (0.4, 2026-12-01, review findings): the Interface names the
 module and owning spec of every signature.
@@ -144,6 +146,23 @@ catches `ChainsFileError` and `ChainsUnconfiguredError`, and
 `repoach review fix` is not one: it exits 2 on its own errors, the missing
 URL and `GatewayChainRoleError`.
 
+Other names this slice cites (signatures as they stand after it):
+
+```python
+ChainRole = Literal["review", "coder"]
+
+class ChainsFileError(ValueError): ...
+class ChainsUnconfiguredError(RuntimeError): ...
+def proxy_chain_role() -> ChainRole: ...
+class AppRuntime:
+    async def startup(self) -> None: ...
+class ProxyGatewayClient: ...
+def _gateway_client(timeout_s: float, route) -> ProxyGatewayClient: ...
+def _hermetic_xdg_dirs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None: ...
+```
+
 Modules and owners:
 
 | Names | Module | Owning spec |
@@ -160,6 +179,7 @@ Modules and owners:
 | embedded copies | `.github/workflows/auto-review.yml` | unowned |
 | `_hermetic_xdg_dirs` | `tests/conftest.py` | SP-STRUCTLOG-CACHE-TEST-FIXTURE |
 | the `coder` unit | `deploy/systemd/repoach-llm-proxy-coder.service` | this spec |
+| `ChainRole`, `ChainsFileError`, `ChainsUnconfiguredError` | `src/repoach/llm_proxy/config/settings.py` | SP-PROXY-FIRST-BYTE-DEADLINE |
 
 ## Behavior
 

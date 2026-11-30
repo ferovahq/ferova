@@ -1,7 +1,7 @@
 ---
 id: SP-CI-USER-CHAINS-FILES
 title: The CI user's review chain and Coder chain are tracked under .github, beside the root chains.env
-version: "0.6"
+version: "0.7"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -23,6 +23,8 @@ constraints: {}
 # The CI user's two chains exist at base before anything reads them
 
 ## Intent
+
+Amended (0.7, 2026-12-01, review findings): every cited name is declared.
 
 Amended (0.6, 2026-12-01, review findings): the Interface names the
 module and owning spec of every signature.
@@ -99,7 +101,15 @@ Digest of D5 of SP-CHAINS-PER-USER (the umbrella's wording is normative):
 
 Two tracked files, `.github/review-chains.env` and
 `.github/coder-chains.env`, in the `MODEL_*` format of
-SP-CHAINS-SINGLE-SOURCE (`format:capability-chains`). No code interface.
+SP-CHAINS-SINGLE-SOURCE (`format:capability-chains`). No code change.
+
+Other names this slice cites (signatures as they stand after it):
+
+```python
+class Chain(BaseModel):
+    @classmethod
+    def parse(cls, spec: str) -> Chain: ...
+```
 
 Modules and owners:
 

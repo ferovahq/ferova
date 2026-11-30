@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-ENV-LEAVES-THE-REPO
 title: chains.env leaves the repository, the Coder jail refuses the new chain file names, and the docs name the user chains file
-version: "0.16"
+version: "0.17"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -42,6 +42,8 @@ constraints: {}
 # chains.env leaves the repository
 
 ## Intent
+
+Amended (0.17, 2026-12-01, review findings): every cited name is declared.
 
 Amended (0.16, 2026-12-01, review findings): the slices S4 follows are
 listed one by one.
@@ -179,6 +181,13 @@ drops `chains.env`), and the docs and docstrings that name `chains.env`
 
 The template `src/repoach/llm_proxy/config/chains.example.env` belongs to
 S3d.
+
+Other names this slice cites (signatures as they stand after it):
+
+```python
+class GatesConfig: ...
+def is_path_allowed(path: str, config: GatesConfig | None = None) -> bool: ...
+```
 
 Modules and owners:
 
