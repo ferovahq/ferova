@@ -92,7 +92,7 @@ def has_secret_token(text: str) -> bool:
 
     Judged in every decoded form of ``text`` (:func:`repoach.core.text_forms.decoded_forms`, the one
     decoder the home-path rule and the deny-list read), so a token whose prefix or delimiter is
-    percent-, entity- or string-escaped (``ghp%5F…``, ``ghp&#95;…``, ``ghp_…``) counts.
+    percent-, entity- or string-escaped (``ghp%5F…``, ``ghp&#95;…``, ``ghp\u005F…``) counts.
 
     Args:
         text: One string of the fixture.
@@ -107,8 +107,11 @@ def has_secret_token(text: str) -> bool:
     )
 
 
-def find_secret_tokens(text: str) -> list[str]:
+def find_secret_tokens_and_keys(text: str) -> list[str]:
     """Every forge token shape and secret-shaped key found in ``text`` (and its JSON), mailboxes aside.
+
+    The token shapes are read in the raw text only, where :func:`has_secret_token` reads every
+    decoded form; the secret-shaped keys are read in the JSON values the text decodes to.
 
     Args:
         text: A recorded stdout or any other string.
@@ -152,7 +155,7 @@ def refuse_unclassified(
     string of the fixture, in this order, may hold no home path, no
     deny-list entry, no token-shaped value
     (:data:`SECRET_TOKEN_PATTERNS`; a JSON stdout
-    holds no secret-shaped key either, :func:`find_secret_tokens`)
+    holds no secret-shaped key either, :func:`find_secret_tokens_and_keys`)
     and nothing the closure oracle
     (:func:`repoach.forge.closure.judge`) refuses: a known value, a host
     that is neither a placeholder nor public, a public address or a mailbox
@@ -174,7 +177,7 @@ def refuse_unclassified(
             if login and not is_classified_login(login):
                 raise UnclassifiedValueError(f"unclassified: {path}.{key_path}")
     for i, call in enumerate(calls):
-        if find_secret_tokens(str(call.get("stdout") or "")):
+        if find_secret_tokens_and_keys(str(call.get("stdout") or "")):
             raise UnclassifiedValueError(f"secret-shaped value at exchanges[{i}].stdout")
     deny = read_denylist() if denylist is None else denylist
     judged = known if known is not None else closure.Known(())

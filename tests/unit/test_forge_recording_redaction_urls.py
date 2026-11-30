@@ -1895,16 +1895,16 @@ def test_record_refuses_in_the_fixed_order_and_keeps_only_the_token_secret_gate(
             known,
         )
     assert (
-        fixture_judge.find_secret_tokens(
+        fixture_judge.find_secret_tokens_and_keys(
             "git@forge.example.com:org/p.git noreply@forge.example.com"
         )
         == []
     )
-    assert fixture_judge.find_secret_tokens("support@example.com") == []
-    assert fixture_judge.find_secret_tokens("a ghp_" + "A1" * 12 + " b")
-    assert fixture_judge.find_secret_tokens("glpat-" + "x" * 12)
-    assert fixture_judge.find_secret_tokens(json.dumps({"runners_token": "x"}))
-    assert fixture_judge.find_secret_tokens(json.dumps({"ok": "x"})) == []
+    assert fixture_judge.find_secret_tokens_and_keys("support@example.com") == []
+    assert fixture_judge.find_secret_tokens_and_keys("a ghp_" + "A1" * 12 + " b")
+    assert fixture_judge.find_secret_tokens_and_keys("glpat-" + "x" * 12)
+    assert fixture_judge.find_secret_tokens_and_keys(json.dumps({"runners_token": "x"}))
+    assert fixture_judge.find_secret_tokens_and_keys(json.dumps({"ok": "x"})) == []
     assert recording.find_secrets("ab@mail-provider.org")
     assert fixture_judge.SECRET_TOKEN_PATTERNS is redaction.SECRET_TOKEN_PATTERNS
     assert recording.SECRET_VALUE_PATTERNS == (
