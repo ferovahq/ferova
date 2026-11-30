@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-PER-USER
 title: Umbrella — each user owns their capability chains in a file outside the repository
-version: "0.14"
+version: "0.15"
 status: proposed
 author: jfaye
 created: 2026-11-29
@@ -22,6 +22,9 @@ constraints: {}
 ---
 
 # Umbrella — each user owns their capability chains in a file outside the repository
+
+Amendment (0.15, 2026-11-30, review findings): AC2 and the 0.4 note count a
+lettered sub-criterion of AC7 or AC8 as the unit that lives in one slice.
 
 Amendment (0.14, 2026-11-30, review findings): 0.13 missed owners declared
 as a single string in `owns.code`. S4 adds the five SP-CHAINPILOT owners of
@@ -115,10 +118,11 @@ selector of the spec it names, which four slices cannot do for one
 spec. Each slice now has its own spec, status `proposed`, owning the
 code paths and the acceptance criteria of its slice (S1
 SP-CI-USER-CHAINS-FILES, S2 SP-CI-JOBS-READ-CI-CHAINS, S3
-SP-USER-CHAINS-FILE-RESOLVER, S4 SP-CHAINS-ENV-LEAVES-THE-REPO). The 12
-acceptance criteria of 0.3 land in exactly one slice, with their wording
-(mapping in Delivery slices); AC7 and AC8 span several slices and are
-split by sentence into lettered criteria. The slice specs stay short on
+SP-USER-CHAINS-FILE-RESOLVER, S4 SP-CHAINS-ENV-LEAVES-THE-REPO). Of the
+12 acceptance criteria of 0.3, AC7 and AC8 span several slices and are
+split by sentence into lettered sub-criteria; each other criterion, and
+each sub-criterion, lands with its wording in exactly one slice (mapping
+in Delivery slices). The slice specs stay short on
 purpose: the review tooling reads only the first 12 000 characters of a
 spec (`planner.py`, `spec.py`), so the facts F1–F18 and the full decisions
 D1–D12 live here, and each slice restates only what it implements and
@@ -1061,10 +1065,10 @@ flowchart TD
   order; each implementation PR carries every selector of its own spec
   and moves it to `approved`; `repoach arch check --base origin/develop`
   → `edge-honesty: ok` at each merge.
-- [ ] AC2: every acceptance criterion of 0.3 lives in exactly one slice
-  spec (the table in Delivery slices); this umbrella names no test
-  selector and owns no code, so no PR is graded against a selector of
-  another slice.
+- [ ] AC2: every acceptance criterion of 0.3, or for AC7 and AC8 every
+  lettered sub-criterion, lives in exactly one slice spec (the table in
+  Delivery slices); this umbrella names no test selector and owns no code,
+  so no PR is graded against a selector of another slice.
 - [ ] AC3 (end state, written beside this line by the verifier after S4):
   `git ls-files chains.env` is empty; `git check-ignore -q chains.env`
   succeeds; no `source chains.env` remains under `.github/workflows/` and
