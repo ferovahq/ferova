@@ -27,9 +27,10 @@ from repoach.forge.fixture_reading import (
 )
 
 CONSTANT_FIELDS: frozenset[str] = frozenset({"forge", "method"})
-"""Top-level fields the recorder writes from closed enumerations (0.11 R6, 0.12 D3), judged by the deny-list only.
+"""Top-level fields the recorder writes from closed enumerations (0.11 R6, 0.12 D3), exempt from the closure oracle only.
 
-``forge`` is ``github`` or ``gitlab`` and ``method`` is a protocol
+The generic class, the deny-list and the secret-token check still judge them
+(:func:`refuse_unclassified`). ``forge`` is ``github`` or ``gitlab`` and ``method`` is a protocol
 method's name; a segment needle that happens to spell one (a project
 named ``github``) is no leak there. ``case`` is free-form user input and
 is judged by every needle (0.12, D3).
