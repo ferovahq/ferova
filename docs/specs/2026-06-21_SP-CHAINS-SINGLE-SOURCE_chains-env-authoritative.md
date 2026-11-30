@@ -1,11 +1,11 @@
 ---
 id: SP-CHAINS-SINGLE-SOURCE
 title: Make chains.env the authoritative single source for capability chains
-version: "0.7"
+version: "0.8"
 status: approved
 author: agent
 created: 2026-06-21
-updated: 2026-11-30
+updated: 2026-12-01
 
 owns:
   code: [chains.env]                       # the canonical capability-chain file (non-importable; import tier never fires)
@@ -19,26 +19,34 @@ constraints: {}
 
 # SP-CHAINS-SINGLE-SOURCE — make chains.env the authoritative single source for capability chains
 
-## Amended (0.7, 2026-11-30) by SP-CHAINS-PER-USER
+## Amended (0.8, 2026-12-01) by SP-CHAINS-PER-USER
 
-Versions 0.2 (2026-11-29) to 0.6 were earlier wordings of this note,
-replaced by this one before any merge; 0.7 is the first amended version
+Versions 0.2 (2026-11-29) to 0.7 were earlier wordings of this note,
+replaced by this one before any merge; 0.8 is the first amended version
 on `develop`.
 
 Pending: the design of SP-CHAINS-PER-USER is approved (owner decisions,
 2026-11-30); the umbrella and its seven slice specs are `proposed` until
 each slice is implemented, and no code has changed yet. NG3 will be
 superseded in behaviour when S3a lands (SP-USER-CHAINS-FILE-RESOLVER) and
-in the repository when S4 lands (SP-CHAINS-ENV-LEAVES-THE-REPO). From S3a
-the chains will be per user: each user owns a review chain and a separate
-Coder chain, each in a user chains file outside any checkout (`$REPOACH_CHAINS_FILE`, else
-`$XDG_CONFIG_HOME/repoach/chains.env`; `$REPOACH_CODER_CHAINS_FILE`, else
-`$XDG_CONFIG_HOME/repoach/coder-chains.env`), written by hand or composed
-by `repoach chains-init`. The repository will track only a template that
-is never read as a chain (`src/repoach/llm_proxy/config/chains.example.env`)
-and the chains of the CI user, which is one more user: its review chain
-`.github/review-chains.env` and its Coder chain `.github/coder-chains.env`.
-A missing chains file is refused, with no fallback of any kind.
+in the repository when S4 lands (SP-CHAINS-ENV-LEAVES-THE-REPO). Slice by
+slice:
+
+- S1 adds the chains of the CI user, which is one more user, to the
+  repository: its review chain `.github/review-chains.env` and its Coder
+  chain `.github/coder-chains.env`.
+- From S3a the chains are per user: each user owns a review chain and a
+  separate Coder chain, each in a user chains file outside any checkout
+  (`$REPOACH_CHAINS_FILE`, else `$XDG_CONFIG_HOME/repoach/chains.env`;
+  `$REPOACH_CODER_CHAINS_FILE`, else
+  `$XDG_CONFIG_HOME/repoach/coder-chains.env`), written by hand. A missing
+  chains file is refused, with no fallback of any kind.
+- S3d adds `repoach chains-init`, which composes those files, and the
+  tracked template it copies, never read as a chain
+  (`src/repoach/llm_proxy/config/chains.example.env`).
+- The root `chains.env` stays tracked until S4. From then the repository
+  tracks no chain of its own beyond the template and the CI user's two
+  files.
 
 What applies between the slices is the umbrella's table "State after each
 slice", which this note does not restate. In short:
