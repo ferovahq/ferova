@@ -1,7 +1,7 @@
 ---
 id: SP-CI-USER-CHAINS-FILES
 title: The CI user's review chain and Coder chain are tracked under .github, beside the root chains.env
-version: "0.4"
+version: "0.5"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -23,6 +23,9 @@ constraints: {}
 # The CI user's two chains exist at base before anything reads them
 
 ## Intent
+
+Amended (0.5, 2026-11-30, review findings): Goals, Non-Goals and
+Assumptions are this slice's own.
 
 Amended (0.4, 2026-11-30, review findings): S3 is split into S3a and S3b.
 
@@ -71,22 +74,23 @@ Digest of D5 of SP-CHAINS-PER-USER (the umbrella's wording is normative):
 
 ## Goals
 
-- G1: both files are tracked, parse with `Chain.parse` and carry exactly
-  the three `MODEL_*` keys (A2 of the umbrella), each with its own header.
-- G2: `chains.env` and the two new files agree on the `MODEL_*` values at
-  S1's base. This is a one-time check (C1 of the umbrella), reported in the
-  S1 PR's `## Measured`, not a test: AC7a asserts only tracked, parse and
-  keys, because a lasting equality would couple files that diverge from S2.
+- Both CI chain files are tracked, parse with `Chain.parse` and carry
+  exactly the three `MODEL_*` keys, each with its own header.
+- At S1's base, `chains.env` and the two new files agree on the `MODEL_*`
+  values. This is a one-time check (C1), reported in the S1 PR's
+  `## Measured`, not a test: AC7a asserts only tracked, parse and keys,
+  because a lasting equality would couple files that diverge from S2.
 
 ## Non-Goals
 
-- NG1: no workflow, `affected-jobs.toml` or code change (S2, S3a and S3b).
-- NG2: no change to `chains.env` itself (S4 removes it).
+- No workflow, `affected-jobs.toml` or code change (S2 onwards).
+- No change to `chains.env` itself (S4 removes it).
 
 ## Assumptions
 
-- A1: the three `MODEL_*` keys are the whole chain contract (A2 of the
-  umbrella).
+- The three `MODEL_*` keys are the whole chain contract.
+- Both CI jobs will read these files from the base ref, so they must merge
+  before any job reads them.
 
 ## Interface
 

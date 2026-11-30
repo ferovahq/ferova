@@ -1,23 +1,20 @@
 ---
 id: SP-USER-CHAINS-FILE-RESOLVER
-title: Each user's review and Coder chains resolve to files outside the repository, composed by hand or by chains-init, with no fallback
-version: "0.15"
+title: Each user's review and Coder chains resolve to files outside the repository, with no fallback
+version: "0.16"
 status: proposed
 author: jfaye
 created: 2026-11-30
 updated: 2026-11-30
 
 owns:
-  code:
-    - src/repoach/llm_proxy/config/chains.example.env
+  code: []
   resources: []
 
 depends_on:
   - SP-CI-JOBS-READ-CI-CHAINS
   - SP-CHAINS-SINGLE-SOURCE
   - SP-UNIVERSAL-INSTALL
-  - SP-CHAINPILOT-APPLY-WRITE
-  - SP-MFC-GENERATE
   - SP-SUITE-HOST-ISOLATION
   - SP-JOB-PROXY-IS-PRIVATE-TO-ITS-JOB
   - SP-PROXY-FIRST-BYTE-DEADLINE
@@ -34,10 +31,11 @@ constraints: {}
 
 ## Intent
 
-Amended (0.15, 2026-11-30): D2, D4, D6, D11 rules stated in full.
+Amended (0.16, 2026-11-30): `chains-init`, the writers and the template
+moved to S3d; the unsafe-file predicate is declared.
 
-Slice S3a of SP-CHAINS-PER-USER: the resolver and the CLI. Facts,
-rationale and history are in the umbrella.
+Slice S3a of SP-CHAINS-PER-USER: the resolver, the read path and its
+refusals. Facts, rationale and history are in the umbrella.
 
 ## Decisions
 
@@ -48,42 +46,45 @@ rationale and history are in the umbrella.
   Only the proxy entry and `job_proxy.sh` read
   `$REPOACH_PROXY_CHAIN_ROLE` (unset = review); every CLI command passes
   its own role through `settings_for_role`.
-- D2-D4, D9, D11: the Interface and criteria below digest them.
-- D6: write guards live in the CLI only. `apply_chain_rewrite` and
-  `write_chains_env` resolve nothing and gain no import of
-  `llm_proxy.config.settings`; only the staged file's mode changes
-  (AC5).
+- D2, D9: the Interface and criteria below digest them.
 - D5 (owner, 2026-11-30): S3a removes the two `source` steps from
   `.github/workflows/auto-review.yml`, with the owner's approval. S3a's own
   `pull_request` run reads the base's root `chains.env`, which must carry
   the same `MODEL_*` values as `.github/review-chains.env` (check C2,
   reported in the PR's `## Measured`; why: umbrella D5).
-- D12 is S3b (SP-CODER-PROXY-OWN-CHAIN): until then the Coder calls
+- D11: one predicate, `chains_file_is_unsafe`, holds the unsafe-file rule.
+  The loader here, the writers (S3d) and the migration (S3c) call it, so the
+  rule cannot drift.
+- D6 is S3d (SP-CHAINS-INIT-AND-WRITERS), D12 is S3b
+  (SP-CODER-PROXY-OWN-CHAIN): until S3b the Coder calls
   `REPOACH_LLM_PROXY_BASE_URL`.
 
 Also in S3a: `tests/conftest.py::_hermetic_xdg_dirs` deletes the three
 variables of AC7c; `RestartPreventExitStatus=2` on
-`repoach-llm-proxy.service`. The PR body tells users to put their chains
-in the user file (`chains-init`, or a copy of the root `chains.env`)
-before restarting a proxy; `migrate-config` moves it only from S3c.
+`repoach-llm-proxy.service`. The PR body tells users to copy the root
+`chains.env` to the user chains file before restarting a proxy;
+`chains-init` arrives with S3d and `migrate-config` moves it from S3c.
 
 ## Goals
 
-- G1, G3, G4, G9 of the umbrella, G2 for the proxy and the chain commands,
-  and G8 for the pins of AC8a.
-- G5 and G7 in part (no CI `source`, the messages).
+- A proxy and each chain command read only the running user's chains file
+  for their role, outside every checkout.
+- A missing or unsafe file is refused loudly, with no fallback.
+- The CI jobs get their chains from the role variables, with no `source`.
 
 ## Non-Goals
 
-- NG1: no untracking of `chains.env` (`git rm`, `.gitignore`), no
-  Coder-jail change, no `test_routing_*` re-target (S4).
-- NG2: no Coder gateway URL, `chain_role` check or `coder` unit (S3b),
-  no deprecation line, migration or `doctor` line (S3c).
-- NG3: NG1, NG2, NG4 and NG6 of the umbrella.
+- No `chains-init`, writer flag, writer guard or template (S3d).
+- No Coder gateway URL, `chain_role` check or `coder` unit (S3b).
+- No deprecation line, migration or `doctor` line (S3c).
+- No untracking of `chains.env`, Coder-jail change or `test_routing_*`
+  re-target (S4).
+- No change to the `MODEL_*` format, the router or `DEFAULT` routing.
 
 ## Assumptions
 
-- The umbrella's.
+- S2 has merged: the CI jobs set the role variables.
+- The proxy units run as the user who owns the chains files.
 
 ## Interface
 
@@ -107,23 +108,19 @@ class ChainsFileResolution:
     exists: bool
 
 def proxy_chain_role() -> ChainRole: ...
+def chains_file_is_unsafe(path: Path) -> bool: ...
 def resolve_chains_path(role: ChainRole) -> ChainsFileResolution: ...
 def resolve_chains_file(role: ChainRole) -> ChainsFileResolution: ...
 def require_chain_source(resolution: ChainsFileResolution) -> None: ...
 def settings_for_role(role: ChainRole) -> Settings: ...
 ```
 
+- `chains_file_is_unsafe` takes an existing file and returns True when,
+  symlinks followed, its owner is not the effective user or it is writable
+  by group or others.
 - `_env_files(role: ChainRole | None = None)` returns
   `(.env, [$FCC_ENV_FILE], resolve_chains_file(role or proxy_chain_role()).path)`.
   `settings_for_role(role)` is `Settings(_env_file=_env_files(role))`.
-- `chains-init` and the writers' default target use
-  `resolve_chains_path` only.
-
-CLI:
-
-- `repoach chains-init [--role review|coder] [--force]`: exit 0 or 2.
-- `repoach autopilot` / `regenerate-chains`: `--role` default `review`,
-  `--chains-path` default `None` (resolved user file of that role).
 
 Catch sites of the two errors (from the umbrella; library code never
 catches them):
@@ -131,11 +128,13 @@ catches them):
 | # | Site | Catches | Outcome |
 |---|------|---------|---------|
 | 1 | proxy entry, `python -m repoach.llm_proxy` | both | the message as one line, exit 2, no traceback |
-| 2 | CLI frontier: `chains-audit`, `chain-status`, `autopilot`, `regenerate-chains`, `chains-init` | both | same as 1 |
+| 2 | CLI frontier: `chains-audit`, `chain-status`, `autopilot`, `regenerate-chains` | both | same as 1 |
 
 ## Behavior
 
-As the criteria below state.
+Until S3d merges, `autopilot` and `regenerate-chains` keep their
+`--chains-path` default `chains.env`, a file nothing reads; they load the
+review user file and refuse its absence.
 
 ## Architecture Impact
 
@@ -150,13 +149,6 @@ See the umbrella.
 
 ## Acceptance Criteria
 
-- [ ] AC1: users A and B, on two clones of one origin
-  with distinct `XDG_CONFIG_HOME`s, run `chains-init`, then write different
-  chains with `autopilot --apply`. Each `Settings().model_opus` is that
-  user's value, both clones stay clean (`git status --porcelain` and
-  `git diff origin/develop` empty), each `.bak` sits beside its user's file,
-  and neither file is opened while resolving or writing the other's.
-  `tests/integration/test_chains_per_user_two_users.py`
 - [ ] AC2: resolution (D1), for each role. The absolute role variable
   wins. A relative one raises `ChainsFileError` from `resolve_chains_path`,
   which never tests existence. `resolve_chains_file` raises
@@ -166,10 +158,10 @@ See the umbrella.
   so `Settings()` builds without the XDG file. `XDG_CONFIG_HOME` is
   honoured, a relative one ignored; a later change of either variable
   takes effect. No role reads a cwd or project-root `chains.env`. A
-  `coder` proxy never opens the review
-  file and a `review` proxy never the Coder file; an unknown
-  `REPOACH_PROXY_CHAIN_ROLE` raises `ChainsFileError` from `Settings()`.
-  With `REPOACH_PROXY_CHAIN_ROLE=coder` (or `developer`) exported,
+  `coder` proxy never opens the review file and a `review` proxy never the
+  Coder file; an unknown `REPOACH_PROXY_CHAIN_ROLE` raises
+  `ChainsFileError` from `Settings()`. With
+  `REPOACH_PROXY_CHAIN_ROLE=coder` (or `developer`) exported,
   `settings_for_role("review")` loads the review file,
   `settings_for_role("coder")` the Coder file, and `chains-audit` and
   `chain-status` load the review file.
@@ -179,37 +171,13 @@ See the umbrella.
   `repoach chains-init --role <role>`;
   `chains-audit`, `chain-status`, `autopilot` and `regenerate-chains` do
   the same, before any network call, even with all three `MODEL_*`
-  exported; no template or
-  `DEFAULT` chain is loaded. With the review file present and the Coder
-  file absent, a `coder` proxy entry exits 2 and loads no chain. No
-  refusal creates a file.
+  exported; no template or `DEFAULT` chain is loaded. With the review file
+  present and the Coder file absent, a `coder` proxy entry exits 2 and
+  loads no chain. No refusal creates a file.
   `tests/unit/test_chains_source_required.py`
-- [ ] AC4: `chains-init` (D4) resolves the target with
-  `resolve_chains_path`, so a role variable may name a new file.
-  It writes the packaged template byte-for-byte to both roles' files, or to
-  one with `--role`. With one selected file existing it exits 2 and writes
-  neither; with `--force` it backs each existing file up to `.bak`. A
-  git-tracked target exits 2, untouched. Files
-  are `0600`, created directories `0700`. The template is reachable through
-  `importlib.resources`. No other command calls `chains-init`.
-  `tests/unit/test_chains_init_cmd.py`
-- [ ] AC5: writers (D6). The default target is the resolved user file of
-  `--role`; the other role's file stays byte-identical. A template target
-  exits 2. A tracked target in a temp git repo exits 2 with the file
-  byte-identical and no `.bak`, and so does a symlink outside the repo
-  pointing at it. With no `git` on `PATH` the write exits 2. An absent
-  target exits 2 with no traceback. A successful `--apply` leaves `.bak`
-  beside the target and, even under umask 002, keeps the target's mode.
-  `tests/unit/test_chains_writers_target_user_file.py`
 - [ ] AC7c: repository facts, the declared variables. `.env.example`
   declares `REPOACH_CHAINS_FILE`, `REPOACH_CODER_CHAINS_FILE` and
   `REPOACH_PROXY_CHAIN_ROLE`, asserted by the re-targeted test of AC8a.
-- [ ] AC7e: the template (D3), a copy of `chains.env` under a template
-  header, is tracked, parses with `Chain.parse`, carries exactly the three
-  `MODEL_*` keys, and its header says it is a template never read at
-  runtime. No resolver returns its path. No assertion compares it with
-  another chain file.
-  `tests/unit/test_chains_template.py`
 - [ ] AC8a: the re-targeted pins are green, no assertion dropped.
   - `tests/unit/test_chains_single_source.py`: in
     `test_chains_env_is_read_last`, `_env_files()[-1]` equals the resolved
@@ -239,12 +207,11 @@ See the umbrella.
 - [ ] AC10: `scripts/ci_local.sh` is green. With a developer's real
   `~/.config/repoach/chains.env` and an exported `REPOACH_CHAINS_FILE` on
   the host, the suite's outcome is unchanged.
-- [ ] AC11: isolation (D11). An unsafe file is one whose owner differs from
-  the effective user (`os.geteuid` faked at the OS boundary) or that is
-  group- or world-writable, symlinks followed. A resolved unsafe file raises `ChainsFileError`
-  and is not parsed. The writers and `chains-init` (also with `--force`)
-  refuse an existing unsafe target with exit 2 and leave it
-  byte-identical.
+- [ ] AC11: isolation (D11). `chains_file_is_unsafe` is True for a file
+  whose owner differs from the effective user (`os.geteuid` faked at the OS
+  boundary), for a group- or world-writable file and for a symlink to one,
+  and False otherwise. A resolved unsafe file raises `ChainsFileError` and
+  is not parsed.
   `tests/unit/test_chains_file_isolation.py`
 - [ ] AC13: no `source` of a chain file remains under
   `.github/workflows/` (D5); the review job still sets

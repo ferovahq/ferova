@@ -1,7 +1,7 @@
 ---
 id: SP-CI-JOBS-READ-CI-CHAINS
 title: The review and Coder jobs read the CI user's chains from .github through the role variables
-version: "0.7"
+version: "0.8"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -23,6 +23,9 @@ constraints: {}
 # The CI jobs take their chains from the base ref's CI chain files
 
 ## Intent
+
+Amended (0.8, 2026-11-30, review findings): Goals, Non-Goals and
+Assumptions are this slice's own.
 
 Amended (0.7, 2026-11-30, review findings): AC7b names what its test asserts
 and which later slice re-targets it.
@@ -111,24 +114,23 @@ normative):
 
 ## Goals
 
-- G1: in CI, the review chain is `.github/review-chains.env` and the
-  Coder chain is the base ref's `.github/coder-chains.env`, with no
-  fallback.
-- G2: no `source chains.env` (the root file) remains in
-  `.github/workflows/`. A `source` of the job's own `.github/` chain
-  file is expected in S2 and is removed in S3a (AC13 of
-  SP-USER-CHAINS-FILE-RESOLVER).
-- G3: base exports the Coder URL variable before S3b consumes it.
+- In CI, the review chain is `.github/review-chains.env` and the Coder
+  chain is the base ref's `.github/coder-chains.env`, with no fallback.
+- No `source` of the root `chains.env` remains in `.github/workflows/`. A
+  `source` of the job's own `.github/` chain file is expected in S2 and is
+  removed in S3a (AC13 of SP-USER-CHAINS-FILE-RESOLVER).
+- Base exports the Coder URL variable before S3b consumes it.
 
 ## Non-Goals
 
-- NG1: no change to which ref each job checks out (NG3 of the umbrella).
-- NG2: no Python change; the resolver is S3a and the `coder` proxy S3b.
+- No change to which ref each job checks out.
+- No Python change; the resolver is S3a and the `coder` proxy S3b.
   `job_proxy.sh` changes only by the transitional export.
 
 ## Assumptions
 
-- A1: S1 has merged, so base holds both CI chain files.
+- S1 has merged, so base holds both CI chain files.
+- The owner approves the workflow edit.
 
 ## Interface
 

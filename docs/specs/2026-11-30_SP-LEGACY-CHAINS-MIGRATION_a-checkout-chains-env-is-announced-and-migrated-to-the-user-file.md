@@ -1,7 +1,7 @@
 ---
 id: SP-LEGACY-CHAINS-MIGRATION
 title: A checkout chains.env is announced and migrated to the user chains file, and doctor shows both chains
-version: "0.1"
+version: "0.2"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -13,6 +13,7 @@ owns:
 
 depends_on:
   - SP-USER-CHAINS-FILE-RESOLVER
+  - SP-CHAINS-INIT-AND-WRITERS
   - SP-UNIVERSAL-INSTALL
   - SP-PROXY-FIRST-BYTE-DEADLINE
   - SP-CHAIN-STATUS-DIGEST
@@ -24,6 +25,9 @@ constraints: {}
 # A checkout chains.env is announced and moved to the user chains file
 
 ## Intent
+
+Amended (0.2, 2026-11-30, review findings): scoping sections are this
+slice's own, and the unsafe-file predicate is listed.
 
 Slice S3c of SP-CHAINS-PER-USER: the legacy path (D7) and the `doctor`
 lines (D8), split from S3a on 2026-11-30. Facts, rationale and history are
@@ -61,17 +65,22 @@ once a checkout pulls the removal, git deletes an unmodified local
 
 ## Goals
 
-- G6 and G7 of the umbrella in part: `migrate-config` moves a checkout
-  copy, and `doctor` and the messages name the user chains file.
+- `migrate-config` moves a checkout `chains.env` to the user chains file
+  without losing or overwriting state.
+- A review user whose checkout still holds the file is told so.
+- `doctor` shows both roles' chains files.
 
 ## Non-Goals
 
-- NG1: no change to resolution or loading (S3a).
-- NG2: no untracking of `chains.env` (S4).
+- No change to resolution or loading (S3a), or to `chains-init` and the
+  writers (S3d).
+- No Coder chains file is created or migrated.
+- No untracking of `chains.env` (S4).
 
 ## Assumptions
 
-- The umbrella's.
+- Today's `chains.env` is the chain the reviewers run with.
+- `chains.env` stays tracked until S4.
 
 ## Interface
 
@@ -91,6 +100,7 @@ class ChainsFileResolution:
 def resolve_chains_path(role: ChainRole) -> ChainsFileResolution: ...
 def resolve_chains_file(role: ChainRole) -> ChainsFileResolution: ...
 def legacy_chains_file(root: Path, resolution: ChainsFileResolution) -> Path | None: ...
+def chains_file_is_unsafe(path: Path) -> bool: ...
 ```
 
 - `resolve_chains_path` raises `ChainsFileError` only for a relative role
@@ -98,6 +108,9 @@ def legacy_chains_file(root: Path, resolution: ChainsFileResolution) -> Path | N
 - `resolve_chains_file` raises `ChainsFileError` for a variable naming a
   missing file and for an unsafe file, and returns `exists=False` for an
   absent XDG file; `doctor` uses it.
+- `chains_file_is_unsafe` (S3a) takes an existing file and is True for
+  a foreign owner or group or world write access, symlinks followed;
+  `migrate_chains` calls it on an existing user file.
 - `legacy_chains_file` returns `None` for `coder`. It only decides the
   deprecation line, printed through `paths.notify_deprecated`: "ignoring
   <root>/chains.env; run 'repoach migrate-config' to move it to
@@ -143,7 +156,8 @@ A review user with a checkout `chains.env` sees the deprecation line, runs
 ## Architecture Impact
 
 - Adds dependency: SP-LEGACY-CHAINS-MIGRATION ->
-  SP-USER-CHAINS-FILE-RESOLVER (the resolver), SP-UNIVERSAL-INSTALL
+  SP-USER-CHAINS-FILE-RESOLVER (the resolver), SP-CHAINS-INIT-AND-WRITERS
+  (the writers' `--role`), SP-UNIVERSAL-INSTALL
   (`migrate-config`, `doctor`, `notify_deprecated`),
   SP-PROXY-FIRST-BYTE-DEADLINE (`settings.py`) and SP-CHAIN-STATUS-DIGEST
   (`cli/chain_status.py`).

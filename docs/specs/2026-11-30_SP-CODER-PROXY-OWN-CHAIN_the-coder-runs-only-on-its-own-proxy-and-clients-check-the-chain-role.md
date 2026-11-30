@@ -1,7 +1,7 @@
 ---
 id: SP-CODER-PROXY-OWN-CHAIN
 title: The Coder runs only on its own coder proxy, and every gateway client checks the proxy's chain role
-version: "0.2"
+version: "0.3"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -14,6 +14,7 @@ owns:
 
 depends_on:
   - SP-USER-CHAINS-FILE-RESOLVER
+  - SP-CHAINS-INIT-AND-WRITERS
   - SP-UNIVERSAL-INSTALL
   - SP-UNIVERSAL-PROVIDERS
   - SP-DB-PATH-XDG
@@ -28,6 +29,9 @@ constraints: {}
 # The Coder runs only on its own proxy, and no client runs on the other role's chain
 
 ## Intent
+
+Amended (0.3, 2026-11-30, review findings): scoping sections are this
+slice's own, and `/health` has a named role carrier.
 
 Amended (0.2, 2026-11-30, review findings): AC12 names the S2 test it
 re-targets.
@@ -62,6 +66,11 @@ Digest of D12 and the Coder part of D2; reasons are in the umbrella.
   `coder` role. A branch cut before S3b fails its Coder job until it merges
   `develop`; the PR body says so. Nothing falls back. The embedded copies
   are a workflow edit: it needs the owner's approval.
+- `/health` reads the role from `app.state.chain_role`, which
+  `AppRuntime.startup` sets once from `proxy_chain_role()`. This is how
+  the runtime already hands `/health`'s process state to routes
+  (`app.state.provider_registry`, `runtime.py:94`): no request reads the
+  environment, so the answer cannot drift from the proxy's start.
 - `repoach-llm-proxy-coder.service` is the proxy unit with
   `REPOACH_PROXY_CHAIN_ROLE=coder`, its own port and
   `RestartPreventExitStatus=2`.
@@ -73,19 +82,22 @@ and start the `coder` proxy before running the Coder locally.
 
 ## Goals
 
-- G10 of the umbrella, and G2 for the Coder client.
-- G7 in part: the Coder's refusal messages.
+- The Coder runs only on its own chain, through a `coder` proxy.
+- No gateway client runs on the other role's chain.
+- The Coder's refusals name what to set or restart.
 
 ## Non-Goals
 
-- NG1: no resolver, chains command or `source` removal (S3a).
-- NG2: no untracking of `chains.env`, no Coder-jail change (S4).
-- NG3: NG6 of the umbrella.
+- No resolver, chains command or `source` removal (S3a, S3d).
+- No untracking of `chains.env`, no Coder-jail change (S4).
+- No role other than `review` and `coder`: the Developer stays on the
+  review proxy.
 
 ## Assumptions
 
-- A1: client and proxy ship from one repository, so a missing `chain_role`
+- Client and proxy ship from one repository, so a missing `chain_role`
   lasts only until the proxy unit restarts.
+- One proxy process serves one role of one user.
 
 ## Interface
 
@@ -108,8 +120,13 @@ def require_gateway_chain_role(
   `anthropic`); `repoach review fix` with `"coder"` before any LLM call.
   Both exit 2 on the error.
 
+`src/repoach/llm_proxy/api/runtime.py`: `AppRuntime.startup` sets
+`self.app.state.chain_role = proxy_chain_role()`, where
+`proxy_chain_role() -> Literal["review", "coder"]` is S3a's, in
+`llm_proxy/config/settings.py`.
+
 `src/repoach/llm_proxy/api/routes.py`: the authenticated `/health` adds
-`chain_role`, the role the proxy started with.
+`chain_role` from `request.app.state.chain_role`.
 
 `src/repoach/core/config.py`: `coder_llm_proxy_base_url`
 (`REPOACH_CODER_LLM_PROXY_BASE_URL`, default `None`) and
@@ -145,8 +162,8 @@ the S3b row of the umbrella's table "State after each slice".
 ## Architecture Impact
 
 - Adds dependency: SP-CODER-PROXY-OWN-CHAIN ->
-  SP-USER-CHAINS-FILE-RESOLVER (ordering, and the role the proxy starts
-  with), SP-UNIVERSAL-INSTALL (the `core.config.Settings` gateway fields),
+  SP-USER-CHAINS-FILE-RESOLVER (the role the proxy starts with),
+  SP-CHAINS-INIT-AND-WRITERS (ordering: the PR body names `chains-init`), SP-UNIVERSAL-INSTALL (the `core.config.Settings` gateway fields),
   SP-UNIVERSAL-PROVIDERS (`adapters.py`, `agent_loop.py`), SP-DB-PATH-XDG
   (`core/config.py`), SP-CI-STATUS-CLIENT-CLASSIFY
   (`review/coder_loop.py`), SP-JOB-PROXY-IS-PRIVATE-TO-ITS-JOB
