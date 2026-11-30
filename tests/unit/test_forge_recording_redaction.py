@@ -1221,6 +1221,70 @@ def test_a_login_equal_to_a_git_word_is_replaced_everywhere(
     ]
 
 
+_PUSH_ONLY_DENYLIST_CONDITION = (
+    "needs.gate.outputs.job_test == 'true' && github.event_name == 'push'"
+)
+
+
+def _unguarded_secret_steps(workflow: dict[str, Any], secret: str) -> list[str]:
+    """Return ``job/step`` of every step that gets ``secret`` and does not run on a push alone.
+
+    A step is guarded when its ``if`` ends in ``&& github.event_name == 'push'`` with no ``||``,
+    and neither its job nor the workflow sets the secret in an ``env`` its steps all inherit.
+    """
+    found: list[str] = []
+    for job_id, job in workflow["jobs"].items():
+        inherited = secret in json.dumps(job.get("env", {})) or secret in json.dumps(
+            workflow.get("env", {})
+        )
+        for step in job.get("steps", []):
+            if not inherited and secret not in json.dumps(step):
+                continue
+            condition = str(step.get("if", ""))
+            if "||" in condition or not condition.endswith(" && github.event_name == 'push'"):
+                found.append(f"{job_id}/{step.get('name', step.get('uses', '?'))}")
+    return found
+
+
+def test_no_pull_request_step_receives_the_denylist_secret() -> None:
+    """O2, D6 (PR #319 round 16): a step that runs the head's own code gets no deny-list secret.
+
+    A ``pull_request`` step runs the head's ``tests/conftest.py`` and the test it names, which
+    can print an entry in a form the runner's masking misses (base64, reversed). Every step of
+    every workflow that gets ``secrets.REPOACH_PERSONAL_DENYLIST`` runs on a ``push`` alone, and a
+    copy of the workflow whose guard is dropped, or widened by an ``||``, is named.
+    """
+    secret = "${{ secrets.REPOACH_PERSONAL_DENYLIST }}"
+    workflows = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+    assert workflows
+    holders = 0
+    for path in workflows:
+        text = path.read_text(encoding="utf-8")
+        holders += text.count(secret)
+        assert _unguarded_secret_steps(yaml.safe_load(text), secret) == [], path.name
+    assert holders == 1
+
+    ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    step = next(s for s in ci["jobs"]["test"]["steps"] if secret in json.dumps(s))
+    for broken in (
+        None,
+        "needs.gate.outputs.job_test == 'true'",
+        "github.event_name == 'push' || true",
+    ):
+        mutated = json.loads(json.dumps(ci))
+        target = next(s for s in mutated["jobs"]["test"]["steps"] if s["name"] == step["name"])
+        if broken is None:
+            del target["if"]
+        else:
+            target["if"] = broken
+        assert _unguarded_secret_steps(mutated, secret) == ["test/Pytest — fixture deny-list"], (
+            broken
+        )
+    inherited = json.loads(json.dumps(ci))
+    inherited["env"] = {deny_list.DENYLIST_ENV: secret}
+    assert "test/Selection" in _unguarded_secret_steps(inherited, secret)
+
+
 def test_ci_passes_the_denylist_secret_to_the_denylist_test_only_and_never_echoes_it() -> None:
     """O2, D6 (0.10): one step gets the secret and runs the deny-list test alone; no step can print it."""
     workflow = ROOT / ".github" / "workflows" / "ci.yml"
@@ -1231,6 +1295,7 @@ def test_ci_passes_the_denylist_secret_to_the_denylist_test_only_and_never_echoe
     (step,) = [s for s in steps if secret in json.dumps(s)]
     assert step["name"] == "Pytest — fixture deny-list"
     assert step["env"] == {deny_list.DENYLIST_ENV: secret}
+    assert step["if"] == _PUSH_ONLY_DENYLIST_CONDITION
     module, _sep, name = step["run"].removeprefix("pytest -q ").partition("::")
     assert (module, name) == (
         "tests/unit/test_forge_recording_redaction.py",
@@ -2337,8 +2402,8 @@ def test_the_denylist_test_skips_naming_the_reason_where_no_list_is_given(
 
     The main ``Pytest`` step gets no secret and the runner has no deny-list file, so there the
     test skips naming the reason; only the ``Pytest — fixture deny-list`` step, the one that
-    receives the secret, judges the fixtures. A fork's pull request gets no secret and skips the
-    same way in both steps.
+    receives the secret, judges the fixtures, and that one runs on a push alone (round 16), so a
+    pull request, a fork's or a branch's, never receives it.
     """
     monkeypatch.delenv(deny_list.DENYLIST_ENV, raising=False)
     with pytest.raises(pytest.skip.Exception) as info:

@@ -54,6 +54,15 @@ the `'[]'` fallback is empty, so the workflows run no pull-request job
 until it is set. `tests/unit/test_ci_portability.py` locks the
 wiring so no workflow regresses to a hardcoded actor or runner.
 
+The maintainer's deny-list secret (`REPOACH_PERSONAL_DENYLIST`) reaches one step of
+`ci.yml`, `Pytest — fixture deny-list`, and that step runs on a `push` alone (the merged
+tree of `develop` or `main`), never on a `pull_request`: a pull request runs its own
+head's test and `tests/conftest.py`, which could print an entry in a form the runner's
+masking misses (base64, reversed). Before a merge, `scripts/ci_local.sh` and
+`scripts/safe_merge.sh` run the same test on the maintainer's machine against the
+deny-list file, and a pull request's own CI skips it.
+`test_no_pull_request_step_receives_the_denylist_secret` locks the guard.
+
 ## Fork portability — `REPOACH_RUNNER` and `REPOACH_ALLOWED_ACTORS`
 
 `.github/workflows/*` is bot-forbidden, so its trust boundary must be
