@@ -119,9 +119,9 @@ working directory without naming it: `scripts/job_proxy.sh:135`
   exactly one chains file, the *user chains file* of that role, chosen
   from the running user's own environment by one rule:
   1. The role's variable when set and non-empty. It must be an
-     absolute path to an existing file. A relative value or a missing file
-     is refused (`ChainsFileError`). A relative value would bring back the
-     working-directory dependence of F3.
+     absolute path. A relative value is refused (`ChainsFileError`); it
+     would bring back the working-directory dependence of F3. Path
+     resolution does not test existence: that belongs to loading, below.
   2. Otherwise the role's default file under `user_config_dir()`, i.e.
      `$XDG_CONFIG_HOME/repoach/`, default `~/.config/repoach/`. It reuses
      F6, so a relative `XDG_CONFIG_HOME` is ignored as the XDG
@@ -132,6 +132,14 @@ working directory without naming it: `scripts/job_proxy.sh:135`
   reaches a `coder` proxy through its own gateway URL,
   `$REPOACH_CODER_LLM_PROXY_BASE_URL` (D12), never through the reviewers'
   `$REPOACH_LLM_PROXY_BASE_URL`.
+
+  Resolution has two steps. *Path resolution* applies the rule above and
+  returns the target path, with no existence check, so that `chains-init`
+  and the writers can name a file that does not exist yet. *Loading*
+  resolves the path, then refuses (`ChainsFileError`, exit 2, no
+  fallback) a file that is missing or fails D11. The proxy and the Coder
+  load; `chains-init` and the writers only resolve the path. Both steps
+  apply to each role, the Coder chain included.
 
   For each role, the rule picks one path and stops. It is not a chain of fallbacks: an
   explicit `$REPOACH_CHAINS_FILE` that is unusable never falls through to
@@ -201,7 +209,8 @@ working directory without naming it: `scripts/job_proxy.sh:135`
   the other, and both yield the same thing: a file the user owns. Without
   `--role` it composes both roles; with it, only that role. For each
   selected role it copies the template byte-for-byte to that role's
-  resolved user chains file of the user who runs it. It creates missing
+  user chains file path of the user who runs it, obtained by path
+  resolution (D1), so the file need not exist. It creates missing
   parent directories with mode `0700` and each file with mode `0600`.
   If a selected file exists, it refuses with exit 2 before writing
   anything, so it never composes one role and refuses the other.
@@ -468,6 +477,7 @@ class ChainsFileResolution:
     exists: bool
 
 def proxy_chain_role() -> ChainRole: ...
+def resolve_chains_path(role: ChainRole) -> ChainsFileResolution: ...
 def resolve_chains_file(role: ChainRole) -> ChainsFileResolution: ...
 def require_chain_source(resolution: ChainsFileResolution) -> None: ...
 def legacy_chains_file(root: Path, resolution: ChainsFileResolution) -> Path | None: ...
@@ -475,10 +485,16 @@ def legacy_chains_file(root: Path, resolution: ChainsFileResolution) -> Path | N
 
 - `proxy_chain_role` reads `$REPOACH_PROXY_CHAIN_ROLE` and raises
   `ChainsFileError` for a value other than `review` or `coder`.
-- `resolve_chains_file` raises `ChainsFileError` for a relative or missing
-  role variable, and for an existing resolved file owned by
-  another user or writable by group or others (D11). It never raises for
-  an absent XDG file.
+- `resolve_chains_path` (path resolution) raises `ChainsFileError` only
+  for a relative role variable. It never tests existence and never
+  raises for a missing file, whatever the source. `chains-init` and the
+  writers use it.
+- `resolve_chains_file` (loading) calls `resolve_chains_path`, then raises
+  `ChainsFileError` for a role variable naming a missing file, and for an
+  existing file owned by another user or writable by group or others
+  (D11). It never raises for an absent XDG file; `require_chain_source`
+  refuses that case. The proxy, the Coder and the other readers use it.
+  The same pair serves the `coder` role.
 - `require_chain_source` raises `ChainsUnconfiguredError` (message = the
   D2 line) when the resolved file is absent. Exported `MODEL_*` values do
   not change that outcome.
@@ -696,7 +712,9 @@ flowchart TD
   `tests/integration/test_chains_per_user_two_users.py`
 - [ ] AC2: resolution (D1), for each role. The role variable
   (`REPOACH_CHAINS_FILE`, `REPOACH_CODER_CHAINS_FILE`) when absolute wins. Relative
-  and missing values raise `ChainsFileError`. `XDG_CONFIG_HOME` is
+  values raise `ChainsFileError`; a missing file is refused at loading
+  (`resolve_chains_file`, exit 2, no fallback) but not at path
+  resolution (`resolve_chains_path`). `XDG_CONFIG_HOME` is
   honoured and a relative one is ignored. A change of either variable
   after import takes effect. A cwd or project-root `chains.env` is not
   read and emits one deprecation line. Precedence is `.env` < chains file
@@ -713,7 +731,9 @@ flowchart TD
   present and the Coder file absent, a `coder` proxy entry exits 2 and
   loads no chain.
   `tests/unit/test_chains_source_required.py`
-- [ ] AC4: `chains-init` writes the packaged template byte-for-byte to
+- [ ] AC4: `chains-init` resolves the target with `resolve_chains_path`, so
+  it creates a file whose `REPOACH_CHAINS_FILE` or
+  `REPOACH_CODER_CHAINS_FILE` target does not exist yet. It writes the packaged template byte-for-byte to
   both roles' files, or to one with `--role`. With one selected file
   existing it exits 2 and writes neither; with `--force` it backs each
   existing file up to `.bak`. The created file has mode `0600` and a created directory
@@ -792,6 +812,10 @@ Approved by the owner on 2026-11-30 (owner decisions):
   `src/repoach/llm_proxy/config/chains.example.env`. It only shows a
   user how to compose a chain; it is never read at runtime as a chain and
   never a fallback, and `chains-init` may copy it (D3).
+- Clarification (2026-11-30, no change of decision): path resolution is
+  split from loading so that `chains-init` can create a file the loader
+  would refuse (D1, D4, Interface, AC2, AC4); D12 and `migrate-config`
+  are confirmed unchanged.
 - Q3: the Coder has its own chain, distinct from the review chain and
   resolved on the same principle: per user, composed by hand or by
   `chains-init`, no fallback, loud refusal when missing (D1, D4, D12). In
