@@ -1,7 +1,7 @@
 ---
 id: SP-CI-USER-CHAINS-FILES
 title: The CI user's review chain and Coder chain are tracked under .github, beside the root chains.env
-version: 0.3
+version: "0.4"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -23,6 +23,8 @@ constraints: {}
 # The CI user's two chains exist at base before anything reads them
 
 ## Intent
+
+Amended (0.4, 2026-11-30, review findings): S3 is split into S3a and S3b.
 
 Amended (0.3, 2026-11-30, review findings): G2 is the one-time check C1 of
 the umbrella's table "One-time checks by slice", reported in this PR.
@@ -78,7 +80,7 @@ Digest of D5 of SP-CHAINS-PER-USER (the umbrella's wording is normative):
 
 ## Non-Goals
 
-- NG1: no workflow, `affected-jobs.toml` or code change (S2 and S3).
+- NG1: no workflow, `affected-jobs.toml` or code change (S2, S3a and S3b).
 - NG2: no change to `chains.env` itself (S4 removes it).
 
 ## Assumptions

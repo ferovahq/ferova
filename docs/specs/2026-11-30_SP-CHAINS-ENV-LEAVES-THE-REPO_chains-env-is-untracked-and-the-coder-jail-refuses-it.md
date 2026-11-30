@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-ENV-LEAVES-THE-REPO
 title: chains.env leaves the repository, the Coder jail refuses the new chain file names, and the docs name the user chains file
-version: "0.10"
+version: "0.11"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -13,6 +13,7 @@ owns:
 
 depends_on:
   - SP-USER-CHAINS-FILE-RESOLVER
+  - SP-CODER-PROXY-OWN-CHAIN
   - SP-CHAINS-SINGLE-SOURCE
   - SP-CODER-CHAINS-GUARD
   - SP-CI-STATUS-CLIENT-CLASSIFY
@@ -39,6 +40,9 @@ constraints: {}
 
 ## Intent
 
+Amended (0.11, 2026-11-30, review findings): S3 is split into S3a and S3b;
+S4 follows S3b.
+
 Amended (0.10, 2026-11-30, review findings): AC8b states its assertions.
 
 Amended (0.9, 2026-11-30, review findings): adds the five SP-CHAINPILOT
@@ -48,7 +52,7 @@ Amended (0.8, 2026-11-30, review findings): `depends_on` names the owner of
 every owned file S4 edits (Architecture Impact).
 
 Amended (0.7, 2026-11-30, review findings): the state S4 starts from and
-leaves is the S3 and S4 rows of the umbrella's table "State after each
+leaves is the S3b and S4 rows of the umbrella's table "State after each
 slice".
 
 Amended (0.6, 2026-11-30, review findings): the template comparison is check
@@ -62,7 +66,7 @@ Slice S4 of SP-CHAINS-PER-USER, the last one (the umbrella holds the
 facts F1–F18, the full decisions and the rationale; this spec restates
 only what S4 implements). `git rm chains.env` removes the tracked root
 file: the template that shows a user how to compose a chain already
-exists since S3 (`src/repoach/llm_proxy/config/chains.example.env`,
+exists since S3a (`src/repoach/llm_proxy/config/chains.example.env`,
 never read as a chain), and nothing reads `chains.env` any more. The
 checkout stops carrying a chain, `/chains.env` is ignored, the Coder jail
 refuses the new names, the root `chains.env` entry leaves
@@ -78,7 +82,7 @@ no diff.
   pinned.
 - F13: the Coder jail refuses the exact basename `chains.env` at any
   depth, plus the `.github/` prefix.
-- S3 has merged (table "State after each slice"): nothing reads a root
+- S3a and S3b have merged (table "State after each slice"): nothing reads a root
   `chains.env` any more, the
   template `chains.example.env` is tracked and packaged, and the CI jobs
   no longer `source` any chain file.
@@ -88,14 +92,14 @@ no diff.
 Digest of the umbrella decisions this slice implements (the umbrella's
 wording is normative):
 
-- D3: the template, created by S3, stays as it is. S4 does not touch it,
+- D3: the template, created by S3a, stays as it is. S4 does not touch it,
   apart from the one-time check below.
 - D7 (last two bullets): `/chains.env` is added to `.gitignore`. The
   tracked file leaves the index by `git rm`. Order matters: once a
   checkout pulls the removal, git deletes an unmodified local
   `chains.env` and a modified one blocks the pull; users must run
-  `migrate-config` before pulling S4, which the S3 PR body states. After
-  `migrate-config` the pull succeeds (S3, AC6b).
+  `migrate-config` before pulling S4, which the S3a PR body states. After
+  `migrate-config` the pull succeeds (S3a, AC6b).
 - D10: `is_path_allowed` also refuses the basenames
   `chains.example.env` and `coder-chains.env`. `chains.env` stays refused.
 - From the slice list: `.github/affected-jobs.toml` drops the root
@@ -112,18 +116,18 @@ wording is normative):
 ## Goals
 
 - G6 in part: `chains.env` is untracked and ignored (the move of a
-  checkout copy is S3's).
+  checkout copy is S3a's).
 - G7: the docs and docstrings name the user chains file.
 - G8 for the pins of AC8b.
 
 ## Non-Goals
 
-- NG1: no behavior change of the resolver or the CLI (S3).
+- NG1: no behavior change of the resolver or the CLI (S3a, S3b).
 - NG2: NG5 of the umbrella: historical specs and plans are not rewritten.
 
 ## Assumptions
 
-- A1: S3 has merged, so no code reads the root `chains.env`.
+- A1: S3a and S3b have merged, so no code reads the root `chains.env`.
 
 ## Interface
 
@@ -133,20 +137,20 @@ wording is normative):
 pins of AC8b, the docs and docstrings that name `chains.env` (the
 consumers listed in the umbrella's Context, G7), and the front matter of
 SP-CHAINS-SINGLE-SOURCE (`owns.code` drops `chains.env`). The template
-`src/repoach/llm_proxy/config/chains.example.env` belongs to S3.
+`src/repoach/llm_proxy/config/chains.example.env` belongs to S3a.
 
 ## Behavior
 
 ### Nominal
 
 `chains.env` is no longer tracked; `git check-ignore -q chains.env`
-succeeds; the template (S3) is still tracked and `repoach chains-init`
+succeeds; the template (S3a) is still tracked and `repoach chains-init`
 still copies it.
 
 ### Edge cases
 
 - A checkout with a local, modified `chains.env` blocks the pull until
-  the user runs `repoach migrate-config` (S3).
+  the user runs `repoach migrate-config` (S3a).
 
 ### Failure scenarios
 
@@ -156,7 +160,8 @@ still copies it.
 ## Architecture Impact
 
 - Adds dependency: SP-CHAINS-ENV-LEAVES-THE-REPO ->
-  SP-USER-CHAINS-FILE-RESOLVER (ordering, and the template it owns),
+  SP-USER-CHAINS-FILE-RESOLVER (the template it owns),
+  SP-CODER-PROXY-OWN-CHAIN (ordering),
   SP-CHAINS-SINGLE-SOURCE (drops `chains.env` from its `owns.code`) and
   SP-CODER-CHAINS-GUARD (extends the jail).
 - Adds dependency, owners of the other owned files S4 edits:

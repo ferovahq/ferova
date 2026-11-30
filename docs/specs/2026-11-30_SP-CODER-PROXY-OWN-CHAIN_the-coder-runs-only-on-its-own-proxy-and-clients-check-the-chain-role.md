@@ -1,0 +1,181 @@
+---
+id: SP-CODER-PROXY-OWN-CHAIN
+title: The Coder runs only on its own coder proxy, and every gateway client checks the proxy's chain role
+version: "0.1"
+status: proposed
+author: jfaye
+created: 2026-11-30
+updated: 2026-11-30
+
+owns:
+  code:
+    - deploy/systemd/repoach-llm-proxy-coder.service
+  resources: []
+
+depends_on:
+  - SP-USER-CHAINS-FILE-RESOLVER
+  - SP-UNIVERSAL-INSTALL
+  - SP-UNIVERSAL-PROVIDERS
+  - SP-DB-PATH-XDG
+  - SP-CI-STATUS-CLIENT-CLASSIFY
+  - SP-JOB-PROXY-IS-PRIVATE-TO-ITS-JOB
+  - SP-STRUCTLOG-CACHE-TEST-FIXTURE
+provides_to: []
+
+constraints: {}
+---
+
+# The Coder runs only on its own proxy, and no client runs on the other role's chain
+
+## Intent
+
+Slice S3b of SP-CHAINS-PER-USER: the Coder's own proxy (D12). It was part
+of slice S3 until S3 was split on 2026-11-30. The umbrella holds the full
+decisions and the rationale, and is normative. After S3b the Coder reaches
+only a `coder` proxy, through its own gateway URL, and every gateway client
+refuses a proxy that serves the other role's chain.
+
+## Context
+
+- S3a (SP-USER-CHAINS-FILE-RESOLVER) has merged: a proxy reads the chains
+  file of `$REPOACH_PROXY_CHAIN_ROLE`, `coder` included.
+- S2 made `scripts/job_proxy.sh` and its two embedded copies (F18) export
+  both gateway URLs for the `coder` role, so base holds the new export
+  before S3b's own CI runs.
+
+## Decisions
+
+Digest of D12 and the Coder part of D2; reasons are in the umbrella.
+
+- The Coder builds its gateway client from
+  `REPOACH_CODER_LLM_PROXY_BASE_URL` only. Unset, `repoach review fix`
+  exits 2; it never uses `REPOACH_LLM_PROXY_BASE_URL`. It loads no chains
+  file and imports no resolver.
+- The Coder refuses a gateway whose `chain_role` is not `coder`; every
+  review-side client (reviewers, planner, refuter, Developer) refuses one
+  whose role is not `review`. A `/health` without `chain_role` is refused
+  by both checks.
+- `job_proxy.sh start` and its embedded copies drop the old export for the
+  `coder` role. A branch cut before S3b fails its Coder job until it merges
+  `develop`; the PR body says so. Nothing falls back. The embedded copies
+  are a workflow edit: it needs the owner's approval.
+- `repoach-llm-proxy-coder.service` is the proxy unit with
+  `REPOACH_PROXY_CHAIN_ROLE=coder`, its own port and
+  `RestartPreventExitStatus=2`.
+
+Also in S3b: `tests/conftest.py::_hermetic_xdg_dirs` also deletes
+`REPOACH_CODER_LLM_PROXY_BASE_URL`; the PR body tells users to run
+`repoach chains-init --role coder` (or write `coder-chains.env` by hand)
+and start the `coder` proxy before running the Coder locally.
+
+## Goals
+
+- G10 of the umbrella, and G2 for the Coder client.
+- G7 in part: the Coder's refusal messages.
+
+## Non-Goals
+
+- NG1: no resolver, chains command or `source` removal (S3a).
+- NG2: no untracking of `chains.env`, no Coder-jail change (S4).
+- NG3: NG6 of the umbrella.
+
+## Assumptions
+
+- A1: client and proxy ship from one repository, so a missing `chain_role`
+  lasts only until the proxy unit restarts.
+
+## Interface
+
+`src/repoach/agent_engine/adapters.py`, next to `ProxyGatewayClient`:
+
+```python
+class GatewayChainRoleError(ValueError): ...
+
+def require_gateway_chain_role(
+    base_url: str, api_key: str, expected: Literal["review", "coder"]
+) -> None: ...
+```
+
+- It sends the authenticated `GET /health` and raises
+  `GatewayChainRoleError` when `chain_role` differs from `expected` or is
+  absent; the message names the URL, both roles and, when absent, the proxy
+  restart. The module imports nothing from `llm_proxy`.
+- Callers: `agent_loop._gateway_client` with `"review"`, once per process
+  and base URL, only on the gateway route (not `claude_code` or
+  `anthropic`); `repoach review fix` with `"coder"` before any LLM call.
+  Both exit 2 on the error.
+
+`src/repoach/llm_proxy/api/routes.py`: the authenticated `/health` adds
+`chain_role`, the role the proxy started with.
+
+`src/repoach/core/config.py`: `coder_llm_proxy_base_url`
+(`REPOACH_CODER_LLM_PROXY_BASE_URL`, default `None`) and
+`require_coder_llm_proxy_base_url(settings) -> str`.
+
+CLI: `repoach review fix` exits 2 without the Coder URL or against a
+gateway whose `chain_role` is not `coder`.
+
+Catch sites: no row of the umbrella's table is S3b's. That table lists who
+catches `ChainsFileError` and `ChainsUnconfiguredError`, and
+`repoach review fix` is not one: it exits 2 on its own errors, the missing
+URL and `GatewayChainRoleError`.
+
+## Behavior
+
+### Nominal
+
+The user's `coder` proxy reads the Coder chains file;
+`REPOACH_CODER_LLM_PROXY_BASE_URL` names it and `repoach review fix` runs
+on it. The reviewers run on the `review` proxy. The state after the slice is
+the S3b row of the umbrella's table "State after each slice".
+
+### Edge cases
+
+- The Coder URL points at a `review` proxy → exit 2 before any LLM call.
+- A review-side client points at a `coder` proxy → exit 2.
+
+### Failure scenarios
+
+- A proxy older than this change answers without `chain_role` → both checks
+  refuse and name the restart.
+
+## Architecture Impact
+
+- Adds dependency: SP-CODER-PROXY-OWN-CHAIN ->
+  SP-USER-CHAINS-FILE-RESOLVER (ordering, and the role the proxy starts
+  with), SP-UNIVERSAL-INSTALL (the `core.config.Settings` gateway fields),
+  SP-UNIVERSAL-PROVIDERS (`adapters.py`, `agent_loop.py`), SP-DB-PATH-XDG
+  (`core/config.py`), SP-CI-STATUS-CLIENT-CLASSIFY
+  (`review/coder_loop.py`), SP-JOB-PROXY-IS-PRIVATE-TO-ITS-JOB
+  (`job_proxy.sh`) and SP-STRUCTLOG-CACHE-TEST-FIXTURE
+  (`tests/conftest.py`).
+- New / changed coupling: the Coder loop builds its gateway client from
+  `require_coder_llm_proxy_base_url`.
+
+## Diagram
+
+See the umbrella.
+
+## Acceptance Criteria
+
+- [ ] AC7g: repository facts, the Coder URL. `.env.example` declares
+  `REPOACH_CODER_LLM_PROXY_BASE_URL`, asserted by the completeness test,
+  which S3b extends.
+  `tests/unit/test_env_example_completeness.py`
+- [ ] AC12: the Coder's own proxy (D12), against a fake gateway at the
+  HTTP boundary. `repoach review fix` exits 2 with
+  `REPOACH_CODER_LLM_PROXY_BASE_URL` unset, even with
+  `REPOACH_LLM_PROXY_BASE_URL` set, and against a gateway whose `/health`
+  reports `chain_role: review`. `require_gateway_chain_role` with
+  `"review"` (called by `agent_loop._gateway_client`, so a reviewer and
+  the Developer) raises against `coder`. All three raise when `/health`
+  lacks `chain_role`, and none when the role matches. `job_proxy.sh start`
+  with `REPOACH_PROXY_CHAIN_ROLE=coder` exports
+  `REPOACH_CODER_LLM_PROXY_BASE_URL` and not `REPOACH_LLM_PROXY_BASE_URL`;
+  the S2 test of that export (AC7f) is re-targeted to the same absence.
+  `tests/unit/test_coder_chain_role.py`
+
+## Open Questions
+
+None. The owner answered every question on 2026-11-30 (Approval in
+SP-CHAINS-PER-USER).
