@@ -1,7 +1,7 @@
 ---
 id: SP-LANG-GO-VERIFIER
 title: Go vet verifier for changed Go files
-version: 0.4
+version: 0.5
 status: approved
 author: agent
 created: 2026-11-29
@@ -104,5 +104,14 @@ environment; callers that omit it are unaffected.
 - [ ] AC8: A project-wide failure keeps its diagnostics, advisory by default and blocking for a configured command. `tests/unit/test_go_verifier.py::test_go_vet_default_failure_is_advisory`
 - [ ] AC9: An option-like filename reaches the command as a path. `tests/unit/test_go_verifier.py::test_go_vet_file_scoped_option_like_filename_is_not_parsed_as_flag`
 - [ ] AC10: An undeclared Go language does not run `go_vet`. `tests/unit/test_go_verifier.py::test_go_vet_is_not_run_for_an_undeclared_language`
+
+## Verification Notes
+
+As of 2026-11-30, no workflow under `.github/workflows/` installs Go. The two
+toolchain-gated tests (AC1, AC2) therefore run only where the runner or
+workstation already provides `go`; they were skipped on the authoring
+workstation, and no run of them with a real toolchain has been observed. A
+green CI is not evidence for AC1 or AC2. The coverage of every changed path by
+the single project-wide outcome is asserted without Go (AC3).
 
 ## Open Questions

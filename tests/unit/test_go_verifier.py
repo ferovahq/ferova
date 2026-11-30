@@ -85,7 +85,9 @@ def test_go_vet_runs_a_project_command_once(
 ) -> None:
     files = _fake_go(tmp_path, monkeypatch, 'printf "%s\\n" "$*" >> calls')
 
-    assert run_verifiers(tmp_path, files, _config()).outcomes[0].status is VerifierStatus.PASS
+    default = run_verifiers(tmp_path, files, _config())
+    assert default.outcomes[0].status is VerifierStatus.PASS
+    assert default.outcomes[0].paths == ("one.go", "two.go")
     assert run_verifiers(tmp_path, files, _config("go vet ./pkg")).passed
     assert run_verifiers(tmp_path, files, _config("go vet {file}")).passed
     assert (tmp_path / "calls").read_text().splitlines() == [
