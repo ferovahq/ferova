@@ -1,15 +1,14 @@
 ---
 id: SP-CHAINS-ENV-LEAVES-THE-REPO
-title: chains.env leaves the repository and becomes the template that is never read, and the Coder jail refuses it
-version: 0.1
+title: chains.env leaves the repository, the Coder jail refuses the new chain file names, and the docs name the user chains file
+version: 0.2
 status: proposed
 author: jfaye
 created: 2026-11-30
 updated: 2026-11-30
 
 owns:
-  code:
-    - src/repoach/llm_proxy/config/chains.example.env
+  code: []
   resources: []
 
 depends_on:
@@ -27,47 +26,51 @@ constraints: {}
 
 Slice S4 of SP-CHAINS-PER-USER, the last one (the umbrella holds the
 facts F1–F17, the full decisions and the rationale; this spec restates
-only what S4 implements). `git mv chains.env
-src/repoach/llm_proxy/config/chains.example.env` turns the tracked root
-file into the template that shows a user how to compose a chain and is
-never read as one. The checkout stops carrying a chain, `/chains.env` is
-ignored, the Coder jail refuses the new names, and the docs and
-docstrings name the user chains file. After S4, two users with different
-chains pull `develop` and see no diff.
+only what S4 implements). `git rm chains.env` removes the tracked root
+file: the template that shows a user how to compose a chain already
+exists since S3 (`src/repoach/llm_proxy/config/chains.example.env`,
+never read as a chain), and nothing reads `chains.env` any more. The
+checkout stops carrying a chain, `/chains.env` is ignored, the Coder jail
+refuses the new names, and the docs and docstrings name the user chains
+file. After S4, two users with different chains pull `develop` and see
+no diff.
 
 ## Context
 
 - F10: `.gitignore` ignores `chains.env.bak` and not `chains.env`.
 - F13: the Coder jail refuses the exact basename `chains.env` at any
   depth, plus the `.github/` prefix.
-- S3 has merged: nothing reads a root `chains.env` any more.
+- S3 has merged: nothing reads a root `chains.env` any more, the
+  template `chains.example.env` is tracked and packaged, and the CI jobs
+  no longer `source` any chain file.
 
 ## Decisions
 
 Verbatim from the umbrella:
 
-- D3: the tracked template is `src/repoach/llm_proxy/config/chains.example.env`,
-  in the package config directory, next to the proxy's `env.example`. It
-  starts as today's `chains.env` values with a header saying it is a
-  template, never read at runtime. It is never resolved, read or loaded as
-  a chain, and is never a fallback. Its only reader is
-  `repoach chains-init`, which may copy it.
+- D3: the template, created by S3, stays as it is. S4 does not touch it,
+  apart from the one-time check below.
 - D7 (last two bullets): `/chains.env` is added to `.gitignore`. The
-  tracked file leaves the index by `git mv` (history kept). Order
-  matters: once a checkout pulls the rename, git deletes an unmodified
-  local `chains.env` and a modified one blocks the pull; users must run
-  `migrate-config` before pulling S4, which the S3 PR body states.
+  tracked file leaves the index by `git rm`. Order matters: once a
+  checkout pulls the removal, git deletes an unmodified local
+  `chains.env` and a modified one blocks the pull; users must run
+  `migrate-config` before pulling S4, which the S3 PR body states. After
+  `migrate-config` the pull succeeds (S3, AC6b).
 - D10: `is_path_allowed` also refuses the basenames
   `chains.example.env` and `coder-chains.env`. `chains.env` stays refused.
-- From the slice list: the header is rewritten; the PR checks that the
-  template and `.github/review-chains.env` carry identical `MODEL_*`
-  values at S4's base, and fixes any drift in the CI file within S4; docs
-  and docstrings name the user chains file (G7); in the same PR
-  SP-CHAINS-SINGLE-SOURCE `owns.code` drops `chains.env`.
+- From the slice list: a one-time verification step in the S4 PR, not a
+  test: at S4's base the PR compares the `MODEL_*` values of the template
+  and of `.github/review-chains.env`, reports the comparison in its
+  `## Measured`, and fixes any drift in the CI file within S4. No test
+  asserts that equality afterwards, because it would force every later CI
+  chain change into the shipped template and couple two independent
+  files. Docs and docstrings name the user chains file (G7); in the same
+  PR SP-CHAINS-SINGLE-SOURCE `owns.code` drops `chains.env`.
 
 ## Goals
 
-- G5, G6, G7 of the umbrella; G8 for the pins of AC8b.
+- G6 in part: `chains.env` is untracked and ignored (the move of a
+  checkout copy is S3's), G7 of the umbrella; G8 for the pins of AC8b.
 
 ## Non-Goals
 
@@ -80,17 +83,17 @@ Verbatim from the umbrella:
 
 ## Interface
 
-`src/repoach/llm_proxy/config/chains.example.env` (tracked, never read as a
-chain), `.gitignore` (`/chains.env`), and `is_path_allowed` in
-`src/repoach/review/coder_loop.py`.
+`chains.env` (removed from the index), `.gitignore` (`/chains.env`), and
+`is_path_allowed` in `src/repoach/review/coder_loop.py`. The template
+`src/repoach/llm_proxy/config/chains.example.env` belongs to S3.
 
 ## Behavior
 
 ### Nominal
 
 `chains.env` is no longer tracked; `git check-ignore -q chains.env`
-succeeds; the template is in the wheel and the editable install with no
-`force-include`; `repoach chains-init` copies it.
+succeeds; the template (S3) is still tracked and `repoach chains-init`
+still copies it.
 
 ### Edge cases
 
@@ -99,15 +102,15 @@ succeeds; the template is in the wheel and the editable install with no
 
 ### Failure scenarios
 
-- The template and `.github/review-chains.env` differ at S4's base → the
-  CI file is fixed within S4.
+- The template and `.github/review-chains.env` differ at S4's base (the
+  one-time verification) → the CI file is fixed within S4.
 
 ## Architecture Impact
 
 - Adds dependency: SP-CHAINS-ENV-LEAVES-THE-REPO ->
-  SP-USER-CHAINS-FILE-RESOLVER (ordering), SP-CHAINS-SINGLE-SOURCE
-  (drops `chains.env` from its `owns.code`) and SP-CODER-CHAINS-GUARD
-  (extends the jail).
+  SP-USER-CHAINS-FILE-RESOLVER (ordering, and the template it owns),
+  SP-CHAINS-SINGLE-SOURCE (drops `chains.env` from its `owns.code`) and
+  SP-CODER-CHAINS-GUARD (extends the jail).
 - New / changed coupling, cycles, or shared state: none.
 
 ## Diagram
@@ -117,10 +120,10 @@ N/A: a file move and a jail rule.
 ## Acceptance Criteria
 
 - [ ] AC7d: repository facts, the checkout. `git ls-files chains.env` is
-  empty and `git check-ignore -q chains.env` succeeds. The template is
-  tracked, parses with `Chain.parse`, and carries exactly the three
-  `MODEL_*` keys, with the same `MODEL_*` values as
-  `.github/review-chains.env`.
+  empty, `git check-ignore -q chains.env` succeeds, and the template is
+  still tracked. The test does not compare the template with any other
+  chain file; that comparison is the one-time verification of the
+  Decisions, reported in the PR.
   `tests/unit/test_chains_per_user_tracking.py`
 - [ ] AC8b: re-targeted pins (D9) are green with the stated assertions:
   `tests/unit/test_routing_chain.py`,

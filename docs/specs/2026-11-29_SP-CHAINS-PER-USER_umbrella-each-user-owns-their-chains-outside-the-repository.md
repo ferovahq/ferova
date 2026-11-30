@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-PER-USER
 title: Umbrella — each user owns their capability chains in a file outside the repository
-version: 0.4
+version: 0.5
 status: proposed
 author: jfaye
 created: 2026-11-29
@@ -22,6 +22,16 @@ constraints: {}
 ---
 
 # Umbrella — each user owns their capability chains in a file outside the repository
+
+Amendment (0.5, 2026-11-30, owner decisions): the template
+`chains.example.env` is now created and owned by S3 as a copy of
+`chains.env` (D4 and D6 need it, so S3 could not go green without it),
+and S4 only removes `chains.env` (`git rm` and `.gitignore`); S3 also
+removes the CI `source` steps from `auto-review.yml` (D5); no command
+calls `chains-init` except `repoach onboard`, the future
+SP-INSTALL-DAEMON (D4); the template-equals-CI check is a one-time
+verification in S4, not a test; S3 gains AC6b, AC7e and AC13 for the
+tracked-migration state, the template and the removed `source` steps.
 
 Amendment (0.4, 2026-11-30): split into one slice spec per delivery
 slice. The design below is unchanged and was approved by the owner on
@@ -210,7 +220,8 @@ working directory without naming it: `scripts/job_proxy.sh:135`
   package config directory, next to the proxy's `env.example`. It is
   only an example that shows a user how to compose a chain, for either
   role. It starts as today's `chains.env` values with a header saying it
-  is a template, never read at runtime. It is never resolved, read or
+  is a template, never read at runtime. Slice S3 creates it, as a copy of
+  `chains.env`, because D4 and D6 need it. It is never resolved, read or
   loaded as a chain, and is never a fallback. Its only reader is
   `repoach chains-init`, which may copy it; a user may also read it to
   write their own file by hand. Being under the package, both wheel and
@@ -229,8 +240,9 @@ working directory without naming it: `scripts/job_proxy.sh:135`
   anything, so it never composes one role and refuses the other.
   `--force` first backs each existing selected file up to `<file>.bak`.
   It refuses a target that a git repository tracks or that another user
-  owns (D6). It never runs implicitly: no other command calls it, and no
-  refusal of D2 runs it on the user's behalf.
+  owns (D6). It never runs implicitly: no command calls it except
+  `repoach onboard` (the future SP-INSTALL-DAEMON, outside this umbrella),
+  and no refusal of D2 runs it on the user's behalf.
 
 - **D5 — repoach's own CI is one more user.** The CI runner gets its two
   chains exactly as any user does (D1): through the role variables, never
@@ -271,7 +283,10 @@ working directory without naming it: `scripts/job_proxy.sh:135`
   - Until S3 lands, both steps also run
     `set -a; source "<the job's chain file>"; set +a` before
     `job_proxy.sh start`, so the proxy gets the same chain through the
-    environment; the role variables are inert until then.
+    environment; the role variables are inert until then. S3 removes both
+    `source` steps (owner decision, 2026-11-30): from S3 the proxy reads
+    the role variable itself. That workflow edit needs the owner's
+    approval and is made in the S3 implementation PR.
   - The `.github/` prefix already puts both files in the Coder jail
     (F13).
 
@@ -322,9 +337,13 @@ working directory without naming it: `scripts/job_proxy.sh:135`
     (`paths.notify_deprecated`): "ignoring <root>/chains.env; run 'repoach
     migrate-config' to move it to <user file>".
   - `/chains.env` is added to `.gitignore`. The tracked file leaves the
-    index by `git mv chains.env src/repoach/llm_proxy/config/chains.example.env`
-    (history kept).
-  - Order matters (S1–S4 below). Once a checkout pulls the rename, git
+    index by `git rm chains.env` in S4; its content survives as the
+    template created by S3, and in history.
+  - `chains.env` is still tracked between S3 and S4, so `migrate_chains`
+    runs no git command. A tracked copy it moves or removes leaves an
+    unstaged working-tree deletion (` D chains.env`); git accepts that
+    state, and the pull of S4 succeeds with no conflict (S3, AC6b).
+  - Order matters (S1–S4 below). Once a checkout pulls the removal, git
     deletes an unmodified local `chains.env` (its content survives as the
     template), and a modified one blocks the pull. Either way nothing is
     lost silently: users must run `migrate-config` before pulling S4,
@@ -558,7 +577,7 @@ Files:
   base ref.
 - `deploy/systemd/repoach-llm-proxy-coder.service`: the user's `coder`
   proxy unit.
-- `chains.env`: untracked, `/chains.env` ignored.
+- `chains.env`: untracked in S4, `/chains.env` ignored.
 
 ## Behavior
 
@@ -630,13 +649,14 @@ carries exactly the selectors of the slice it implements.
   `.github/review-chains.env` carry the same `MODEL_*` values: a review
   chain change in that window edits both files in the same PR. The Coder
   file is not read until S2; from S2 on it is edited independently and is
-  not synced with either. The template needs no sync, since S4 creates it
-  by `git mv` from `chains.env`.
+  not synced with either. The template needs no sync: S3 creates it as a
+  copy of `chains.env`, and S4 compares it once with
+  `.github/review-chains.env` (a one-time verification, not a test).
 - S2 — `auto-review.yml` switches the review job to
   `.github/review-chains.env` through `REPOACH_CHAINS_FILE`, and the Coder
   job to the base ref's `.github/coder-chains.env` through
   `REPOACH_PROXY_CHAIN_ROLE=coder` and `REPOACH_CODER_CHAINS_FILE` (D5),
-  each still sourced into the environment, plus
+  each still sourced into the environment until S3, plus
   `.github/affected-jobs.toml` (both files listed). Needs the owner's
   approval (workflow change).
 - S3 — per-role resolver, fail-loud with no substitute, ownership and
@@ -646,16 +666,23 @@ carries exactly the selectors of the slice it implements.
   proxy (D12: core setting, `chain_role` in `/health`, `job_proxy.sh`
   export, `coder` unit), conftest `delenv`, `RestartPreventExitStatus=2`
   on both units, and the D9 re-targets that do not depend on the rename
-  (including `test_job_proxy_collision.py`). `chains.env` stays tracked
+  (including `test_job_proxy_collision.py`). S3 also creates and owns the
+  template `src/repoach/llm_proxy/config/chains.example.env`, a copy of
+  `chains.env` under a template header (D3), which `chains-init` copies;
+  it removes the two `source` steps from `auto-review.yml` (D5, owner
+  decision of 2026-11-30; a workflow edit made in the S3 implementation
+  PR with the owner's approval); and it specifies and tests `migrate_chains`
+  while `chains.env` is still tracked (D7). `chains.env` stays tracked
   but is no longer read; the PR body tells users to run
   `repoach migrate-config` before pulling S4, and `repoach chains-init
   --role coder` (or to write `coder-chains.env` by hand) before running
   the Coder locally.
-- S4 — `git mv chains.env src/repoach/llm_proxy/config/chains.example.env`,
-  header rewrite, a check that the template and
-  `.github/review-chains.env` carry identical `MODEL_*` values at S4's
-  base (any drift is fixed in the CI file within S4), `/chains.env` in `.gitignore`, Coder jail (D10),
-  `test_routing_*` re-targets, docs and docstrings (G7). In the same PR,
+- S4 — `git rm chains.env`, `/chains.env` in `.gitignore`, Coder jail
+  (D10), `test_routing_*` re-targets (over the template and the two CI
+  chain files), docs and docstrings (G7). A one-time verification in the
+  PR, not a test: at S4's base the template and
+  `.github/review-chains.env` carry identical `MODEL_*` values (any drift
+  is fixed in the CI file within S4). In the same PR,
   SP-CHAINS-SINGLE-SOURCE `owns.code` drops `chains.env`.
 
 ### Acceptance criteria by slice
@@ -664,12 +691,12 @@ carries exactly the selectors of the slice it implements.
 |-------|------|-------------|----------------------------|
 | S1 | SP-CI-USER-CHAINS-FILES | `.github/review-chains.env`, `.github/coder-chains.env` | AC7a (the CI chain files are tracked and parse) |
 | S2 | SP-CI-JOBS-READ-CI-CHAINS | none (the workflow is frontier) | AC7b (workflow steps and `affected-jobs.toml`) |
-| S3 | SP-USER-CHAINS-FILE-RESOLVER | `deploy/systemd/repoach-llm-proxy-coder.service` | AC1, AC2, AC3, AC4, AC5, AC6, AC7c (`.env.example`), AC8a (seven re-targeted pins), AC9, AC10, AC11, AC12 |
-| S4 | SP-CHAINS-ENV-LEAVES-THE-REPO | `src/repoach/llm_proxy/config/chains.example.env` | AC7d (`chains.env` untracked and ignored, the template), AC8b (three re-targeted pins) |
+| S3 | SP-USER-CHAINS-FILE-RESOLVER | `deploy/systemd/repoach-llm-proxy-coder.service`, `src/repoach/llm_proxy/config/chains.example.env` | AC1, AC2, AC3, AC4, AC5, AC6, AC7c (`.env.example`), AC8a (seven re-targeted pins), AC9, AC10, AC11, AC12; added in 0.5: AC6b (migration while `chains.env` is tracked), AC7e (the template), AC13 (no `source` step in the workflow) |
+| S4 | SP-CHAINS-ENV-LEAVES-THE-REPO | none (it removes `chains.env`; `.gitignore` and the jail are frontier or shared) | AC7d (`chains.env` untracked and ignored, template still tracked), AC8b (three re-targeted pins) |
 
 No slice spec owns a test file (the original spec owned none, and an
 owned test importing source would add import edges). The 19 selectors of
-0.3 are all carried: AC7's single
+0.3 are all carried (0.5 adds three to S3, listed in the table): AC7's single
 `test_chains_per_user_tracking.py` is split into three files, one per
 slice that owns a part of it (S1, S2, S4), because a file belongs to at
 most one spec. AC9 named the same file as AC3, so S3 counts it once.
@@ -677,31 +704,30 @@ most one spec. AC9 named the same file as AC3, so S3 counts it once.
 ## Architecture Impact
 
 - Edges: this umbrella owns no code, so it declares only its four
-  children. The edges below are declared by the slice that holds the
-  coupling: SP-USER-CHAINS-FILE-RESOLVER -> SP-CHAINS-SINGLE-SOURCE,
-  SP-UNIVERSAL-INSTALL, SP-CHAINPILOT-APPLY-WRITE, SP-MFC-GENERATE and
-  SP-SUITE-HOST-ISOLATION; SP-CHAINS-ENV-LEAVES-THE-REPO ->
-  SP-CHAINS-SINGLE-SOURCE and SP-CODER-CHAINS-GUARD; SP-CI-USER-CHAINS-FILES
-  -> SP-CHAINS-SINGLE-SOURCE; each slice after S1 -> the previous slice.
-- Adds dependency: SP-CHAINS-PER-USER -> SP-CHAINS-SINGLE-SOURCE (it
-  consumes `format:capability-chains` and amends that spec's NG3).
-- Adds dependency: SP-CHAINS-PER-USER -> SP-UNIVERSAL-INSTALL
-  (`user_config_dir`, `is_tracked`, `notify_deprecated`, `migrate-config`,
-  `doctor`, and the `core.config.Settings` gateway fields that D12
-  extends with `coder_llm_proxy_base_url`).
-- Adds dependency: SP-CHAINS-PER-USER -> SP-CHAINPILOT-APPLY-WRITE and
-  SP-MFC-GENERATE (it redirects their write target at the CLI; their
-  contracts are unchanged).
-- Adds dependency: SP-CHAINS-PER-USER -> SP-CODER-CHAINS-GUARD (extends
-  the jail to the template; the two CI chain files are already under
-  `.github/`).
-- Adds dependency: SP-CHAINS-PER-USER -> SP-SUITE-HOST-ISOLATION. That
-  spec makes the suite independent of host facts, and its context cites
-  the tracked chain heads (#321). After this spec the suite reads no
-  user's chains at all: XDG is already isolated (F14) and
-  `REPOACH_CHAINS_FILE` is deleted. Running pytest from the root no
-  longer picks up a chains file through the cwd (F3, F14). Tests needing
-  concrete heads pin them, as its G3 does.
+  children (front-matter `depends_on`) and adds no other dependency. The
+  edges below are declared by the slice spec that holds the coupling, and
+  each is stated in that slice's Architecture Impact:
+  - S1, SP-CI-USER-CHAINS-FILES -> SP-CHAINS-SINGLE-SOURCE (it consumes
+    `format:capability-chains`).
+  - S3, SP-USER-CHAINS-FILE-RESOLVER -> SP-CHAINS-SINGLE-SOURCE (it
+    consumes `format:capability-chains` and, with S4, supersedes that
+    spec's NG3), SP-UNIVERSAL-INSTALL (`user_config_dir`, `is_tracked`,
+    `notify_deprecated`, `migrate-config`, `doctor`, and the
+    `core.config.Settings` gateway fields that D12 extends with
+    `coder_llm_proxy_base_url`), SP-CHAINPILOT-APPLY-WRITE and
+    SP-MFC-GENERATE (it redirects their write target at the CLI; their
+    contracts are unchanged), and SP-SUITE-HOST-ISOLATION. That spec makes
+    the suite independent of host facts, and its context cites the
+    tracked chain heads (#321). After S3 the suite reads no user's chains
+    at all: XDG is already isolated (F14) and `REPOACH_CHAINS_FILE` is
+    deleted. Running pytest from the root no longer picks up a chains file
+    through the cwd (F3, F14). Tests needing concrete heads pin them, as
+    its G3 does.
+  - S4, SP-CHAINS-ENV-LEAVES-THE-REPO -> SP-CHAINS-SINGLE-SOURCE (drops
+    `chains.env` from its `owns.code`) and SP-CODER-CHAINS-GUARD (extends
+    the jail to the template and `coder-chains.env`; the two CI chain
+    files are already under `.github/`).
+  - Each slice after S1 -> the previous slice (ordering).
 - New / changed coupling: `settings.py` (owned by
   SP-PROXY-FIRST-BYTE-DEADLINE) gains the resolver functions. That keeps
   the import graph unchanged. The CLI (frontier) imports them.
@@ -757,7 +783,9 @@ flowchart TD
 
 ## Open Questions
 
-None. The owner answered every question on 2026-11-30 (Approval below).
+None. The owner answered every question on 2026-11-30 (Approval below),
+including whether S3 removes the `source` steps of `auto-review.yml`:
+it does (D5, S3 AC13).
 
 ## Approval
 
@@ -783,6 +811,11 @@ Amendment above). The decisions below are unchanged:
   `chains-init`, no fallback, loud refusal when missing (D1, D4, D12). In
   CI the runner is one more user; its Coder chain is
   `.github/coder-chains.env`, read from the base ref (D5).
+- Decision (2026-11-30, 0.5): S3 removes the CI `source` steps from
+  `auto-review.yml` (D5), in the S3 implementation PR. No command calls
+  `chains-init` except `repoach onboard` of the future
+  SP-INSTALL-DAEMON (D4). S3 creates and owns the template; S4 only
+  removes `chains.env` (D3, Delivery slices).
 - Also accepted: exported `MODEL_*` never replace a missing file (D2);
   the "present file lacking a tier routes to `DEFAULT`" rule stays out
   of scope (NG4); the CI Coder chain is read from the base ref (D5).

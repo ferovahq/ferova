@@ -71,7 +71,7 @@ Verbatim from D5 of SP-CHAINS-PER-USER:
 ## Non-Goals
 
 - NG1: no workflow, `affected-jobs.toml` or code change (S2 and S3).
-- NG2: no change to `chains.env` itself (S4 moves it).
+- NG2: no change to `chains.env` itself (S4 removes it).
 
 ## Assumptions
 

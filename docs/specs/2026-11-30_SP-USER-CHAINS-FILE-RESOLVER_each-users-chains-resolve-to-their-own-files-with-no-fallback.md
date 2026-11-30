@@ -1,7 +1,7 @@
 ---
 id: SP-USER-CHAINS-FILE-RESOLVER
 title: Each user's review and Coder chains resolve to files outside the repository, composed by hand or by chains-init, with no fallback
-version: 0.1
+version: 0.2
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -10,6 +10,7 @@ updated: 2026-11-30
 owns:
   code:
     - deploy/systemd/repoach-llm-proxy-coder.service
+    - src/repoach/llm_proxy/config/chains.example.env
   resources: []
 
 depends_on:
@@ -34,8 +35,9 @@ it is normative, and this spec restates only what S3 implements. After
 S3 each user owns two chains, a review chain and a Coder chain, each in a
 file outside every checkout, resolved per role at each `Settings()`
 construction. A missing file is refused loudly (exit 2) and nothing
-stands in for it. `chains.env` stays tracked but is no longer read; S4
-untracks it.
+stands in for it. S3 also creates the packaged template that
+`chains-init` copies (D3) and removes the CI `source` steps (D5).
+`chains.env` stays tracked but is no longer read; S4 untracks it.
 
 ## Decisions
 
@@ -52,12 +54,24 @@ Digest of the umbrella decisions this slice implements:
   `autopilot`, `regenerate-chains` and `repoach review fix` exit 2 with
   one line naming the role, the path, the variable and
   `repoach chains-init --role <role>`; `Settings()` still builds.
+- D3: S3 creates and owns the template
+  `src/repoach/llm_proxy/config/chains.example.env`, a copy of
+  `chains.env` under a template header (D4 and D6 need it; S4 only
+  removes `chains.env`). Never resolved, loaded or a fallback; its only
+  reader is `chains-init`, through `importlib.resources`.
 - D4: `repoach chains-init [--role] [--force]` copies the packaged
-  template to the user chains files (`0600`, directories `0700`).
+  template to the user chains files (`0600`, directories `0700`). No
+  command calls it except `repoach onboard` (future SP-INSTALL-DAEMON).
 - D6: the writers take `--role`, default to the user file, and refuse an
   absent, tracked, template or foreign-owned target.
+- D5 (owner, 2026-11-30): S3 removes the two `source` steps of the
+  job's chain file from `.github/workflows/auto-review.yml`: the proxy
+  reads the role variable itself. Made in the S3 implementation PR, with
+  the owner's approval.
 - D7: `migrate-config` gains `migrate_chains` (review role only) and the
-  deprecation line.
+  deprecation line. `chains.env` is tracked until S4, so it runs no
+  git: a moved or removed tracked copy leaves an unstaged ` D chains.env`,
+  and the pull of S4 succeeds (AC6b).
 - D8: `doctor` prints one `chains[<role>]:` line per role.
 - D9: the re-targets of the pins that do not depend on the rename.
 - D11: a file owned by another user, or writable by group or others, is
@@ -68,20 +82,22 @@ Digest of the umbrella decisions this slice implements:
 The slice list adds: `tests/conftest.py::_hermetic_xdg_dirs` also deletes
 `REPOACH_CHAINS_FILE`, `REPOACH_CODER_CHAINS_FILE`,
 `REPOACH_PROXY_CHAIN_ROLE` and `REPOACH_CODER_LLM_PROXY_BASE_URL`;
-`RestartPreventExitStatus=2` on both proxy units. The PR body tells users
-to run `repoach migrate-config` before pulling S4, and
+`RestartPreventExitStatus=2` on both proxy units. The PR body tells users to run
+`repoach migrate-config` before pulling S4, and
 `repoach chains-init --role coder` (or to write `coder-chains.env` by
 hand) before running the Coder locally.
 
 ## Goals
 
 - G1 to G4, G9, G10 of the umbrella, and G8 for the pins listed in AC8a.
+- G3 (the template, D3), G5 in part (no CI `source`, D5), G6 in part
+  (`migrate-config`; untracking is S4).
 - G7 in part: `doctor` and the messages name the user chains file.
 
 ## Non-Goals
 
-- NG1: no untracking of `chains.env`, no template, no Coder-jail change,
-  no `test_routing_*` re-target (S4).
+- NG1: no untracking of `chains.env` (`git rm`, `.gitignore`), no
+  Coder-jail change, no `test_routing_*` re-target (S4).
 - NG2: NG1, NG2, NG4 and NG6 of the umbrella.
 
 ## Assumptions
@@ -92,8 +108,9 @@ hand) before running the Coder locally.
 
 As the umbrella's Interface: the resolver functions in
 `src/repoach/llm_proxy/config/settings.py`,
-`core.config.coder_llm_proxy_base_url`, the CLI changes, and
-`deploy/systemd/repoach-llm-proxy-coder.service`.
+`core.config.coder_llm_proxy_base_url`, the CLI changes,
+`deploy/systemd/repoach-llm-proxy-coder.service`, the template
+`chains.example.env`, and `.github/workflows/auto-review.yml` (D5).
 
 ## Behavior
 
@@ -144,13 +161,15 @@ See the umbrella.
   present and the Coder file absent, a `coder` proxy entry exits 2 and
   loads no chain.
   `tests/unit/test_chains_source_required.py`
+  No refusal creates a file.
 - [ ] AC4: `chains-init` resolves the target with `resolve_chains_path`, so
   it creates a file whose `REPOACH_CHAINS_FILE` or
   `REPOACH_CODER_CHAINS_FILE` target does not exist yet. It writes the packaged template byte-for-byte to
   both roles' files, or to one with `--role`. With one selected file
   existing it exits 2 and writes neither; with `--force` it backs each
   existing file up to `.bak`. The created file has mode `0600` and a created directory
-  `0700`. The template is reachable through `importlib.resources`.
+  `0700`. The template is reachable through `importlib.resources`. No
+  other command calls `chains-init` (`onboard` is future).
   `tests/unit/test_chains_init_cmd.py`
 - [ ] AC5: writers (D6). The default target is the resolved user file of
   `--role` (`review` by default), and the other role's file is left
@@ -163,12 +182,25 @@ See the umbrella.
   `tests/unit/test_chains_writers_target_user_file.py`
 - [ ] AC6: migration (D7). `migrate-config` moves a checkout `chains.env`,
   removes an identical one, refuses a different one with exit 2, and
-  `--dry-run` changes nothing.
+  `--dry-run` changes nothing. It runs no git command.
   `tests/unit/test_migrate_chains.py`
+- [ ] AC6b: migration while `chains.env` is tracked (D7), real git, a
+  temp origin and a clone. After `migrate_chains` moved the tracked
+  `chains.env` (identical or modified), the index is unchanged and
+  `git status --porcelain` is exactly ` D chains.env`; an origin
+  commit that removes `chains.env`, as S4 does, then pulls with exit 0
+  and no conflict, the user file unchanged. A refused migration leaves
+  the clone untouched.
+  `tests/integration/test_migrate_chains_tracked_pull.py`
 - [ ] AC7c: repository facts, the declared variables. `.env.example`
   declares `REPOACH_CHAINS_FILE`, `REPOACH_CODER_CHAINS_FILE`,
   `REPOACH_PROXY_CHAIN_ROLE` and `REPOACH_CODER_LLM_PROXY_BASE_URL`,
   asserted by the re-targeted test of AC8a.
+- [ ] AC7e: the template (D3) is tracked, parses with `Chain.parse`,
+  carries exactly the three `MODEL_*` keys, and its header says it is a
+  template never read at runtime. No resolver returns its path. No
+  assertion compares it with another chain file.
+  `tests/unit/test_chains_template.py`
 - [ ] AC8a: re-targeted pins (D9) are green with the stated assertions:
   `tests/unit/test_chains_single_source.py`,
   `tests/unit/test_settings_chains_env_precedence.py`,
@@ -196,11 +228,13 @@ See the umbrella.
   `REPOACH_PROXY_CHAIN_ROLE=coder` exports
   `REPOACH_CODER_LLM_PROXY_BASE_URL` and not `REPOACH_LLM_PROXY_BASE_URL`.
   `tests/unit/test_coder_chain_role.py`
+- [ ] AC13: no `source` of a chain file remains under
+  `.github/workflows/` (D5); the review job still sets
+  `REPOACH_CHAINS_FILE`, the Coder job `REPOACH_PROXY_CHAIN_ROLE` and
+  `REPOACH_CODER_CHAINS_FILE`.
+  `tests/unit/test_chains_no_source_in_workflow.py`
 
 ## Open Questions
 
-- Q1: D5 says the workflow steps also `source` the job's chain file
-  "until S3 lands", but the slice list of S3 does not remove those lines.
-  Does S3 remove the two `source` steps from `auto-review.yml` (a
-  workflow change, owner approval), or are they kept? Open: to be
-  answered by the owner before this spec is approved.
+None. The owner decided on 2026-11-30 that S3 removes the CI `source`
+steps (D5, AC13).

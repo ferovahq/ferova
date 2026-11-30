@@ -40,7 +40,7 @@ it needs the owner's approval.
 - F12: `.github/affected-jobs.toml` lists `chains.env` among the suite's
   trigger prefixes.
 - The role variables are inert until S3 (nothing reads them), so S2
-  keeps the `source` of the job's own chain file.
+  keeps the `source` of the job's own chain file; S3 removes it.
 
 ## Decisions
 
@@ -67,7 +67,8 @@ Verbatim from D5 of SP-CHAINS-PER-USER:
 - Until S3 lands, both steps also run
   `set -a; source "<the job's chain file>"; set +a` before
   `job_proxy.sh start`, so the proxy gets the same chain through the
-  environment; the role variables are inert until then.
+  environment; the role variables are inert until then. S3 removes both
+  `source` steps (owner decision, 2026-11-30).
 - From the slice list: `.github/affected-jobs.toml` lists both CI chain
   files.
 
