@@ -1,7 +1,7 @@
 ---
 id: SP-USER-CHAINS-FILE-RESOLVER
 title: Each user's review and Coder chains resolve to files outside the repository, composed by hand or by chains-init, with no fallback
-version: "0.14"
+version: "0.15"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -34,7 +34,7 @@ constraints: {}
 
 ## Intent
 
-Amended (0.14, 2026-11-30): D7, D8 moved to S3c; AC8a states its pins.
+Amended (0.15, 2026-11-30): D2, D4, D6, D11 rules stated in full.
 
 Slice S3a of SP-CHAINS-PER-USER: the resolver and the CLI. Facts,
 rationale and history are in the umbrella.
@@ -48,16 +48,16 @@ rationale and history are in the umbrella.
   Only the proxy entry and `job_proxy.sh` read
   `$REPOACH_PROXY_CHAIN_ROLE` (unset = review); every CLI command passes
   its own role through `settings_for_role`.
-- D2-D4, D6, D9, D11: the Interface and criteria below digest them.
-- D7 and D8 (`doctor`) are S3c (SP-LEGACY-CHAINS-MIGRATION).
+- D2-D4, D9, D11: the Interface and criteria below digest them.
+- D6: write guards live in the CLI only. `apply_chain_rewrite` and
+  `write_chains_env` resolve nothing and gain no import of
+  `llm_proxy.config.settings`; only the staged file's mode changes
+  (AC5).
 - D5 (owner, 2026-11-30): S3a removes the two `source` steps from
   `.github/workflows/auto-review.yml`, with the owner's approval. S3a's own
-  `pull_request` run has no `source`; its review workspace is the base ref
-  (S2 code, `auto-review.yml:195-198`), where `REPOACH_CHAINS_FILE` is inert
-  and the proxy reads the root `chains.env` (`settings.py:31-51`), which
-  must carry the same `MODEL_*` values as `.github/review-chains.env`
-  (check C2, reported in the PR's `## Measured`). Keeping `source` until
-  S4 is rejected.
+  `pull_request` run reads the base's root `chains.env`, which must carry
+  the same `MODEL_*` values as `.github/review-chains.env` (check C2,
+  reported in the PR's `## Measured`; why: umbrella D5).
 - D12 is S3b (SP-CODER-PROXY-OWN-CHAIN): until then the Coder calls
   `REPOACH_LLM_PROXY_BASE_URL`.
 
@@ -135,8 +135,7 @@ catches them):
 
 ## Behavior
 
-Until S3c merges, a checkout `chains.env` is ignored, with no
-deprecation line and no migration command.
+As the criteria below state.
 
 ## Architecture Impact
 
@@ -176,10 +175,11 @@ See the umbrella.
   `chain-status` load the review file.
   `tests/unit/test_chains_file_resolution.py`
 - [ ] AC3: absent file (D2), catch sites 1 and 2. The proxy entry exits 2
-  with the line naming the role, the path, `REPOACH_CHAINS_FILE` and
+  with the line naming the role, the path, the role's variable and
   `repoach chains-init --role <role>`;
   `chains-audit`, `chain-status`, `autopilot` and `regenerate-chains` do
-  the same, even with all three `MODEL_*` exported; no template or
+  the same, before any network call, even with all three `MODEL_*`
+  exported; no template or
   `DEFAULT` chain is loaded. With the review file present and the Coder
   file absent, a `coder` proxy entry exits 2 and loads no chain. No
   refusal creates a file.
@@ -188,7 +188,8 @@ See the umbrella.
   `resolve_chains_path`, so a role variable may name a new file.
   It writes the packaged template byte-for-byte to both roles' files, or to
   one with `--role`. With one selected file existing it exits 2 and writes
-  neither; with `--force` it backs each existing file up to `.bak`. Files
+  neither; with `--force` it backs each existing file up to `.bak`. A
+  git-tracked target exits 2, untouched. Files
   are `0600`, created directories `0700`. The template is reachable through
   `importlib.resources`. No other command calls `chains-init`.
   `tests/unit/test_chains_init_cmd.py`
@@ -240,7 +241,7 @@ See the umbrella.
   the host, the suite's outcome is unchanged.
 - [ ] AC11: isolation (D11). An unsafe file is one whose owner differs from
   the effective user (`os.geteuid` faked at the OS boundary) or that is
-  group- or world-writable. A resolved unsafe file raises `ChainsFileError`
+  group- or world-writable, symlinks followed. A resolved unsafe file raises `ChainsFileError`
   and is not parsed. The writers and `chains-init` (also with `--force`)
   refuse an existing unsafe target with exit 2 and leave it
   byte-identical.
