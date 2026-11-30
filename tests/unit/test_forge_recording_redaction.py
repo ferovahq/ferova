@@ -7308,6 +7308,67 @@ def test_a_mention_only_handle_equal_to_a_language_word_is_the_documented_residu
     )
 
 
+def _nested(depth: int, shape: str) -> object:
+    value: object = []
+    for _ in range(depth - 1):
+        value = [value] if shape == "list" else {"a": value}
+    return value
+
+
+def test_the_nesting_depth_of_a_decoded_value_is_measured_without_recursion() -> None:
+    """0.32 (h): scalar 0, empty container 1, every list and object one more; 50 000 levels do not recurse."""
+    limit = fixture_reading.MAX_JSON_NESTING
+    assert not fixture_reading.nests_past(1, 0)
+    assert not fixture_reading.nests_past("[[[", 0)
+    assert not fixture_reading.nests_past([], 1)
+    assert fixture_reading.nests_past([], 0)
+    assert not fixture_reading.nests_past({"a": [{"b": 1}]}, 3)
+    assert fixture_reading.nests_past({"a": [{"b": 1}]}, 2)
+    assert fixture_reading.nests_past({"x": 1, "y": [1, [2, [3]]]}, 3)
+    for shape in ("list", "dict"):
+        assert not fixture_reading.nests_past(_nested(limit, shape), limit)
+        assert fixture_reading.nests_past(_nested(limit + 1, shape), limit)
+        assert fixture_reading.nests_past(_nested(50_000, shape), limit)
+
+
+def test_a_text_nested_past_the_bound_is_text_on_an_interpreter_whose_decoder_has_no_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """0.32 (h): CPython 3.14's decoder reads 20 000 ``[`` as a value; the bound makes it text, as on 3.11 to 3.13.
+
+    The fake stands for that decoder at the boundary: it returns the nested value the real one
+    returns on 3.14, whatever the text.
+    """
+    limit = fixture_reading.MAX_JSON_NESTING
+
+    class _UnlimitedDecoder:
+        def __init__(self, value: object) -> None:
+            self.value = value
+
+        def raw_decode(self, text: str, idx: int = 0) -> tuple[object, int]:
+            return self.value, len(text)
+
+    for shape in ("list", "dict"):
+        too_deep = _nested(20000, shape)
+        at_the_bound = _nested(limit, shape)
+        with monkeypatch.context() as patched:
+            patched.setattr(
+                fixture_reading.json,
+                "JSONDecoder",
+                lambda value=too_deep: _UnlimitedDecoder(value),
+            )
+            assert fixture_reading.decode_json_values("[" * 20000 + "]" * 20000) is None
+        with monkeypatch.context() as patched:
+            patched.setattr(
+                fixture_reading.json,
+                "JSONDecoder",
+                lambda value=at_the_bound: _UnlimitedDecoder(value),
+            )
+            decoded = fixture_reading.decode_json_values("[]")
+            assert decoded is not None
+            assert decoded[0] is at_the_bound
+
+
 def test_the_recorder_never_raises_on_a_recording_nested_past_the_readers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

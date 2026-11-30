@@ -20,6 +20,14 @@ from . import protocol
 
 _log = get_logger(__name__)
 
+MAX_JSON_NESTING = 1000
+"""Deepest array or object nesting a recorded text may carry and still be read as JSON.
+
+The interpreter's own decoder limit is not a bound: CPython 3.11 stops at about 995 levels, 3.12
+and 3.13 at about 10 000 and 3.14 never stops, so the same 20 000 ``[`` decoded to a value on one
+interpreter and to text on another. A text nested past this constant is text everywhere.
+"""
+
 RECORDED_FIELDS: frozenset[str] = frozenset(
     {
         "a_mode",
@@ -204,13 +212,38 @@ def login_values(payload: object, path: str = "") -> list[tuple[str, str]]:
     return []
 
 
+def nests_past(value: object, limit: int) -> bool:
+    """Whether the arrays and objects of ``value`` nest deeper than ``limit``, measured without recursion.
+
+    Args:
+        value: A decoded JSON value.
+        limit: The deepest nesting allowed; a scalar is depth 0 and an empty array depth 1.
+
+    Returns:
+        ``True`` when some container sits at a depth past ``limit``.
+    """
+    pending: list[tuple[object, int]] = [(value, 0)]
+    while pending:
+        node, depth = pending.pop()
+        if isinstance(node, dict):
+            children: list[object] = list(node.values())
+        elif isinstance(node, list):
+            children = list(node)
+        else:
+            continue
+        if depth + 1 > limit:
+            return True
+        pending.extend((child, depth + 1) for child in children)
+    return False
+
+
 def decode_json_values(text: str) -> list[object] | None:
     """Decode every top-level JSON value of ``text``; ``None`` when it is not JSON (a diff, a log).
 
-    A text nested deeper than the interpreter can decode (thousands of
-    ``[`` in a comment body) is not JSON either: the decoder's
-    ``RecursionError`` is caught with its decode error (0.21, B3), so the
-    text is read as text and nothing raises.
+    A text nested deeper than :data:`MAX_JSON_NESTING` (thousands of ``[`` in a comment body)
+    is not JSON either, on every interpreter (0.32): the depth of each decoded value is measured
+    without recursion, and the decoder's own ``RecursionError`` is still caught with its decode
+    error (0.21, B3), so the text is read as text and nothing raises.
 
     Args:
         text: A recorded string, surrounding whitespace ignored.
@@ -226,6 +259,9 @@ def decode_json_values(text: str) -> list[object] | None:
     try:
         while pos < len(stripped):
             value, pos = decoder.raw_decode(stripped, pos)
+            if nests_past(value, MAX_JSON_NESTING):
+                _log.debug("forge.recording.not_json", error="nesting")
+                return None
             values.append(value)
             while pos < len(stripped) and stripped[pos].isspace():
                 pos += 1
