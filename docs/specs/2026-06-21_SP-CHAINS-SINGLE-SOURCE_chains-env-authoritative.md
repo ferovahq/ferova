@@ -21,6 +21,9 @@ constraints: {}
 
 ## Amended (0.3, 2026-11-30) by SP-CHAINS-PER-USER
 
+Version 0.2 (2026-11-29) was the first wording of this note, replaced by
+this one before any merge; 0.3 is the first amended version on `develop`.
+
 Pending: the design of SP-CHAINS-PER-USER is approved (owner decisions,
 2026-11-30); the umbrella and its four slice specs are `proposed` until
 each slice is implemented, and no code has changed yet. NG3 will be
@@ -43,12 +46,14 @@ once re-targeted:
 - G2 (bare `MODEL_*` keys only) is unchanged, for both chains.
 - `format:capability-chains` stays owned here.
 
-SP-CHAINS-PER-USER splits this change in two. Its slice S3
+Two of the four slices of SP-CHAINS-PER-USER touch this spec. Slice S3
 (SP-USER-CHAINS-FILE-RESOLVER, AC8a) re-targets
 `tests/unit/test_chains_single_source.py` as its D9 states, because the
 resolver stops reading the root `chains.env` in S3, while the file is
-still tracked. Its slice S4 (SP-CHAINS-ENV-LEAVES-THE-REPO) only
-untracks `chains.env` and, in the same PR, drops it from `owns.code`.
+still tracked. Slice S4 (SP-CHAINS-ENV-LEAVES-THE-REPO) untracks
+`chains.env` and, in the same PR, drops it from `owns.code`; its other
+changes (the Coder jail, the `test_routing_*` pins, the docs) do not touch
+this spec.
 
 ## Intent
 End the `chains.env` ↔ `.env` drift on the four capability chains

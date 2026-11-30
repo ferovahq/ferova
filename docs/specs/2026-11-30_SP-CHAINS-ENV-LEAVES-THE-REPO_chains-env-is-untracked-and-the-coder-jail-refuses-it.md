@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-ENV-LEAVES-THE-REPO
 title: chains.env leaves the repository, the Coder jail refuses the new chain file names, and the docs name the user chains file
-version: 0.4
+version: 0.5
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -24,20 +24,28 @@ constraints: {}
 
 ## Intent
 
+Amended (0.5, 2026-11-30, review findings): S4 also drops the root
+`chains.env` entry of `.github/affected-jobs.toml`, which S2 keeps (AC7d),
+and its Interface lists everything it carries.
+
 Slice S4 of SP-CHAINS-PER-USER, the last one (the umbrella holds the
-facts F1–F17, the full decisions and the rationale; this spec restates
+facts F1–F18, the full decisions and the rationale; this spec restates
 only what S4 implements). `git rm chains.env` removes the tracked root
 file: the template that shows a user how to compose a chain already
 exists since S3 (`src/repoach/llm_proxy/config/chains.example.env`,
 never read as a chain), and nothing reads `chains.env` any more. The
 checkout stops carrying a chain, `/chains.env` is ignored, the Coder jail
-refuses the new names, and the docs and docstrings name the user chains
-file. After S4, two users with different chains pull `develop` and see
+refuses the new names, the root `chains.env` entry leaves
+`.github/affected-jobs.toml`, and the docs and docstrings name the user
+chains file. After S4, two users with different chains pull `develop` and see
 no diff.
 
 ## Context
 
 - F10: `.gitignore` ignores `chains.env.bak` and not `chains.env`.
+- F12: `.github/affected-jobs.toml` lists `chains.env` among the suite's
+  trigger prefixes; S2 kept the entry, since root-file tests were still
+  pinned.
 - F13: the Coder jail refuses the exact basename `chains.env` at any
   depth, plus the `.github/` prefix.
 - S3 has merged: nothing reads a root `chains.env` any more, the
@@ -59,7 +67,8 @@ wording is normative):
   `migrate-config` the pull succeeds (S3, AC6b).
 - D10: `is_path_allowed` also refuses the basenames
   `chains.example.env` and `coder-chains.env`. `chains.env` stays refused.
-- From the slice list: a one-time verification step in the S4 PR, not a
+- From the slice list: `.github/affected-jobs.toml` drops the root
+  `chains.env` entry (F12). A one-time verification step in the S4 PR, not a
   test: at S4's base the PR compares the `MODEL_*` values of the template
   and of `.github/review-chains.env`, reports the comparison in its
   `## Measured`, and fixes any drift in the CI file within S4. No test
@@ -71,7 +80,9 @@ wording is normative):
 ## Goals
 
 - G6 in part: `chains.env` is untracked and ignored (the move of a
-  checkout copy is S3's), G7 of the umbrella; G8 for the pins of AC8b.
+  checkout copy is S3's).
+- G7: the docs and docstrings name the user chains file.
+- G8 for the pins of AC8b.
 
 ## Non-Goals
 
@@ -84,8 +95,12 @@ wording is normative):
 
 ## Interface
 
-`chains.env` (removed from the index), `.gitignore` (`/chains.env`), and
-`is_path_allowed` in `src/repoach/review/coder_loop.py`. The template
+`chains.env` (removed from the index), `.gitignore` (`/chains.env`),
+`.github/affected-jobs.toml` (the root `chains.env` entry),
+`is_path_allowed` in `src/repoach/review/coder_loop.py`, the `test_routing_*`
+pins of AC8b, the docs and docstrings that name `chains.env` (the
+consumers listed in the umbrella's Context, G7), and the front matter of
+SP-CHAINS-SINGLE-SOURCE (`owns.code` drops `chains.env`). The template
 `src/repoach/llm_proxy/config/chains.example.env` belongs to S3.
 
 ## Behavior
@@ -121,8 +136,9 @@ N/A: a file move and a jail rule.
 ## Acceptance Criteria
 
 - [ ] AC7d: repository facts, the checkout. `git ls-files chains.env` is
-  empty, `git check-ignore -q chains.env` succeeds, and the template is
-  still tracked. The test does not compare the template with any other
+  empty, `git check-ignore -q chains.env` succeeds, the template is
+  still tracked, and `.github/affected-jobs.toml` has no root `chains.env`
+  entry. The test does not compare the template with any other
   chain file; that comparison is the one-time verification of the
   Decisions, reported in the PR.
   `tests/unit/test_chains_per_user_tracking.py`

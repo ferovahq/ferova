@@ -1,7 +1,7 @@
 ---
 id: SP-CI-JOBS-READ-CI-CHAINS
 title: The review and Coder jobs read the CI user's chains from .github through the role variables
-version: 0.2
+version: 0.3
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -13,6 +13,7 @@ owns:
 
 depends_on:
   - SP-CI-USER-CHAINS-FILES
+  - SP-JOB-PROXY-IS-PRIVATE-TO-ITS-JOB
 provides_to: []
 
 constraints: {}
@@ -22,13 +23,18 @@ constraints: {}
 
 ## Intent
 
+Amended (0.3, 2026-11-30, review findings): the Coder URL export of
+`job_proxy.sh` is split between S2 and S3 (transition below), and the root
+`chains.env` entry of `affected-jobs.toml` stays until S4.
+
 Slice S2 of SP-CHAINS-PER-USER (the umbrella holds the facts, the full
 decisions and the rationale). `auto-review.yml` switches the review job
 to `.github/review-chains.env` and the Coder job to the base ref's
-`.github/coder-chains.env`, each through its role variable, and
-`.github/affected-jobs.toml` lists both files. A PR cannot change the
-chain that reviews or fixes it. This slice edits `.github/workflows/`:
-it needs the owner's approval.
+`.github/coder-chains.env`, each through its role variable,
+`.github/affected-jobs.toml` lists both files, and `scripts/job_proxy.sh`
+gains one transitional export. A PR cannot change the chain that reviews
+or fixes it. This slice edits `.github/workflows/`: it needs the owner's
+approval.
 
 ## Context
 
@@ -39,12 +45,17 @@ it needs the owner's approval.
   `git show`.
 - F12: `.github/affected-jobs.toml` lists `chains.env` among the suite's
   trigger prefixes.
+- F18: both jobs run `job_proxy.sh` from a copy embedded in
+  `auto-review.yml`, byte-identical to `scripts/job_proxy.sh`; a run uses
+  the workflow file of its event (the merged PR's for `pull_request`, the
+  default branch's for comment and review events).
 - The role variables are inert until S3 (nothing reads them), so S2
   keeps the `source` of the job's own chain file; S3 removes it.
 
 ## Decisions
 
-Verbatim from D5 of SP-CHAINS-PER-USER:
+Digest of D5 and D12 of SP-CHAINS-PER-USER (the umbrella's wording is
+normative):
 
 - The review job's proxy-start step sets
   `REPOACH_CHAINS_FILE: ${{ github.workspace }}/.github/review-chains.env`
@@ -70,7 +81,18 @@ Verbatim from D5 of SP-CHAINS-PER-USER:
   environment; the role variables are inert until then. S3 removes both
   `source` steps (owner decision, 2026-11-30).
 - From the slice list: `.github/affected-jobs.toml` lists both CI chain
-  files.
+  files and keeps its root `chains.env` entry. The suite's root-file tests
+  are re-targeted only in S4 (AC8b), which drops the entry (AC7d), so a
+  PR that edits only `chains.env` still runs the suite until then.
+- Transition of the Coder URL (D12). `scripts/job_proxy.sh start` and its
+  two embedded copies (F18) export `REPOACH_CODER_LLM_PROXY_BASE_URL`
+  beside `REPOACH_LLM_PROXY_BASE_URL`, with the same URL, when
+  `REPOACH_PROXY_CHAIN_ROLE=coder`; the review role is unchanged. Nothing
+  reads the new variable until S3, so S2 is inert, and base already exports
+  it when S3's own CI runs, whichever workflow file that run uses. S3
+  consumes it and drops the old export for the `coder` role. A branch cut
+  before S3 fails its Coder job loudly until it merges `develop`; the S3 PR
+  body says so. Nothing falls back.
 
 ## Goals
 
@@ -81,11 +103,13 @@ Verbatim from D5 of SP-CHAINS-PER-USER:
   `.github/workflows/`. A `source` of the job's own `.github/` chain
   file is expected in S2 and is removed in S3 (AC13 of
   SP-USER-CHAINS-FILE-RESOLVER).
+- G3: base exports the Coder URL variable before S3 consumes it.
 
 ## Non-Goals
 
 - NG1: no change to which ref each job checks out (NG3 of the umbrella).
-- NG2: no code change; the resolver and the `coder` proxy are S3.
+- NG2: no Python change; the resolver and the `coder` proxy are S3.
+  `job_proxy.sh` changes only by the transitional export.
 
 ## Assumptions
 
@@ -93,13 +117,10 @@ Verbatim from D5 of SP-CHAINS-PER-USER:
 
 ## Interface
 
-Workflow steps and the `affected-jobs.toml` prefixes only.
-`job_proxy.sh` exporting `REPOACH_CODER_LLM_PROXY_BASE_URL` is S3 (D12),
-and it lands in the same S3 PR as `require_coder_llm_proxy_base_url`:
-the Coder job runs the base ref's scripts, so a PR that switched the
-Coder to the new setting without the export would be refused by its own
-CI. Until then `job_proxy.sh` exports only
-`REPOACH_LLM_PROXY_BASE_URL`, and S2 changes neither.
+Workflow steps, the `affected-jobs.toml` prefixes, and `job_proxy.sh`
+with its two embedded copies: for the `coder` role it exports
+`REPOACH_CODER_LLM_PROXY_BASE_URL` and `REPOACH_LLM_PROXY_BASE_URL`. The
+Coder setting `require_coder_llm_proxy_base_url` is S3 (D12).
 
 ## Behavior
 
@@ -114,6 +135,7 @@ proxy with the `coder` role on it.
 
 - A PR that edits `.github/coder-chains.env` does not change the chain
   that fixes it: the job reads the base ref.
+- A PR that edits only the root `chains.env` still triggers the suite.
 
 ### Failure scenarios
 
@@ -122,7 +144,9 @@ proxy with the `coder` role on it.
 
 ## Architecture Impact
 
-- Adds dependency: SP-CI-JOBS-READ-CI-CHAINS -> SP-CI-USER-CHAINS-FILES.
+- Adds dependency: SP-CI-JOBS-READ-CI-CHAINS -> SP-CI-USER-CHAINS-FILES
+  (ordering) and SP-JOB-PROXY-IS-PRIVATE-TO-ITS-JOB (it owns
+  `scripts/job_proxy.sh`).
 - New / changed coupling, cycles, or shared state: none.
 
 ## Diagram
@@ -143,9 +167,17 @@ N/A: workflow steps.
   `chains.env`. The ban is on those two exact paths (the root path or the
   exact basename as a whole path component), not on a substring:
   `coder-chains.env` contains `chains.env` and is the file the Coder job
-  uses. `.github/affected-jobs.toml` lists both CI chain files and not
-  the root `chains.env` entry.
+  uses. `.github/affected-jobs.toml` lists both CI chain files and still
+  lists the root `chains.env` entry (S4 drops it).
   `tests/unit/test_chains_per_user_workflow.py`
+- [ ] AC7f: the transitional export (D12). `job_proxy.sh start` with
+  `REPOACH_PROXY_CHAIN_ROLE=coder` exports `REPOACH_CODER_LLM_PROXY_BASE_URL`
+  and `REPOACH_LLM_PROXY_BASE_URL`, one URL; with the role unset or
+  `review` only the second. The two embedded copies stay byte-identical
+  to the script (`tests/unit/test_job_proxy_workflow_wiring.py` green).
+  S3 re-targets the coder-role assertion to the absence of the second
+  (AC12 of SP-USER-CHAINS-FILE-RESOLVER).
+  `tests/unit/test_job_proxy_coder_url_export.py`
 
 ## Open Questions
 

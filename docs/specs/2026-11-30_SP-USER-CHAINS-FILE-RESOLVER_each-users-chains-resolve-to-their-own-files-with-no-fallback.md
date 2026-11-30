@@ -1,7 +1,7 @@
 ---
 id: SP-USER-CHAINS-FILE-RESOLVER
 title: Each user's review and Coder chains resolve to files outside the repository, composed by hand or by chains-init, with no fallback
-version: 0.4
+version: 0.5
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -20,6 +20,7 @@ depends_on:
   - SP-CHAINPILOT-APPLY-WRITE
   - SP-MFC-GENERATE
   - SP-SUITE-HOST-ISOLATION
+  - SP-JOB-PROXY-IS-PRIVATE-TO-ITS-JOB
 provides_to: []
 
 constraints: {}
@@ -29,9 +30,11 @@ constraints: {}
 
 ## Intent
 
+Amended (0.5, 2026-11-30): the Coder URL export is two-step (D12).
+
 Slice S3 of SP-CHAINS-PER-USER, the code slice. The umbrella holds the
-facts F1–F17, the full text of D1–D12, the Interface and the rationale;
-it is normative, and this spec restates only what S3 implements. After
+facts F1–F18, the full text of D1–D12, the Interface and the rationale
+and is normative; this spec restates only what S3 implements. After
 S3 each user owns a review chain and a Coder chain, each in a file outside
 every checkout, resolved per role. A missing file is refused loudly
 (exit 2) and nothing stands in for it. S3 also creates the packaged
@@ -48,8 +51,9 @@ Digest of the umbrella decisions this slice implements:
   A variable must be absolute. `resolve_chains_path` (no existence test)
   is split from `resolve_chains_file` (loading); which function raises
   for each source is AC2. Precedence `.env` < `$FCC_ENV_FILE` < user
-  chains file < `os.environ`. Only the proxy entry reads `$REPOACH_PROXY_CHAIN_ROLE` (unset = review);
-  every CLI command passes its own role through `settings_for_role`.
+  chains file < `os.environ`. Only the proxy entry and `job_proxy.sh` read
+  `$REPOACH_PROXY_CHAIN_ROLE` (unset = review); every CLI command passes
+  its own role through `settings_for_role`.
 - D2: no fallback of any kind; the proxy, the four chain commands and
   `repoach review fix` exit 2 with one line naming the role, the path,
   the variable and `repoach chains-init --role <role>`.
@@ -63,14 +67,12 @@ Digest of the umbrella decisions this slice implements:
 - D6: the writers take `--role`, default to the user file, and refuse an
   absent, tracked, template or foreign-owned target.
 - D7: `migrate-config` gains `migrate_chains` (review role only) and the
-  deprecation line. It runs no git: a moved or removed tracked
-  `chains.env` leaves an unstaged ` D chains.env`, and the pull of S4
-  succeeds (AC6b).
+  deprecation line. It runs no git (AC6b).
 - D8, D9, D11: the `doctor` lines, the re-targets that do not depend on
-  the rename, and the refusal of a file owned by another user or writable
-  by group or others.
+  the rename, the foreign-owner and group/world-writable refusal.
 - D12: the Coder's own proxy: `coder_llm_proxy_base_url`, `chain_role` in
-  `/health`, the `job_proxy.sh` export, the `coder` unit.
+  `/health`, the `job_proxy.sh` export (S2 added the Coder variable; S3
+  drops the old one for the `coder` role), the `coder` unit.
   `require_gateway_chain_role` (umbrella Interface) refuses a gateway whose
   `chain_role` differs or is missing, for every review-side client (the
   Developer included) and for the Coder.
@@ -79,7 +81,8 @@ Also in S3: `tests/conftest.py::_hermetic_xdg_dirs` deletes
 `REPOACH_CHAINS_FILE`, `REPOACH_CODER_CHAINS_FILE`,
 `REPOACH_PROXY_CHAIN_ROLE` and `REPOACH_CODER_LLM_PROXY_BASE_URL`;
 `RestartPreventExitStatus=2` on both proxy units. The PR body tells users
-to run `repoach migrate-config` before pulling S4.
+to run `repoach migrate-config` before pulling S4, and branches cut before
+S3 to merge `develop` (their Coder job fails loudly until then).
 
 ## Goals
 
@@ -103,18 +106,18 @@ As the umbrella's Interface: the resolver functions and
 `settings_for_role` in `src/repoach/llm_proxy/config/settings.py`,
 `require_gateway_chain_role` in `agent_engine/adapters.py`,
 `core.config.coder_llm_proxy_base_url`, the CLI changes, the `coder`
-unit, the template, and `.github/workflows/auto-review.yml` (D5).
+unit, the template, `scripts/job_proxy.sh`, and
+`.github/workflows/auto-review.yml` (D5).
 
 ## Behavior
 
-As the umbrella's Behavior (nominal, edge cases, failure scenarios).
+As the umbrella's Behavior.
 
 ## Architecture Impact
 
-- Adds dependency: SP-USER-CHAINS-FILE-RESOLVER -> SP-CHAINS-SINGLE-SOURCE,
-  SP-UNIVERSAL-INSTALL, SP-CHAINPILOT-APPLY-WRITE, SP-MFC-GENERATE,
-  SP-SUITE-HOST-ISOLATION (as in the umbrella) and
-  SP-CI-JOBS-READ-CI-CHAINS (ordering).
+- Adds dependency: SP-USER-CHAINS-FILE-RESOLVER -> each spec of its
+  `depends_on`: the umbrella's edges, SP-CI-JOBS-READ-CI-CHAINS (ordering)
+  and SP-JOB-PROXY-IS-PRIVATE-TO-ITS-JOB (`job_proxy.sh`).
 - New / changed coupling: `settings.py` gains the resolver, no new
   module, no new import edge.
 
@@ -223,7 +226,8 @@ See the umbrella.
   the Developer) raises against `coder`. All three raise when `/health`
   lacks `chain_role`, and none when the role matches. `job_proxy.sh start`
   with `REPOACH_PROXY_CHAIN_ROLE=coder` exports
-  `REPOACH_CODER_LLM_PROXY_BASE_URL` and not `REPOACH_LLM_PROXY_BASE_URL`.
+  `REPOACH_CODER_LLM_PROXY_BASE_URL` and not `REPOACH_LLM_PROXY_BASE_URL`;
+  the S2 test of that export (AC7f) is re-targeted to the same absence.
   `tests/unit/test_coder_chain_role.py`
 - [ ] AC13: no `source` of a chain file remains under
   `.github/workflows/` (D5); the review job still sets

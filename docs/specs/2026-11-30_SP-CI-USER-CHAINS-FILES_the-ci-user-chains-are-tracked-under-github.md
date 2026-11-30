@@ -1,7 +1,7 @@
 ---
 id: SP-CI-USER-CHAINS-FILES
 title: The CI user's review chain and Coder chain are tracked under .github, beside the root chains.env
-version: 0.1
+version: 0.2
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -24,7 +24,10 @@ constraints: {}
 
 ## Intent
 
-Slice S1 of SP-CHAINS-PER-USER (the umbrella holds the facts F1–F17, the
+Amended (0.2, 2026-11-30, review findings): the decisions below are a
+digest of D5, not a verbatim copy; the facts now run to F18.
+
+Slice S1 of SP-CHAINS-PER-USER (the umbrella holds the facts F1–F18, the
 decisions D1–D12 and the rationale; this spec restates only what S1
 implements). repoach's own CI is one more user, with two chains of its
 own: a review chain and a Coder chain, tracked under `.github/`. Both
@@ -44,7 +47,7 @@ files first. S1 adds them and changes nothing else: no workflow, no code.
 
 ## Decisions
 
-Verbatim from D5 of SP-CHAINS-PER-USER:
+Digest of D5 of SP-CHAINS-PER-USER (the umbrella's wording is normative):
 
 - *CI review chain.* `.github/review-chains.env` is the chain the CI user
   reviews with. Its initial content is today's `chains.env`, with a

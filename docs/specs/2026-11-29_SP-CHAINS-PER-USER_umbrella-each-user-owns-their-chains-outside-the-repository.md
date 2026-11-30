@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-PER-USER
 title: Umbrella — each user owns their capability chains in a file outside the repository
-version: 0.7
+version: 0.8
 status: proposed
 author: jfaye
 created: 2026-11-29
@@ -23,9 +23,21 @@ constraints: {}
 
 # Umbrella — each user owns their capability chains in a file outside the repository
 
+Amendment (0.8, 2026-11-30, review findings): the Coder URL export of
+`scripts/job_proxy.sh` moves in two steps, so that each merge keeps its own
+CI green whichever copy of the workflow runs (F18, D12): S2 exports
+`REPOACH_CODER_LLM_PROXY_BASE_URL` beside the old variable for the `coder`
+role (new AC7f), S3 consumes it and drops the old export, and a branch cut
+before S3 fails its Coder job loudly until it merges `develop`. S2 keeps the
+root `chains.env` entry of `affected-jobs.toml` and S4 drops it (AC7b, AC7d),
+because the suite's root-file tests are re-targeted only in S4. The role
+variable has two readers, the Python proxy entry and `job_proxy.sh` (D1). S4
+lists all it carries. The slice specs say "Digest of D5", not "Verbatim".
+
 Amendment (0.7, 2026-11-30, review findings): the role of a command is
-explicit. Only the proxy entry reads `$REPOACH_PROXY_CHAIN_ROLE`; every CLI
-command that builds proxy `Settings` passes its own role through
+explicit. Among the Python entry points only the proxy entry reads
+`$REPOACH_PROXY_CHAIN_ROLE`; every CLI command that builds proxy
+`Settings` passes its own role through
 `settings_for_role`, so an exported value never makes a command read the
 other role's file (D1, Interface, AC2 and AC3 of S3). The `chain_role`
 check of D12 has one home, `require_gateway_chain_role` in
@@ -69,7 +81,7 @@ acceptance criteria of 0.3 land in exactly one slice, with their wording
 (mapping in Delivery slices); AC7 and AC8 span several slices and are
 split by sentence into lettered criteria. The slice specs stay short on
 purpose: the review tooling reads only the first 12 000 characters of a
-spec (`planner.py`, `spec.py`), so the facts F1–F17 and the full decisions
+spec (`planner.py`, `spec.py`), so the facts F1–F18 and the full decisions
 D1–D12 live here, and each slice restates only what it implements and
 stays under that cap (AC4). This umbrella owns no code and is never
 planned, so its own length is not capped.
@@ -119,6 +131,7 @@ Measured at `e24bd88` (`origin/develop`, 2026-11-29).
 | F15 | `repoach migrate-config` already moves legacy checkout state (`.env`, `data/repoach.db`) to the XDG locations. It supports `--dry-run`, and `MigrationRefusedError` (exit 2) refuses any step that would lose or overwrite state. | `src/repoach/cli/migrate_cmds.py:59`, `:90`, `:219`, `:277-298` |
 | F16 | `paths.is_tracked(root, path)` wraps `git ls-files --error-unmatch`. | `src/repoach/core/paths.py:445-471` |
 | F17 | The deployed proxy unit runs with `WorkingDirectory=@REPOACH_HOME@` and `Restart=on-failure`. The chainpilot unit runs `repoach regenerate-chains` from the same directory. | `deploy/systemd/repoach-llm-proxy.service`, `deploy/systemd/repoach-chainpilot.service` |
+| F18 | `job_proxy.sh` runs from a copy embedded in each of the two jobs, byte-identical to `scripts/job_proxy.sh`, because the checkout may predate the script. A run uses the workflow file of its event: the merged PR's for `pull_request`, the default branch's for `issue_comment` and review events. | `auto-review.yml:253-259`, `:837-843`, `tests/unit/test_job_proxy_workflow_wiring.py` |
 
 Consumers of the name `chains.env` outside `docs/specs/` and `docs/plans/`
 (`grep -rln "chains.env"` at `e24bd88`):
@@ -174,8 +187,10 @@ working directory without naming it: `scripts/job_proxy.sh:135`
 
   The two roles never cross: a `coder` proxy never reads the review
   file, and a `review` proxy never reads the Coder file. Who chooses
-  the role: only the proxy entry reads `$REPOACH_PROXY_CHAIN_ROLE`. Every
-  CLI command that builds proxy `Settings` names its role itself and
+  the role: of the Python entry points only the proxy entry reads
+  `$REPOACH_PROXY_CHAIN_ROLE`; `scripts/job_proxy.sh` reads it too, to pick
+  the URL it exports (D12). Every CLI command that builds proxy
+  `Settings` names its role itself and
   ignores that variable: `chains-audit` and `chain-status` use `review`,
   `autopilot` and `regenerate-chains` use their `--role` (default
   `review`), all through `settings_for_role(role)` (Interface). A value
@@ -474,6 +489,15 @@ working directory without naming it: `scripts/job_proxy.sh:135`
   - `scripts/job_proxy.sh start` exports
     `REPOACH_CODER_LLM_PROXY_BASE_URL` instead of
     `REPOACH_LLM_PROXY_BASE_URL` when `REPOACH_PROXY_CHAIN_ROLE=coder`.
+    It lands in two steps, because the `job_proxy.sh` copy a Coder job
+    runs is chosen by the event and may be the base's, not the PR's
+    (F18). S2 exports both variables for the `coder` role (the review
+    role is unchanged), which nothing reads yet, so base holds the export
+    before S3's own CI runs. S3 switches the Coder to the new variable and drops the old
+    export for the `coder` role. A branch cut before S3, whose Coder
+    still reads `REPOACH_LLM_PROXY_BASE_URL`, fails its Coder job loudly
+    until it merges `develop`; the S3 PR body says so. Nothing falls
+    back.
   - `deploy/systemd/` gains `repoach-llm-proxy-coder.service`, the same
     unit with `REPOACH_PROXY_CHAIN_ROLE=coder`, its own port and
     `RestartPreventExitStatus=2`.
@@ -752,16 +776,19 @@ carries exactly the selectors of the slice it implements.
   `.github/review-chains.env` through `REPOACH_CHAINS_FILE`, and the Coder
   job to the base ref's `.github/coder-chains.env` through
   `REPOACH_PROXY_CHAIN_ROLE=coder` and `REPOACH_CODER_CHAINS_FILE` (D5),
-  each still sourced into the environment until S3, plus
-  `.github/affected-jobs.toml` (both files listed). Needs the owner's
-  approval (workflow change).
+  each still sourced into the environment until S3; the same PR makes
+  `scripts/job_proxy.sh` (and its two embedded copies, F18) export
+  `REPOACH_CODER_LLM_PROXY_BASE_URL` beside the old variable for the
+  `coder` role (D12), and lists both files in `.github/affected-jobs.toml`
+  while keeping its root `chains.env` entry, which S4 drops. Needs the
+  owner's approval (workflow change).
 - S3 — per-role resolver with the role explicit at the CLI
   (`settings_for_role`), fail-loud with no substitute, ownership and
   mode checks (D11), `chains-init` for both roles, writer defaults and
   `--role` with the tracked, template and foreign-owner refusals,
   `migrate_chains`, deprecation line, `doctor` lines, the Coder's own
   proxy (D12: core setting, `chain_role` in `/health` and its client check
-  `require_gateway_chain_role`, `job_proxy.sh` export, `coder` unit), conftest `delenv`, `RestartPreventExitStatus=2`
+  `require_gateway_chain_role`, `job_proxy.sh` dropping the old export for the `coder` role, `coder` unit), conftest `delenv`, `RestartPreventExitStatus=2`
   on both units, and the D9 re-targets that do not depend on the rename
   (including `test_job_proxy_collision.py`). S3 also creates and owns the
   template `src/repoach/llm_proxy/config/chains.example.env`, a copy of
@@ -773,8 +800,10 @@ carries exactly the selectors of the slice it implements.
   but is no longer read; the PR body tells users to run
   `repoach migrate-config` before pulling S4, and `repoach chains-init
   --role coder` (or to write `coder-chains.env` by hand) before running
-  the Coder locally.
-- S4 — `git rm chains.env`, `/chains.env` in `.gitignore`, Coder jail
+  the Coder locally, and tells branches cut before S3 to merge `develop`
+  (D12).
+- S4 — `git rm chains.env`, `/chains.env` in `.gitignore`, the root
+  `chains.env` entry out of `.github/affected-jobs.toml` (F12), Coder jail
   (D10), `test_routing_*` re-targets (over the template and the two CI
   chain files), docs and docstrings (G7). A one-time verification in the
   PR, not a test: at S4's base the template and
@@ -787,13 +816,13 @@ carries exactly the selectors of the slice it implements.
 | Slice | Spec | Owns (code) | Criteria of 0.3 it carries |
 |-------|------|-------------|----------------------------|
 | S1 | SP-CI-USER-CHAINS-FILES | `.github/review-chains.env`, `.github/coder-chains.env` | AC7a (the CI chain files are tracked and parse) |
-| S2 | SP-CI-JOBS-READ-CI-CHAINS | none (the workflow is frontier) | AC7b (workflow steps and `affected-jobs.toml`) |
+| S2 | SP-CI-JOBS-READ-CI-CHAINS | none (the workflow is frontier; `scripts/job_proxy.sh` belongs to SP-JOB-PROXY-IS-PRIVATE-TO-ITS-JOB) | AC7b (workflow steps and `affected-jobs.toml`); added in 0.8: AC7f (the transitional Coder URL export) |
 | S3 | SP-USER-CHAINS-FILE-RESOLVER | `deploy/systemd/repoach-llm-proxy-coder.service`, `src/repoach/llm_proxy/config/chains.example.env` | AC1, AC2, AC3, AC4, AC5, AC6, AC7c (`.env.example`), AC8a (seven re-targeted pins), AC9, AC10, AC11, AC12; added in 0.5: AC6b (migration while `chains.env` is tracked), AC7e (the template), AC13 (no `source` step in the workflow) |
-| S4 | SP-CHAINS-ENV-LEAVES-THE-REPO | none (it removes `chains.env`; `.gitignore` and the jail are frontier or shared) | AC7d (`chains.env` untracked and ignored, template still tracked), AC8b (three re-targeted pins) |
+| S4 | SP-CHAINS-ENV-LEAVES-THE-REPO | none (it removes `chains.env`; `.gitignore` and the jail are frontier or shared) | AC7d (`chains.env` untracked and ignored, template still tracked, no root `chains.env` entry in `affected-jobs.toml`), AC8b (three re-targeted pins) |
 
 No slice spec owns a test file (the original spec owned none, and an
 owned test importing source would add import edges). The 19 selectors of
-0.3 are all carried (0.5 adds three to S3, listed in the table): AC7's single
+0.3 are all carried (0.5 adds three to S3 and 0.8 one to S2, listed in the table): AC7's single
 `test_chains_per_user_tracking.py` is split into three files, one per
 slice that owns a part of it (S1, S2, S4), because a file belongs to at
 most one spec. AC9 named the same file as AC3, so S3 counts it once.
@@ -806,6 +835,8 @@ most one spec. AC9 named the same file as AC3, so S3 counts it once.
   each is stated in that slice's Architecture Impact:
   - S1, SP-CI-USER-CHAINS-FILES -> SP-CHAINS-SINGLE-SOURCE (it consumes
     `format:capability-chains`).
+  - S2, SP-CI-JOBS-READ-CI-CHAINS -> SP-JOB-PROXY-IS-PRIVATE-TO-ITS-JOB
+    (it owns `scripts/job_proxy.sh`, whose export S2 extends, D12).
   - S3, SP-USER-CHAINS-FILE-RESOLVER -> SP-CHAINS-SINGLE-SOURCE (it
     consumes `format:capability-chains` and, with S4, supersedes that
     spec's NG3), SP-UNIVERSAL-INSTALL (`user_config_dir`, `is_tracked`,
@@ -813,7 +844,8 @@ most one spec. AC9 named the same file as AC3, so S3 counts it once.
     `core.config.Settings` gateway fields that D12 extends with
     `coder_llm_proxy_base_url`), SP-CHAINPILOT-APPLY-WRITE and
     SP-MFC-GENERATE (it redirects their write target at the CLI; their
-    contracts are unchanged), and SP-SUITE-HOST-ISOLATION. That spec makes
+    contracts are unchanged), SP-JOB-PROXY-IS-PRIVATE-TO-ITS-JOB (it drops
+    the old `job_proxy.sh` export, D12), and SP-SUITE-HOST-ISOLATION. That spec makes
     the suite independent of host facts, and its context cites the
     tracked chain heads (#321). After S3 the suite reads no user's chains
     at all: XDG is already isolated (F14) and `REPOACH_CHAINS_FILE` is
@@ -843,7 +875,7 @@ most one spec. AC9 named the same file as AC3, so S3 counts it once.
 
 ```mermaid
 flowchart TD
-    O[REPOACH_PROXY_CHAIN_ROLE, proxy entry only] -->|review or coder| R[resolve_chains_file role]
+    O[REPOACH_PROXY_CHAIN_ROLE, read by the proxy entry] -->|review or coder| R[resolve_chains_file role]
     CL[chains-audit, chain-status: review; writers: --role] -->|settings_for_role| R
     A[REPOACH_CHAINS_FILE absolute] -->|review, set| R
     AC[REPOACH_CODER_CHAINS_FILE absolute] -->|coder, set| R
@@ -876,7 +908,8 @@ flowchart TD
   another slice.
 - [ ] AC3 (end state, written beside this line by the verifier after S4):
   `git ls-files chains.env` is empty; `git check-ignore -q chains.env`
-  succeeds; no `source chains.env` remains under `.github/workflows/`;
+  succeeds; no `source chains.env` remains under `.github/workflows/` and
+  `.github/affected-jobs.toml` has no root `chains.env` entry;
   `scripts/ci_local.sh` is green.
 - [ ] AC4: every slice spec is at most 12 000 characters (`wc -m`), so the
   review tooling reads its last acceptance criterion; a slice that grows
