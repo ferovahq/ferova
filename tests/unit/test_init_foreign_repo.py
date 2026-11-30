@@ -23,7 +23,7 @@ from typer.testing import CliRunner
 from repoach.cli.main import app
 from repoach.core.resources import spec_template_path
 
-YOOB_ORIGIN = "git@gitlab.com:group/project.git"
+FOREIGN_ORIGIN = "git@gitlab.com:group/project.git"
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -121,7 +121,7 @@ def yoob_layout(tmp_path: Path) -> Path:
     _git(tmp_path, "clone", "-q", "--bare", str(seed), str(bare))
     clone = tmp_path / "project"
     _git(tmp_path, "clone", "-q", str(bare), str(clone))
-    _git(clone, "remote", "set-url", "origin", YOOB_ORIGIN)
+    _git(clone, "remote", "set-url", "origin", FOREIGN_ORIGIN)
     _git(clone, "config", "core.hooksPath", "scripts/hooks")
     (clone / ".env").write_text("YOOB_SECRET=keep-me\n", encoding="utf-8")
     return clone
