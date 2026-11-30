@@ -1,7 +1,7 @@
 ---
 id: SP-RECORDER-REDACTS-BY-CLASS
 title: The forge recorder replaces every login by its class word, drops names and avatars, makes user ids synthetic at record time, and refuses a fixture it cannot classify
-version: 0.31
+version: 0.32
 status: approved
 author: agent
 created: 2026-11-18
@@ -2047,6 +2047,41 @@ fresh interpreter, no marker on stderr),
 `test_the_recorder_log_policy_names_each_field_by_class_and_puts_the_old_one_back`,
 `test_the_live_script_is_the_command_line_of_the_pipeline` (its allowed
 names follow).
+
+Amendment (0.32, 2026-11-30): review round 14 of PR #319 at `397b693`.
+
+(a) **D3, the deny-list file is read without its byte order mark.** The
+reader decoded the file as `utf-8`, so a byte order mark an editor wrote
+stayed on line 1 (`strip()` keeps U+FEFF): the first entry never matched,
+and the recorder wrote a fixture the deny-list should refuse, or a
+first-line comment became a one-character entry. `_read_entries` now
+decodes it as `utf-8-sig`; a file that is no UTF-8 is still refused
+`not UTF-8`. Test:
+`test_a_bom_in_the_denylist_file_does_not_disable_the_first_entry`.
+
+(b) **The live recorder refuses an `--args` or `--kwargs` that is no
+JSON.** `main()` decoded both inside the call of `record_live`, and no
+clause caught `json.JSONDecodeError`: a traceback and exit 1. Both are now
+decoded before any forge call, and a malformed one is exit 2 with one
+stderr line, `<flag> is not JSON (<decoder message> at line <l> column
+<c>)`, never the text. The check that every class `main` catches is one
+`record_live` documents reads the clauses of the `try` that calls
+`record_live` only. Test: `test_recorder_exits_2_on_malformed_args_json`.
+
+(c) **D3, the token shapes are a named tuple.** `fixture_judge` built
+`SECRET_TOKEN_PATTERNS` by keeping each pattern of
+`SECRET_VALUE_PATTERNS` whose source held no `@`, so a token shape
+written with an `@`, or a mailbox shape without one, would have changed
+what the judge refuses. `repoach.core.redaction` now defines
+`SECRET_TOKEN_PATTERNS` and `MAILBOX_PATTERNS`, and
+`SECRET_VALUE_PATTERNS` is their concatenation, in the same order; the
+judge imports the token tuple. No pattern changes. Test:
+`test_record_refuses_in_the_fixed_order_and_keeps_only_the_token_secret_gate`
+asserts the identity and the concatenation.
+
+(d) The `ci.yml` comment above the `Pytest — fixture deny-list` step
+still names `repoach.forge.denylist`, the module before 0.29; a workflow
+change needs the owner, so it is `docs/tech_debt.md` row 115.
 
 ## Intent
 
