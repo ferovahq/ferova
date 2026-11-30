@@ -31,9 +31,16 @@ from typing import Any
 
 import pytest
 
+from tests.forge_corpus_model import (
+    FAKE_DENY,
+    FAKE_LOGIN,
+    FAKE_UID,
+    Refused,
+    Row,
+    Sample,
+    Written,
+)
 from tests.unit import test_forge_recording_acceptance_corpus as corpus
-
-Sample = corpus.Sample
 
 HOST3 = "code.kvncloud.io"
 HOST2 = "kvncloud.io"
@@ -43,8 +50,8 @@ KNOWN_REMOTE = f"git@{KNOWN_HOST}:zqgroup/zqmainrepo.git"
 NS, REPO = "kvnteam", "kvnbilling"
 PUB4 = "104.16.0.1"
 PRIV4 = "10.1.2.3"
-LOGIN = corpus.FAKE_LOGIN
-DENY = corpus.FAKE_DENY
+LOGIN = FAKE_LOGIN
+DENY = FAKE_DENY
 
 ORDINARY = "ORDINARY"
 """Written, the line byte-identical."""
@@ -519,9 +526,9 @@ def known_value_cells() -> list[Cell]:
         ("login", LOGIN, PLANTED, ""),
         ("host", KNOWN_HOST, PLANTED, ""),
         ("namespace_repo", "zqgroup/zqmainrepo", PLANTED, ""),
-        ("uid", str(corpus.FAKE_UID), PLANTED, ""),
-        ("node_legacy", corpus._node_legacy(corpus.FAKE_UID), PLANTED, ""),
-        ("node_new", corpus._node_new(corpus.FAKE_UID), PLANTED, ""),
+        ("uid", str(FAKE_UID), PLANTED, ""),
+        ("node_legacy", corpus._node_legacy(FAKE_UID), PLANTED, ""),
+        ("node_new", corpus._node_new(FAKE_UID), PLANTED, ""),
         ("deny", DENY, REFUSED, "deny-list entry"),
     ]
     out: list[Cell] = []
@@ -1552,7 +1559,7 @@ class Outcome:
 
 def run_cell(cell: Cell, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Outcome:
     """Run one cell live, then offline, and judge it against its category."""
-    row = corpus.Row(id=cell.id, source="sweep", inp=sample(cell), outcome=corpus.Written(text=""))
+    row = Row(id=cell.id, source="sweep", inp=sample(cell), outcome=Written(text=""))
     try:
         status, msg, fixture = corpus._record_live(row, monkeypatch, tmp_path)
     except Exception as exc:
@@ -1567,7 +1574,7 @@ def run_cell(cell: Cell, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Out
     if fixture is not None:
         offline = corpus._judge_offline(row, fixture)
     elif cell.prefix:
-        refused = replace(row, outcome=corpus.Refused(prefix=cell.prefix))
+        refused = replace(row, outcome=Refused(prefix=cell.prefix))
         offline = corpus._judge_offline_refusal(refused, msg)
     verdict, detail = "ok", ""
     if cell.category == ORDINARY:
