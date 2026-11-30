@@ -1,7 +1,7 @@
 ---
 id: SP-USER-CHAINS-FILE-RESOLVER
 title: Each user's review and Coder chains resolve to files outside the repository, composed by hand or by chains-init, with no fallback
-version: "0.13"
+version: "0.14"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -34,12 +34,10 @@ constraints: {}
 
 ## Intent
 
-Amended (0.13, 2026-11-30): digest of D2-D4, D6-D9, D11 restored.
+Amended (0.14, 2026-11-30): D7, D8 moved to S3c; AC8a states its pins.
 
-Slice S3a of SP-CHAINS-PER-USER: the resolver and the CLI. The umbrella
-holds the facts, decisions and rationale, and is normative. After S3a each
-proxy reads its role's chains file, outside every checkout, and refuses a
-missing one. `chains.env` stays tracked but is not read; S4 untracks it.
+Slice S3a of SP-CHAINS-PER-USER: the resolver and the CLI. Facts,
+rationale and history are in the umbrella.
 
 ## Decisions
 
@@ -50,34 +48,37 @@ missing one. `chains.env` stays tracked but is not read; S4 untracks it.
   Only the proxy entry and `job_proxy.sh` read
   `$REPOACH_PROXY_CHAIN_ROLE` (unset = review); every CLI command passes
   its own role through `settings_for_role`.
-- D2-D4, D6-D9, D11: the Interface and criteria below digest them.
+- D2-D4, D6, D9, D11: the Interface and criteria below digest them.
+- D7 and D8 (`doctor`) are S3c (SP-LEGACY-CHAINS-MIGRATION).
 - D5 (owner, 2026-11-30): S3a removes the two `source` steps from
   `.github/workflows/auto-review.yml`, with the owner's approval. S3a's own
   `pull_request` run has no `source`; its review workspace is the base ref
   (S2 code, `auto-review.yml:195-198`), where `REPOACH_CHAINS_FILE` is inert
   and the proxy reads the root `chains.env` (`settings.py:31-51`), which
-  must equal `.github/review-chains.env` (check C2, umbrella). Keeping
-  `source` until S4 is rejected.
+  must carry the same `MODEL_*` values as `.github/review-chains.env`
+  (check C2, reported in the PR's `## Measured`). Keeping `source` until
+  S4 is rejected.
 - D12 is S3b (SP-CODER-PROXY-OWN-CHAIN): until then the Coder calls
   `REPOACH_LLM_PROXY_BASE_URL`.
 
 Also in S3a: `tests/conftest.py::_hermetic_xdg_dirs` deletes the three
 variables of AC7c; `RestartPreventExitStatus=2` on
-`repoach-llm-proxy.service`. The PR body tells users to run
-`repoach migrate-config` before pulling S4.
+`repoach-llm-proxy.service`. The PR body tells users to put their chains
+in the user file (`chains-init`, or a copy of the root `chains.env`)
+before restarting a proxy; `migrate-config` moves it only from S3c.
 
 ## Goals
 
 - G1, G3, G4, G9 of the umbrella, G2 for the proxy and the chain commands,
   and G8 for the pins of AC8a.
-- G5, G6 and G7 in part (no CI `source`, `migrate-config`, `doctor` and
-  the messages).
+- G5 and G7 in part (no CI `source`, the messages).
 
 ## Non-Goals
 
 - NG1: no untracking of `chains.env` (`git rm`, `.gitignore`), no
   Coder-jail change, no `test_routing_*` re-target (S4).
-- NG2: no Coder gateway URL, `chain_role` check or `coder` unit (S3b).
+- NG2: no Coder gateway URL, `chain_role` check or `coder` unit (S3b),
+  no deprecation line, migration or `doctor` line (S3c).
 - NG3: NG1, NG2, NG4 and NG6 of the umbrella.
 
 ## Assumptions
@@ -109,27 +110,20 @@ def proxy_chain_role() -> ChainRole: ...
 def resolve_chains_path(role: ChainRole) -> ChainsFileResolution: ...
 def resolve_chains_file(role: ChainRole) -> ChainsFileResolution: ...
 def require_chain_source(resolution: ChainsFileResolution) -> None: ...
-def legacy_chains_file(root: Path, resolution: ChainsFileResolution) -> Path | None: ...
 def settings_for_role(role: ChainRole) -> Settings: ...
 ```
 
 - `_env_files(role: ChainRole | None = None)` returns
   `(.env, [$FCC_ENV_FILE], resolve_chains_file(role or proxy_chain_role()).path)`.
   `settings_for_role(role)` is `Settings(_env_file=_env_files(role))`.
-- `chains-init`, `migrate_chains` and the
-  writers' default target use `resolve_chains_path` only.
-- `legacy_chains_file`: `None` for `coder`; the CLI passes the project
-  root, the proxy `Path.cwd()`, only to print "ignoring <root>/chains.env;
-  run 'repoach migrate-config' to move it to <user file>".
+- `chains-init` and the writers' default target use
+  `resolve_chains_path` only.
 
 CLI:
 
 - `repoach chains-init [--role review|coder] [--force]`: exit 0 or 2.
 - `repoach autopilot` / `regenerate-chains`: `--role` default `review`,
   `--chains-path` default `None` (resolved user file of that role).
-- `repoach migrate-config`: third step `migrate_chains(root, dry_run)`.
-- `repoach doctor`: per role
-  `chains[<role>]: <path> (<variable|xdg>, <present|absent>)`.
 
 Catch sites of the two errors (from the umbrella; library code never
 catches them):
@@ -137,12 +131,12 @@ catches them):
 | # | Site | Catches | Outcome |
 |---|------|---------|---------|
 | 1 | proxy entry, `python -m repoach.llm_proxy` | both | the message as one line, exit 2, no traceback |
-| 2 | CLI frontier: `chains-audit`, `chain-status`, `autopilot`, `regenerate-chains`, `chains-init`, `migrate-config` | both | same as 1 |
-| 3 | `repoach doctor` | `ChainsFileError` only | prints `chains[<role>]: <value> (<variable>, invalid: <reason>)`, goes on, exit code as today |
+| 2 | CLI frontier: `chains-audit`, `chain-status`, `autopilot`, `regenerate-chains`, `chains-init` | both | same as 1 |
 
 ## Behavior
 
-The S3a row of the umbrella's table "State after each slice".
+Until S3c merges, a checkout `chains.env` is ignored, with no
+deprecation line and no migration command.
 
 ## Architecture Impact
 
@@ -172,9 +166,8 @@ See the umbrella.
   `require_chain_source` raises `ChainsUnconfiguredError` for that (AC3),
   so `Settings()` builds without the XDG file. `XDG_CONFIG_HOME` is
   honoured, a relative one ignored; a later change of either variable
-  takes effect. No role reads a cwd or project-root `chains.env`;
-  the review role emits one deprecation line for it, a `coder` proxy and
-  `--role coder` commands none (D7). A `coder` proxy never opens the review
+  takes effect. No role reads a cwd or project-root `chains.env`. A
+  `coder` proxy never opens the review
   file and a `review` proxy never the Coder file; an unknown
   `REPOACH_PROXY_CHAIN_ROLE` raises `ChainsFileError` from `Settings()`.
   With `REPOACH_PROXY_CHAIN_ROLE=coder` (or `developer`) exported,
@@ -207,18 +200,6 @@ See the umbrella.
   target exits 2 with no traceback. A successful `--apply` leaves `.bak`
   beside the target and, even under umask 002, keeps the target's mode.
   `tests/unit/test_chains_writers_target_user_file.py`
-- [ ] AC6: migration (D7), review role only. `migrate-config` moves a
-  checkout `chains.env`, removes an identical one, refuses a different one
-  with exit 2, and `--dry-run` changes nothing. A moved file is `0600`,
-  even from a `0664` copy. It runs no git command.
-  `tests/unit/test_migrate_chains.py`
-- [ ] AC6b: migration while `chains.env` is tracked (D7), real git, a
-  temp origin and a clone. After `migrate_chains` moved the tracked
-  `chains.env` (identical or modified), the index is unchanged and
-  `git status --porcelain` is exactly ` D chains.env`; an origin
-  commit that removes `chains.env`, as S4 does, then pulls with exit 0
-  and no conflict. A refused migration leaves the clone untouched.
-  `tests/integration/test_migrate_chains_tracked_pull.py`
 - [ ] AC7c: repository facts, the declared variables. `.env.example`
   declares `REPOACH_CHAINS_FILE`, `REPOACH_CODER_CHAINS_FILE` and
   `REPOACH_PROXY_CHAIN_ROLE`, asserted by the re-targeted test of AC8a.
@@ -228,28 +209,41 @@ See the umbrella.
   runtime. No resolver returns its path. No assertion compares it with
   another chain file.
   `tests/unit/test_chains_template.py`
-- [ ] AC8a: re-targeted pins are green with the assertions of the
-  umbrella's D9 table (SP-CHAINS-PER-USER, column After):
-  `tests/unit/test_chains_single_source.py`,
-  `tests/unit/test_settings_chains_env_precedence.py`,
-  `tests/unit/test_proxy_env_residue.py::test_env_files_excludes_foreign_path`,
-  `tests/integration/test_chains_audit_cli.py`,
-  `tests/integration/test_job_proxy_collision.py`,
-  `tests/unit/test_proxy_output_cap_is_not_transport.py`,
-  `tests/unit/test_env_example_completeness.py`.
-- [ ] AC9: `doctor`, catch site 3, prints one `chains[<role>]:` line per
-  role for the present, absent and invalid variable cases, and exits as it
-  does today.
-  `tests/unit/test_chains_source_required.py`
+- [ ] AC8a: the re-targeted pins are green, no assertion dropped.
+  - `tests/unit/test_chains_single_source.py`: in
+    `test_chains_env_is_read_last`, `_env_files()[-1]` equals the resolved
+    user file, for both D1 branches; in
+    `test_chains_env_wins_over_dotenv_shadow` the user file (under the
+    test's `XDG_CONFIG_HOME`) beats `.env` with the same two shadow keys,
+    and a cwd `chains.env` with a third value is not read; the alias tests
+    are unchanged.
+  - `tests/unit/test_settings_chains_env_precedence.py`: `.env` comes
+    before the resolved user file, and no relative `chains.env` entry
+    exists.
+  - `tests/unit/test_proxy_env_residue.py::test_env_files_excludes_foreign_path`:
+    `files[-1]` is the resolved file, written through `REPOACH_CHAINS_FILE`
+    in `tmp_path`; the foreign-path assertions are unchanged.
+  - `tests/integration/test_chains_audit_cli.py`: a temp file named by
+    `REPOACH_CHAINS_FILE`, the three asserts unchanged; a new sibling test:
+    with no user file it exits 2 with the line of AC3, even with `MODEL_*`
+    exported.
+  - `tests/integration/test_job_proxy_collision.py`: each `helper_env` sets
+    `REPOACH_CHAINS_FILE` to a file in `tmp_path`; the collision assertions
+    are unchanged.
+  - `tests/unit/test_proxy_output_cap_is_not_transport.py`: the message
+    names the resolved user chains file instead of `chains.env`.
+  - `tests/unit/test_env_example_completeness.py`: same chain-key
+    exclusions, docstring re-targeted, and the variables of AC7c are
+    asserted declared.
 - [ ] AC10: `scripts/ci_local.sh` is green. With a developer's real
   `~/.config/repoach/chains.env` and an exported `REPOACH_CHAINS_FILE` on
   the host, the suite's outcome is unchanged.
 - [ ] AC11: isolation (D11). An unsafe file is one whose owner differs from
   the effective user (`os.geteuid` faked at the OS boundary) or that is
   group- or world-writable. A resolved unsafe file raises `ChainsFileError`
-  and is not parsed. The writers, `chains-init` (also with `--force`) and
-  `migrate-config` refuse an existing unsafe target with exit 2 and leave
-  it byte-identical.
+  and is not parsed. The writers and `chains-init` (also with `--force`)
+  refuse an existing unsafe target with exit 2 and leave it
+  byte-identical.
   `tests/unit/test_chains_file_isolation.py`
 - [ ] AC13: no `source` of a chain file remains under
   `.github/workflows/` (D5); the review job still sets

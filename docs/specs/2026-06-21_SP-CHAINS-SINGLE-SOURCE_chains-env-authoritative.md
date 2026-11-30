@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-SINGLE-SOURCE
 title: Make chains.env the authoritative single source for capability chains
-version: 0.5
+version: "0.6"
 status: approved
 author: agent
 created: 2026-06-21
@@ -19,14 +19,14 @@ constraints: {}
 
 # SP-CHAINS-SINGLE-SOURCE — make chains.env the authoritative single source for capability chains
 
-## Amended (0.5, 2026-11-30) by SP-CHAINS-PER-USER
+## Amended (0.6, 2026-11-30) by SP-CHAINS-PER-USER
 
-Versions 0.2 (2026-11-29) to 0.4 were earlier wordings of this note,
-replaced by this one before any merge; 0.5 is the first amended version
+Versions 0.2 (2026-11-29) to 0.5 were earlier wordings of this note,
+replaced by this one before any merge; 0.6 is the first amended version
 on `develop`.
 
 Pending: the design of SP-CHAINS-PER-USER is approved (owner decisions,
-2026-11-30); the umbrella and its five slice specs are `proposed` until
+2026-11-30); the umbrella and its six slice specs are `proposed` until
 each slice is implemented, and no code has changed yet. NG3 will be
 superseded in behaviour when S3a lands (SP-USER-CHAINS-FILE-RESOLVER) and
 in the repository when S4 lands (SP-CHAINS-ENV-LEAVES-THE-REPO). From S3a
@@ -55,7 +55,7 @@ slice", which this note does not restate. In short:
 - G2 (bare `MODEL_*` keys only) is unchanged at every slice, for both
   chains, and `format:capability-chains` stays owned here.
 
-Two of the five slices of SP-CHAINS-PER-USER touch this spec. Slice S3a
+Two of the six slices of SP-CHAINS-PER-USER touch this spec. Slice S3a
 (SP-USER-CHAINS-FILE-RESOLVER, AC8a) moves G1 and G3 as above and
 re-targets `tests/unit/test_chains_single_source.py` as its D9 states.
 Slice S4 (SP-CHAINS-ENV-LEAVES-THE-REPO) untracks

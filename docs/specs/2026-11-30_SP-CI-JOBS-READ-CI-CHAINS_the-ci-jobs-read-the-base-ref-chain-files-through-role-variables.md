@@ -1,7 +1,7 @@
 ---
 id: SP-CI-JOBS-READ-CI-CHAINS
 title: The review and Coder jobs read the CI user's chains from .github through the role variables
-version: "0.6"
+version: "0.7"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -23,6 +23,9 @@ constraints: {}
 # The CI jobs take their chains from the base ref's CI chain files
 
 ## Intent
+
+Amended (0.7, 2026-11-30, review findings): AC7b names what its test asserts
+and which later slice re-targets it.
 
 Amended (0.6, 2026-11-30, review findings): S3 is split into S3a (resolver,
 `source` removal) and S3b (Coder proxy); references follow.
@@ -169,9 +172,10 @@ N/A: workflow steps.
 ## Acceptance Criteria
 
 - [ ] AC7b: repository facts, the CI jobs. No `source` of the root
-  `chains.env` remains under `.github/workflows/`; a `source` of the job's
-  own `.github/` chain file is expected in S2 and removed by S3a (AC13 of
-  SP-USER-CHAINS-FILE-RESOLVER). The review job's proxy-start step sets
+  `chains.env` remains under `.github/workflows/`. The test asserts only
+  that ban and nothing about a `source` of the job's own `.github/` chain
+  file, so S3a leaves it untouched (AC13 of SP-USER-CHAINS-FILE-RESOLVER
+  has its own test). The review job's proxy-start step sets
   `REPOACH_CHAINS_FILE` to `.github/review-chains.env`; the Coder job's
   sets `REPOACH_PROXY_CHAIN_ROLE` to `coder` and
   `REPOACH_CODER_CHAINS_FILE` to a `runner.temp` file produced by
@@ -180,8 +184,9 @@ N/A: workflow steps.
   `chains.env`. The ban is on those two exact paths (the root path or the
   exact basename as a whole path component), not on a substring:
   `coder-chains.env` contains `chains.env` and is the file the Coder job
-  uses. `.github/affected-jobs.toml` lists both CI chain files and still
-  lists the root `chains.env` entry (S4 drops it).
+  uses. `.github/affected-jobs.toml` lists both CI chain files and the
+  root `chains.env` entry; S4 re-targets the root-entry assertion to its
+  absence (AC7d of SP-CHAINS-ENV-LEAVES-THE-REPO).
   `tests/unit/test_chains_per_user_workflow.py`
 - [ ] AC7f: the transitional export (D12). `job_proxy.sh start` with
   `REPOACH_PROXY_CHAIN_ROLE=coder` exports `REPOACH_CODER_LLM_PROXY_BASE_URL`

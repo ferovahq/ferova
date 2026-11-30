@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-ENV-LEAVES-THE-REPO
 title: chains.env leaves the repository, the Coder jail refuses the new chain file names, and the docs name the user chains file
-version: "0.12"
+version: "0.13"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -14,6 +14,7 @@ owns:
 depends_on:
   - SP-USER-CHAINS-FILE-RESOLVER
   - SP-CODER-PROXY-OWN-CHAIN
+  - SP-LEGACY-CHAINS-MIGRATION
   - SP-CHAINS-SINGLE-SOURCE
   - SP-CODER-CHAINS-GUARD
   - SP-CI-STATUS-CLIENT-CLASSIFY
@@ -39,6 +40,9 @@ constraints: {}
 # chains.env leaves the repository
 
 ## Intent
+
+Amended (0.13, 2026-11-30, review findings): S4 follows S3c, and AC7d names
+the S2 assertion it re-targets.
 
 Amended (0.12, 2026-11-30, review findings): the Decisions digest D9, which
 AC8b cites.
@@ -85,7 +89,7 @@ no diff.
   pinned.
 - F13: the Coder jail refuses the exact basename `chains.env` at any
   depth, plus the `.github/` prefix.
-- S3a and S3b have merged (table "State after each slice"): nothing reads a root
+- S3a, S3b and S3c have merged (table "State after each slice"): nothing reads a root
   `chains.env` any more, the
   template `chains.example.env` is tracked and packaged, and the CI jobs
   no longer `source` any chain file.
@@ -101,8 +105,8 @@ wording is normative):
   tracked file leaves the index by `git rm`. Order matters: once a
   checkout pulls the removal, git deletes an unmodified local
   `chains.env` and a modified one blocks the pull; users must run
-  `migrate-config` before pulling S4, which the S3a PR body states. After
-  `migrate-config` the pull succeeds (S3a, AC6b).
+  `migrate-config` before pulling S4, which the S3c PR body states. After
+  `migrate-config` the pull succeeds (S3c, AC6b).
 - D9 (the S4 rows): the `test_routing_*` and Coder-jail pins are
   re-targeted, none weakened (AC8b).
 - D10: `is_path_allowed` also refuses the basenames
@@ -121,28 +125,43 @@ wording is normative):
 ## Goals
 
 - G6 in part: `chains.env` is untracked and ignored (the move of a
-  checkout copy is S3a's).
+  checkout copy is S3c's).
 - G7: the docs and docstrings name the user chains file.
 - G8 for the pins of AC8b.
 
 ## Non-Goals
 
-- NG1: no behavior change of the resolver or the CLI (S3a, S3b).
+- NG1: no behavior change of the resolver or the CLI (S3a to S3c).
 - NG2: NG5 of the umbrella: historical specs and plans are not rewritten.
 
 ## Assumptions
 
-- A1: S3a and S3b have merged, so no code reads the root `chains.env`.
+- A1: S3a, S3b and S3c have merged, so no code reads the root `chains.env`.
 
 ## Interface
 
 `chains.env` (removed from the index), `.gitignore` (`/chains.env`),
 `.github/affected-jobs.toml` (the root `chains.env` entry),
 `is_path_allowed` in `src/repoach/review/coder_loop.py`, the `test_routing_*`
-pins of AC8b, the docs and docstrings that name `chains.env` (the
-consumers listed in the umbrella's Context, G7), and the front matter of
-SP-CHAINS-SINGLE-SOURCE (`owns.code` drops `chains.env`). The template
-`src/repoach/llm_proxy/config/chains.example.env` belongs to S3a.
+pins of AC8b, the front matter of SP-CHAINS-SINGLE-SOURCE (`owns.code`
+drops `chains.env`), and the docs and docstrings that name `chains.env`
+(G7):
+
+- under `src/repoach/`: `review/{chain_apply,chain_plan,chain_loop,chain_rewrite,audit_log,coder_loop}.py`,
+  `llm_proxy/routing/{chain_regen,chain_generate,chain,refs}.py`,
+  `llm_proxy/providers/thinking_audit.py`,
+  `llm_proxy/api/{model_router,services,runtime}.py`,
+  `llm_proxy/config/{settings.py,env.example}`,
+  `agent_engine/{adapters,agent_loop}.py`, `core/config.py`, `cli/main.py`;
+- `.env.example` and
+  `deploy/systemd/{repoach-llm-proxy.service,repoach-chainpilot.service,README.md}`;
+- `README.md`, `CLAUDE.md`, `docs/getting_started.md`,
+  `docs/llm_proxy_functional_overview.md`, `docs/merge_gate.md`,
+  `docs/{chain_autopilot,chain_resilience,model_first_chains}_architecture.md`
+  and rows 7, 108 and 111 of `docs/tech_debt.md`.
+
+The template `src/repoach/llm_proxy/config/chains.example.env` belongs to
+S3a.
 
 ## Behavior
 
@@ -155,7 +174,7 @@ still copies it.
 ### Edge cases
 
 - A checkout with a local, modified `chains.env` blocks the pull until
-  the user runs `repoach migrate-config` (S3a).
+  the user runs `repoach migrate-config` (S3c).
 
 ### Failure scenarios
 
@@ -166,7 +185,8 @@ still copies it.
 
 - Adds dependency: SP-CHAINS-ENV-LEAVES-THE-REPO ->
   SP-USER-CHAINS-FILE-RESOLVER (the template it owns),
-  SP-CODER-PROXY-OWN-CHAIN (ordering),
+  SP-CODER-PROXY-OWN-CHAIN (ordering), SP-LEGACY-CHAINS-MIGRATION
+  (ordering, and the migration users run before pulling S4),
   SP-CHAINS-SINGLE-SOURCE (drops `chains.env` from its `owns.code`) and
   SP-CODER-CHAINS-GUARD (extends the jail).
 - Adds dependency, owners of the other owned files S4 edits:
@@ -194,12 +214,13 @@ N/A: a file move and a jail rule.
 - [ ] AC7d: repository facts, the checkout. `git ls-files chains.env` is
   empty, `git check-ignore -q chains.env` succeeds, the template is
   still tracked, and `.github/affected-jobs.toml` has no root `chains.env`
-  entry. The test does not compare the template with any other
+  entry. S4 re-targets the root-entry assertion of S2's
+  `tests/unit/test_chains_per_user_workflow.py` (AC7b) to that absence.
+  The test does not compare the template with any other
   chain file; that comparison is the one-time verification of the
   Decisions, reported in the PR.
   `tests/unit/test_chains_per_user_tracking.py`
-- [ ] AC8b: re-targeted pins are green with the assertions of the
-  umbrella's D9 table (SP-CHAINS-PER-USER, column After), digested here.
+- [ ] AC8b: the re-targeted pins are green, none weakened (D9).
   `tests/unit/test_routing_chain.py` and
   `tests/unit/test_routing_refs.py` are parametrised over the three
   tracked chain-format files (the template,

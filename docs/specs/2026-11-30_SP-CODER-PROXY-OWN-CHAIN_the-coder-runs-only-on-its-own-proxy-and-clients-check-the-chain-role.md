@@ -1,7 +1,7 @@
 ---
 id: SP-CODER-PROXY-OWN-CHAIN
 title: The Coder runs only on its own coder proxy, and every gateway client checks the proxy's chain role
-version: "0.1"
+version: "0.2"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -28,6 +28,9 @@ constraints: {}
 # The Coder runs only on its own proxy, and no client runs on the other role's chain
 
 ## Intent
+
+Amended (0.2, 2026-11-30, review findings): AC12 names the S2 test it
+re-targets.
 
 Slice S3b of SP-CHAINS-PER-USER: the Coder's own proxy (D12). It was part
 of slice S3 until S3 was split on 2026-11-30. The umbrella holds the full
@@ -172,7 +175,9 @@ See the umbrella.
   lacks `chain_role`, and none when the role matches. `job_proxy.sh start`
   with `REPOACH_PROXY_CHAIN_ROLE=coder` exports
   `REPOACH_CODER_LLM_PROXY_BASE_URL` and not `REPOACH_LLM_PROXY_BASE_URL`;
-  the S2 test of that export (AC7f) is re-targeted to the same absence.
+  S3b re-targets the S2 test of that export
+  (`tests/unit/test_job_proxy_coder_url_export.py`, AC7f) to the same
+  absence.
   `tests/unit/test_coder_chain_role.py`
 
 ## Open Questions
