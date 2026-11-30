@@ -1,7 +1,7 @@
 ---
 id: SP-USER-CHAINS-FILE-RESOLVER
 title: Each user's review and Coder chains resolve to files outside the repository, composed by hand or by chains-init, with no fallback
-version: 0.9
+version: "0.10"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -28,6 +28,7 @@ depends_on:
   - SP-SCRUB-PERSONAL-DATA-AT-HEAD
   - SP-STRUCTLOG-CACHE-TEST-FIXTURE
   - SP-REVIEW-SURVIVES-TRANSPORT-FAILURES
+  - SP-CHAIN-STATUS-DIGEST
 provides_to: []
 
 constraints: {}
@@ -37,7 +38,7 @@ constraints: {}
 
 ## Intent
 
-Amended (0.9, 2026-11-30): dependencies and loader wording (umbrella).
+Amended (0.10, 2026-11-30): one more dependency (umbrella).
 
 Slice S3 of SP-CHAINS-PER-USER, the code slice. The umbrella holds F1–F18,
 D1–D12, the Interface and the rationale and is normative; this spec
@@ -50,7 +51,7 @@ tracked but is no longer read; S4 untracks it.
 
 ## Decisions
 
-Digest of the umbrella decisions this slice implements:
+Digest of the umbrella decisions:
 
 - D1: role `review` reads `$REPOACH_CHAINS_FILE`, else
   `user_config_dir()/chains.env`; role `coder` reads
@@ -121,7 +122,7 @@ slice".
 ## Architecture Impact
 
 - Adds dependency: SP-USER-CHAINS-FILE-RESOLVER -> each spec of its
-  `depends_on`; the umbrella's S3 edge says why.
+  `depends_on`; see the umbrella.
 - New / changed coupling: `settings.py` gains the resolver, no new
   module, no new import edge (it already imports `core.paths`,
   `settings.py:16`).

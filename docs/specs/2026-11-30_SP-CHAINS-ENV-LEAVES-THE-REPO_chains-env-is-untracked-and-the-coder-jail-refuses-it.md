@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-ENV-LEAVES-THE-REPO
 title: chains.env leaves the repository, the Coder jail refuses the new chain file names, and the docs name the user chains file
-version: 0.8
+version: 0.9
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -25,6 +25,11 @@ depends_on:
   - SP-BUDGET-RETRY-FIXES
   - SP-SCRUB-PERSONAL-DATA-AT-HEAD
   - SP-OPEN-THREADS-BLOCK-THE-MERGE
+  - SP-CHAINPILOT-APPLY-WRITE
+  - SP-CHAINPILOT-AUDIT-LOG
+  - SP-CHAINPILOT-LOOP
+  - SP-CHAINPILOT-PLAN
+  - SP-CHAINPILOT-CHAIN-REWRITE
 provides_to: []
 
 constraints: {}
@@ -33,6 +38,9 @@ constraints: {}
 # chains.env leaves the repository
 
 ## Intent
+
+Amended (0.9, 2026-11-30, review findings): adds the five SP-CHAINPILOT
+owners that 0.8 missed.
 
 Amended (0.8, 2026-11-30, review findings): `depends_on` names the owner of
 every owned file S4 edits (Architecture Impact).
@@ -157,8 +165,12 @@ still copies it.
   SP-DB-PATH-XDG (`core/config.py`), SP-MFC-GENERATE
   (`chain_generate.py`), SP-MFC-REGEN (`chain_regen.py`),
   SP-BUDGET-RETRY-FIXES (`api/services.py`),
-  SP-SCRUB-PERSONAL-DATA-AT-HEAD (`deploy/systemd/`) and
-  SP-OPEN-THREADS-BLOCK-THE-MERGE (`docs/merge_gate.md`).
+  SP-SCRUB-PERSONAL-DATA-AT-HEAD (`deploy/systemd/`),
+  SP-OPEN-THREADS-BLOCK-THE-MERGE (`docs/merge_gate.md`),
+  SP-CHAINPILOT-APPLY-WRITE (`review/chain_apply.py`),
+  SP-CHAINPILOT-AUDIT-LOG (`review/audit_log.py`), SP-CHAINPILOT-LOOP
+  (`review/chain_loop.py`), SP-CHAINPILOT-PLAN (`review/chain_plan.py`)
+  and SP-CHAINPILOT-CHAIN-REWRITE (`review/chain_rewrite.py`).
 - New / changed coupling, cycles, or shared state: none.
 
 ## Diagram

@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-PER-USER
 title: Umbrella — each user owns their capability chains in a file outside the repository
-version: "0.13"
+version: "0.14"
 status: proposed
 author: jfaye
 created: 2026-11-29
@@ -22,6 +22,10 @@ constraints: {}
 ---
 
 # Umbrella — each user owns their capability chains in a file outside the repository
+
+Amendment (0.14, 2026-11-30, review findings): 0.13 missed owners declared
+as a single string in `owns.code`. S4 adds the five SP-CHAINPILOT owners of
+its G7 docstring files, and S3 adds SP-CHAIN-STATUS-DIGEST.
 
 Amendment (0.13, 2026-11-30, review findings): S2 and S4 declare, as S3
 does, the owner of every owned file they edit (Architecture Impact). S1
@@ -992,7 +996,8 @@ most one spec. AC9 named the same file as AC3, so S3 counts it once.
     `agent_loop.py`), SP-DB-PATH-XDG (`core/config.py`),
     SP-CI-STATUS-CLIENT-CLASSIFY (`review/coder_loop.py`),
     SP-SCRUB-PERSONAL-DATA-AT-HEAD (`repoach-llm-proxy.service`),
-    SP-STRUCTLOG-CACHE-TEST-FIXTURE (`tests/conftest.py`) and
+    SP-STRUCTLOG-CACHE-TEST-FIXTURE (`tests/conftest.py`),
+    SP-CHAIN-STATUS-DIGEST (`cli/chain_status.py`) and
     SP-REVIEW-SURVIVES-TRANSPORT-FAILURES
     (`test_proxy_output_cap_is_not_transport.py`, D9).
   - S4, SP-CHAINS-ENV-LEAVES-THE-REPO -> SP-CHAINS-SINGLE-SOURCE (drops
@@ -1004,9 +1009,10 @@ most one spec. AC9 named the same file as AC3, so S3 counts it once.
     SP-AFFECTED-JOBS-TABLE (`.github/affected-jobs.toml`) and, for the G7
     docs and docstrings, SP-PROXY-FIRST-BYTE-DEADLINE,
     SP-UNIVERSAL-PROVIDERS, SP-DB-PATH-XDG, SP-MFC-GENERATE,
-    SP-MFC-REGEN, SP-BUDGET-RETRY-FIXES, SP-SCRUB-PERSONAL-DATA-AT-HEAD
-    and SP-OPEN-THREADS-BLOCK-THE-MERGE (files in S4's Architecture
-    Impact).
+    SP-MFC-REGEN, SP-BUDGET-RETRY-FIXES, SP-SCRUB-PERSONAL-DATA-AT-HEAD,
+    SP-OPEN-THREADS-BLOCK-THE-MERGE, SP-CHAINPILOT-APPLY-WRITE,
+    SP-CHAINPILOT-AUDIT-LOG, SP-CHAINPILOT-LOOP, SP-CHAINPILOT-PLAN and
+    SP-CHAINPILOT-CHAIN-REWRITE (files in S4's Architecture Impact).
   - Each slice after S1 -> the previous slice (ordering).
 - New / changed coupling: `settings.py` (owned by
   SP-PROXY-FIRST-BYTE-DEADLINE) gains the resolver functions. That adds
