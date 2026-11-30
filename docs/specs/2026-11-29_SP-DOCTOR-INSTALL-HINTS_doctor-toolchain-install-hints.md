@@ -1,11 +1,11 @@
 ---
 id: SP-DOCTOR-INSTALL-HINTS
 title: Install hints for missing tools in doctor
-version: 0.1
-status: draft
+version: 0.2
+status: approved
 author: agent
 created: 2026-11-29
-updated: 2026-11-29
+updated: 2026-11-30
 
 owns:
   code: []
