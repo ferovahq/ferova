@@ -1,7 +1,7 @@
 ---
 id: SP-LANG-GO-VERIFIER
 title: Go vet verifier for changed Go files
-version: 0.3
+version: 0.4
 status: approved
 author: agent
 created: 2026-11-29
@@ -45,7 +45,7 @@ verification.
 Installing Go on CI runners, which is a workflow or runner change. AC1 and
 AC2 need a real toolchain and report as skipped, with the reason, where it is
 absent. Argv, grouping, failure policy and environment are verified on every
-runner against a shell `go` at the process boundary (AC3, AC5, AC6).
+runner against a shell `go` at the process boundary (AC3 and AC5 to AC10).
 
 ## Assumptions
 
@@ -67,6 +67,12 @@ replacing any inherited value: a `go` or `toolchain` directive in the checked
 requiring a newer Go than the installed one therefore fails vet with Go’s own
 message. A project that wants switching says so in its override
 (`env GOTOOLCHAIN=auto go vet ./...`).
+
+A changed path starting with `-`, `+` or `@` is substituted for `{file}` as
+`./<path>`: the change’s author names the file, and `go vet` would otherwise
+read `-vettool=./x.go` as a flag and run that file. The path is rewritten
+rather than rejected so the file is still checked. This applies to every
+command verifier, since they share the substitution.
 
 `GOFLAGS` is not forced. `-mod=readonly` is already Go’s default for a module
 without a `vendor` directory, it does not prevent downloads, and forcing it
@@ -95,5 +101,8 @@ environment; callers that omit it are unaffected.
 - [ ] AC5: Failures of every file-scoped run are kept, blocking unless configured as advisory. `tests/unit/test_go_verifier.py::test_go_vet_file_scoped_failures_are_all_reported` `tests/unit/test_go_verifier.py::test_go_vet_override_marked_advisory_stays_advisory`
 - [ ] AC6: The default and an overriding command run with the local toolchain. `tests/unit/test_go_verifier.py::test_go_vet_pins_the_local_toolchain`
 - [ ] AC7: A disabled `go_vet` does not run. `tests/unit/test_go_verifier.py::test_go_vet_disabled_is_not_run`
+- [ ] AC8: A project-wide failure keeps its diagnostics, advisory by default and blocking for a configured command. `tests/unit/test_go_verifier.py::test_go_vet_default_failure_is_advisory`
+- [ ] AC9: An option-like filename reaches the command as a path. `tests/unit/test_go_verifier.py::test_go_vet_file_scoped_option_like_filename_is_not_parsed_as_flag`
+- [ ] AC10: An undeclared Go language does not run `go_vet`. `tests/unit/test_go_verifier.py::test_go_vet_is_not_run_for_an_undeclared_language`
 
 ## Open Questions

@@ -141,7 +141,8 @@ class CommandVerifier:
             include paths or generated sources (a Verilog design that
             instantiates an hls4ml-generated module, a C file whose headers
             live under ``-I`` dirs): blocking on those would red every gate.
-        project_scoped: Run once for the project unless the command uses ``{file}``.
+        project_scoped: Run once for the project unless an argument contains
+            ``{file}``.
         env: ``(name, value)`` pairs set in the child environment, replacing
             inherited values, for the default and the overriding command.
     """
@@ -589,6 +590,15 @@ def _command_argv(verifier: CommandVerifier, config: GatesConfig) -> list[str]:
     return [verifier.binary, *verifier.argv]
 
 
+def _file_argument(path: str) -> str:
+    """Return ``path`` in a form no checker reads as an option.
+
+    A changed file is named by whoever wrote the change: a leading ``-`` or
+    ``+`` reads as a flag and a leading ``@`` as a response file.
+    """
+    return f"./{path}" if path.startswith(("-", "+", "@")) else path
+
+
 def _run_command_verifier(
     verifier: CommandVerifier, language: Language, root: Path, paths: list[str], config: GatesConfig
 ) -> list[VerifierOutcome]:
@@ -608,7 +618,8 @@ def _run_command_verifier(
     failures: list[str] = []
     per_file = not verifier.project_scoped or any("{file}" in arg for arg in template[1:])
     for path in paths if per_file else paths[:1]:
-        argv = [binary, *(arg.replace("{file}", path) for arg in template[1:])]
+        target = _file_argument(path)
+        argv = [binary, *(arg.replace("{file}", target) for arg in template[1:])]
         result = run_argv(
             argv,
             cwd=root,

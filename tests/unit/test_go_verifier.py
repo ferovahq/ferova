@@ -86,12 +86,57 @@ def test_go_vet_runs_a_project_command_once(
     files = _fake_go(tmp_path, monkeypatch, 'printf "%s\\n" "$*" >> calls')
 
     assert run_verifiers(tmp_path, files, _config()).outcomes[0].status is VerifierStatus.PASS
+    assert run_verifiers(tmp_path, files, _config("go vet ./pkg")).passed
     assert run_verifiers(tmp_path, files, _config("go vet {file}")).passed
     assert (tmp_path / "calls").read_text().splitlines() == [
         "vet ./...",
+        "vet ./pkg",
         "vet one.go",
         "vet two.go",
     ]
+
+
+@pytest.mark.parametrize(
+    ("command", "status"),
+    [(None, VerifierStatus.ADVISORY), ("go vet ./...", VerifierStatus.FAIL)],
+)
+def test_go_vet_default_failure_is_advisory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str | None,
+    status: VerifierStatus,
+) -> None:
+    files = _fake_go(tmp_path, monkeypatch, 'printf "project diagnostic\\n"\nexit 1')
+
+    report = run_verifiers(tmp_path, files, _config(command))
+
+    (outcome,) = report.outcomes
+    assert outcome.status is status
+    assert "project diagnostic" in outcome.detail
+
+
+@pytest.mark.parametrize("name", ["-x.go", "+x.go", "@x.go"])
+def test_go_vet_file_scoped_option_like_filename_is_not_parsed_as_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    _fake_go(tmp_path, monkeypatch, 'printf "%s\\n" "$@" >> calls')
+    (tmp_path / name).write_text("package fixture\n")
+
+    assert run_verifiers(tmp_path, [name], _config("go vet {file}")).passed
+    assert (tmp_path / "calls").read_text().splitlines() == ["vet", f"./{name}"]
+
+
+def test_go_vet_is_not_run_for_an_undeclared_language(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = _fake_go(tmp_path, monkeypatch, "printf ran > calls")
+    config = GatesConfig.from_mapping({"project": {"languages": ["python"]}})
+
+    (outcome,) = run_verifiers(tmp_path, files, config).outcomes
+
+    assert outcome.status is VerifierStatus.NOT_APPLICABLE
+    assert outcome.detail == "language not declared: go"
+    assert not (tmp_path / "calls").exists()
 
 
 @pytest.mark.parametrize(
