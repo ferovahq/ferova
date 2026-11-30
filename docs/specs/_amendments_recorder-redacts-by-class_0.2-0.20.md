@@ -91,7 +91,7 @@ temporary corpora now kill them (Tests). (e) the 10000 threshold kept any
 small real id silently (P2): a fixture now declares its synthetic ids under
 `synthetic_user_ids`, the recorder writes the declaration, and an
 undeclared id is remapped whatever its size (D1c). (f) a recorded `source`
-named the checkout's folder (`m3`, the private repository's name, or the recorder's own) and D3
+named the checkout's folder (`<private repository>`, or the recorder's own) and D3
 ran before the field existed (P1): `source` names the forge, the offline
 transform rewrites the 30 that did, and D3 judges the whole fixture (D3,
 D4). (g) the real-account rule was implicit and uneven — the recorder
@@ -173,7 +173,7 @@ each exit path and grammar alternative has a test that names it (Tests).
 (K8) both scripts log to stderr, the deny-list is opaque, the secret
 reaches one step (D3, D6). Owner decisions of 2026-11-18 (Open Questions):
 Q1, the client project's code identifiers in recorded prose and diffs (12
-lines in 10 files: `git grep -c -i yoob 7066d3a -- tests/fixtures/forge`)
+lines in 10 files: a case-insensitive `git grep -c <client identifier> 7066d3a -- tests/fixtures/forge`)
 were rewritten once by hand to `acme` in the same case, and their 21 forms
 added to the maintainer's deny-list file and secret; Q2, a repository id
 is synthetic in `2001..2999` (D1c); Q3, the residual is named (NG4); Q4,
