@@ -44,7 +44,10 @@ cap of one file's diff, and every file the spec owns under 130 000 characters. (
 finding 181 read this spec at about 135 000 characters and could not tell it from the cap: AC3, AC4,
 AC5 and AC8 keep their requirement and their selectors and move the measurements that followed
 them to `docs/specs/_measurements_recorder-redacts-by-class.md`, kept verbatim, so the spec holds
-about 88 000 characters.
+about 88 000 characters. (f) `tests/unit/test_forge_recording_review_fit.py` reads `docs/specs`, which the
+suite job does not check out, so `.github/affected-jobs.toml` lists it under `[gate].pytest` with the other tree
+judges; the gate's `test_gate_pytest_is_exactly_the_judges_their_suite_job_would_skip` failed at `c4ba4b1`
+without that line.
 
 Amendment (0.33, 2026-11-30): review round 15 of PR #319 at `e087615`. The diff scoper
 refused this change at `e087615`: three files, this spec (288 459 characters), the redaction

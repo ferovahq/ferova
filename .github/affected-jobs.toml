@@ -24,6 +24,7 @@ pytest = [
   "tests/unit/test_devagent_tools.py",
   "tests/unit/test_edge_honesty.py",
   "tests/unit/test_finding_posts_backfill.py",
+  "tests/unit/test_forge_recording_review_fit.py",
   "tests/unit/test_gate_commands.py",
   "tests/unit/test_gen_comparison.py",
   "tests/unit/test_ledger_format_skew.py",
