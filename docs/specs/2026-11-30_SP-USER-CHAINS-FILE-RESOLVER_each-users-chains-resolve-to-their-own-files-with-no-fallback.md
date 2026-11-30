@@ -1,7 +1,7 @@
 ---
 id: SP-USER-CHAINS-FILE-RESOLVER
 title: Each user's review and Coder chains resolve to files outside the repository, composed by hand or by chains-init, with no fallback
-version: 0.8
+version: 0.9
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -21,6 +21,13 @@ depends_on:
   - SP-MFC-GENERATE
   - SP-SUITE-HOST-ISOLATION
   - SP-JOB-PROXY-IS-PRIVATE-TO-ITS-JOB
+  - SP-PROXY-FIRST-BYTE-DEADLINE
+  - SP-UNIVERSAL-PROVIDERS
+  - SP-DB-PATH-XDG
+  - SP-CI-STATUS-CLIENT-CLASSIFY
+  - SP-SCRUB-PERSONAL-DATA-AT-HEAD
+  - SP-STRUCTLOG-CACHE-TEST-FIXTURE
+  - SP-REVIEW-SURVIVES-TRANSPORT-FAILURES
 provides_to: []
 
 constraints: {}
@@ -30,8 +37,7 @@ constraints: {}
 
 ## Intent
 
-Amended (0.8, 2026-11-30): writers refuse unsafe files as readers do
-(umbrella D11).
+Amended (0.9, 2026-11-30): dependencies and loader wording (umbrella).
 
 Slice S3 of SP-CHAINS-PER-USER, the code slice. The umbrella holds F1–F18,
 D1–D12, the Interface and the rationale and is normative; this spec
@@ -49,17 +55,14 @@ Digest of the umbrella decisions this slice implements:
 - D1: role `review` reads `$REPOACH_CHAINS_FILE`, else
   `user_config_dir()/chains.env`; role `coder` reads
   `$REPOACH_CODER_CHAINS_FILE`, else `user_config_dir()/coder-chains.env`.
-  `resolve_chains_path` (no existence test) is split from
-  `resolve_chains_file` (loading); which function raises for each source
-  is AC2. Precedence `.env` < `$FCC_ENV_FILE` < user
-  chains file < `os.environ`. Only a proxy loads a chains file; the Coder
-  loads none. Only the proxy entry and `job_proxy.sh` read
+  Path resolution and loading are split (AC2). Precedence `.env` <
+  `$FCC_ENV_FILE` < user chains file < `os.environ`. Of the proxy and the
+  Coder, only the proxy loads a chains file (chain commands and `doctor`
+  do too). Only the proxy entry and `job_proxy.sh` read
   `$REPOACH_PROXY_CHAIN_ROLE` (unset = review); every CLI command passes
   its own role through `settings_for_role`.
-- D2: no fallback of any kind; the proxy and the four chain commands exit 2
-  with one line naming the role, the path, the variable and
-  `repoach chains-init --role <role>`; `repoach review fix` exits 2
-  without its gateway URL.
+- D2: no fallback of any kind; exit 2 as in AC3; `repoach review fix`
+  exits 2 without its gateway URL.
 - D3: S3 creates and owns the template
   `src/repoach/llm_proxy/config/chains.example.env`, a copy of
   `chains.env` under a template header; only `chains-init` reads it.
@@ -79,10 +82,7 @@ Digest of the umbrella decisions this slice implements:
   `coder`). It runs no git (AC6b).
 - D8, D9, D11: the `doctor` lines, the re-targets that do not depend on
   the rename, the unsafe-file refusal (AC11).
-- D12: the Coder's own proxy (AC12): `coder_llm_proxy_base_url`,
-  `chain_role` in `/health`, `require_gateway_chain_role`, the
-  `job_proxy.sh` export (S3 drops the old variable for `coder`), the
-  `coder` unit.
+- D12: the Coder's own proxy and its `coder` unit (AC12).
 
 Also in S3: `tests/conftest.py::_hermetic_xdg_dirs` deletes the four
 variables of AC7c; `RestartPreventExitStatus=2` on both proxy units. The
@@ -121,9 +121,10 @@ slice".
 ## Architecture Impact
 
 - Adds dependency: SP-USER-CHAINS-FILE-RESOLVER -> each spec of its
-  `depends_on`.
+  `depends_on`; the umbrella's S3 edge says why.
 - New / changed coupling: `settings.py` gains the resolver, no new
-  module, no new import edge.
+  module, no new import edge (it already imports `core.paths`,
+  `settings.py:16`).
 
 ## Diagram
 
@@ -157,7 +158,8 @@ See the umbrella.
   `chain-status` load the review file.
   `tests/unit/test_chains_file_resolution.py`
 - [ ] AC3: absent file (D2), catch sites 1 and 2. The proxy entry exits 2 with the line naming
-  the path, `REPOACH_CHAINS_FILE` and `repoach chains-init`;
+  the role, the path, `REPOACH_CHAINS_FILE` and
+  `repoach chains-init --role <role>`;
   `chains-audit`, `chain-status`, `autopilot` and `regenerate-chains` do
   the same, even with all three `MODEL_*` exported; no template or
   `DEFAULT` chain is loaded. With the review file present and the Coder

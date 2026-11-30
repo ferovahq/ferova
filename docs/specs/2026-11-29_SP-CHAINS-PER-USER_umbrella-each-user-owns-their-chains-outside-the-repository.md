@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-PER-USER
 title: Umbrella — each user owns their capability chains in a file outside the repository
-version: "0.11"
+version: "0.12"
 status: proposed
 author: jfaye
 created: 2026-11-29
@@ -23,6 +23,12 @@ constraints: {}
 
 # Umbrella — each user owns their capability chains in a file outside the repository
 
+Amendment (0.12, 2026-11-30, review findings): D1 says who loads. "Only the
+proxy" contrasts it with the Coder; the four chain commands load their
+role's file, `doctor` resolves it, and path resolution alone serves
+`chains-init`, `migrate_chains` and the writers' default target. S3
+declares the owner of every owned file it edits (Architecture Impact).
+
 Amendment (0.11, 2026-11-30, review findings): readers and writers refuse
 the same *unsafe file* (foreign owner, or group/world-writable), defined
 once in D11. Before, D6 and D11 gave the writers only the ownership check.
@@ -43,10 +49,10 @@ source for what the slices used to restate. "Catch sites" (Interface) lists
 the three places that catch `ChainsFileError` and `ChainsUnconfiguredError`,
 `doctor` included. "One-time checks" (Delivery slices) says which slice
 reports which value comparison (C1 to C3), so S1's G2 and S3's reliance on
-the root `chains.env` are owned. Only a proxy loads a chains file: the Coder
-is a gateway client and loads none (D1, D12). D5 states what S3's own
-`pull_request` run reads. The Approval lists the review decisions already
-settled on this PR.
+the root `chains.env` are owned. Of the proxy and the Coder, only the proxy
+loads a chains file: the Coder is a gateway client and loads none (D1,
+D12). D5 states what S3's own `pull_request` run reads. The Approval lists
+the review decisions already settled on this PR.
 
 Amendment (0.8, 2026-11-30, review findings): the Coder URL export of
 `scripts/job_proxy.sh` moves in two steps, so that each merge keeps its own
@@ -227,7 +233,8 @@ working directory without naming it: `scripts/job_proxy.sh:135`
 
   Resolution has two steps. *Path resolution* applies the rule above and
   returns the target path, with no existence check, so that `chains-init`
-  and the writers can name a file that does not exist yet. *Loading*
+  can name a file that does not exist yet and `autopilot` and
+  `regenerate-chains` can name their default write target. *Loading*
   resolves the path, then checks the file, and which function raises
   depends on the source (one contract, used by every other mention of
   loading in this spec):
@@ -241,12 +248,19 @@ working directory without naming it: `scripts/job_proxy.sh:135`
     builds without the XDG file, and raises `ChainsFileError` only for an
     unknown role, a relative or missing role variable, or an unsafe file.
 
-  Only a proxy loads and requires a chains file: the `review` proxy the
-  review file, the `coder` proxy the Coder file; the four chain commands
-  load the file of their own role through `settings_for_role`. The Coder
-  (`repoach review fix`) is a gateway client: it reads no chains file and
-  imports no resolver (D12). `chains-init` and the writers only resolve the
-  path. Both steps apply to each role, the Coder chain included.
+  Who loads. Of the proxy and the Coder, only the proxy loads a chains
+  file: the `review` proxy the review file, the `coder` proxy the Coder
+  file. The Coder (`repoach review fix`) is a gateway client: it reads no
+  chains file and imports no resolver (D12). The four chain commands
+  (`chains-audit`, `chain-status`, `autopilot`, `regenerate-chains`) also
+  load, and require, the file of their own role through
+  `settings_for_role`, and `doctor` calls `resolve_chains_file` without
+  requiring the file. Path resolution alone (`resolve_chains_path`) is what
+  `chains-init` and `migrate_chains` use, and what `autopilot` and
+  `regenerate-chains` use to name their default write target (D6); their
+  library writers
+  (`apply_chain_rewrite`, `write_chains_env`) resolve nothing. Both steps
+  apply to each role, the Coder chain included.
 
   For each role, the rule picks one path and stops. It is not a chain of fallbacks: an
   explicit `$REPOACH_CHAINS_FILE` that is unusable never falls through to
@@ -662,8 +676,9 @@ def settings_for_role(role: ChainRole) -> Settings: ...
   `ChainsFileError` for a value other than `review` or `coder`.
 - `resolve_chains_path` (path resolution) raises `ChainsFileError` only
   for a relative role variable. It never tests existence and never
-  raises for a missing file, whatever the source. `chains-init` and the
-  writers use it.
+  raises for a missing file, whatever the source. `chains-init` and
+  `migrate_chains` use it, as do `autopilot` and `regenerate-chains` to
+  name their default write target (D1).
 - `resolve_chains_file` (loading) calls `resolve_chains_path`, then raises
   `ChainsFileError` for a role variable naming a missing file, and for an
   existing unsafe file (D11). It never raises for an absent XDG file: it
@@ -966,14 +981,25 @@ most one spec. AC9 named the same file as AC3, so S3 counts it once.
     deleted. Running pytest from the root no longer picks up a chains file
     through the cwd (F3, F14). Tests needing concrete heads pin them, as
     its G3 does.
+    S3 also declares the owner of each other owned file it edits:
+    SP-PROXY-FIRST-BYTE-DEADLINE (`llm_proxy/config/settings.py`),
+    SP-UNIVERSAL-PROVIDERS (`agent_engine/adapters.py`,
+    `agent_loop.py`), SP-DB-PATH-XDG (`core/config.py`),
+    SP-CI-STATUS-CLIENT-CLASSIFY (`review/coder_loop.py`),
+    SP-SCRUB-PERSONAL-DATA-AT-HEAD (`repoach-llm-proxy.service`),
+    SP-STRUCTLOG-CACHE-TEST-FIXTURE (`tests/conftest.py`) and
+    SP-REVIEW-SURVIVES-TRANSPORT-FAILURES
+    (`test_proxy_output_cap_is_not_transport.py`, D9).
   - S4, SP-CHAINS-ENV-LEAVES-THE-REPO -> SP-CHAINS-SINGLE-SOURCE (drops
     `chains.env` from its `owns.code`) and SP-CODER-CHAINS-GUARD (extends
     the jail to the template and `coder-chains.env`; the two CI chain
     files are already under `.github/`).
   - Each slice after S1 -> the previous slice (ordering).
 - New / changed coupling: `settings.py` (owned by
-  SP-PROXY-FIRST-BYTE-DEADLINE) gains the resolver functions. That keeps
-  the import graph unchanged. The CLI (frontier) imports them.
+  SP-PROXY-FIRST-BYTE-DEADLINE) gains the resolver functions. That adds
+  no import edge: `settings.py` already imports `core.paths`
+  (`settings.py:16`), where `user_config_dir` and `notify_deprecated`
+  live. The CLI (frontier) imports the resolver.
 - Interactions:
   - SP-REVIEW-CHAINS-ANTHROPIC-FIRST D1/G1 now constrain the CI user's
     `.github/review-chains.env`, not a root file. They do not constrain
@@ -1066,8 +1092,9 @@ Amendment above). The decisions below are unchanged:
   removes `chains.env` (D3, Delivery slices).
 - Settled in review of this PR, not reopened without a change of the cited
   code: the catch sites are the three of the Interface table, `doctor`
-  included; only a proxy loads a chains file, the Coder loads none (D1,
-  D12); each value comparison belongs to one slice (One-time checks);
+  included; of the proxy and the Coder only the proxy loads a chains file,
+  the Coder loads none (D1, D12); each value comparison belongs to one
+  slice (One-time checks);
   S3's own `pull_request` run reads the base's root `chains.env` and S3
   still removes `source` (D5); the table "State after each slice" is the
   one statement of what applies between slices, and the legacy path is
