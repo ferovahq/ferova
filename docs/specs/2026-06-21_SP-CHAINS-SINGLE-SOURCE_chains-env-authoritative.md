@@ -26,8 +26,11 @@ will be superseded once its slices S3 and S4 land. From then on the
 chains will be per user: each user's chain will live in a user chains
 file outside any checkout (`$REPOACH_CHAINS_FILE`, else
 `$XDG_CONFIG_HOME/repoach/chains.env`), and the repository will track
-only a template (`src/repoach/llm_proxy/config/chains.example.env`) and
-repoach's own CI chains (`.github/review-chains.env`). Until then this
+only a template (`src/repoach/llm_proxy/config/chains.example.env`,
+location still open) and repoach's own CI chains: the review job's
+`.github/review-chains.env` and the Coder job's
+`.github/coder-chains.env`. A missing user chains file is refused, with
+no fallback. Until then this
 spec applies as written. After S4 the rest of it still holds once
 re-targeted:
 
