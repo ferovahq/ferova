@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-PER-USER
 title: Umbrella — each user owns their capability chains in a file outside the repository
-version: "0.10"
+version: "0.11"
 status: proposed
 author: jfaye
 created: 2026-11-29
@@ -22,6 +22,12 @@ constraints: {}
 ---
 
 # Umbrella — each user owns their capability chains in a file outside the repository
+
+Amendment (0.11, 2026-11-30, review findings): readers and writers refuse
+the same *unsafe file* (foreign owner, or group/world-writable), defined
+once in D11. Before, D6 and D11 gave the writers only the ownership check.
+`chains-init` and `migrate_chains` write `0600`, and `write_chains_env`
+keeps the target's mode, so no successful write is refused by the loader.
 
 Amendment (0.10, 2026-11-30, review findings): one more table, "State
 after each slice" (Delivery slices), is the single source for what each
@@ -320,10 +326,10 @@ working directory without naming it: `scripts/job_proxy.sh:135`
   If a selected file exists, it refuses with exit 2 before writing
   anything, so it never composes one role and refuses the other.
   `--force` first backs each existing selected file up to `<file>.bak`.
-  It refuses a target that a git repository tracks or that another user
-  owns (D6). It never runs implicitly: no command calls it except
-  `repoach onboard` (the future SP-INSTALL-DAEMON, outside this umbrella),
-  and no refusal of D2 runs it on the user's behalf.
+  It refuses a target that a git repository tracks (D6) or an existing
+  target that is unsafe (D11). It never runs implicitly: no command calls
+  it except `repoach onboard` (the future SP-INSTALL-DAEMON, outside this
+  umbrella), and no refusal of D2 runs it on the user's behalf.
 
 - **D5 — repoach's own CI is one more user.** The CI runner gets its two
   chains exactly as any user does (D1): through the role variables, never
@@ -396,7 +402,7 @@ working directory without naming it: `scripts/job_proxy.sh:135`
     contains it (`paths.is_tracked(resolved.parent, resolved)`, F16);
     this covers `.github/review-chains.env`, `.github/coder-chains.env`
     and the template;
-  - the resolved target is owned by another user (D11);
+  - the resolved target is unsafe (D11);
   - the target is the template, whatever its path (D3);
   - the tracking check cannot run: `is_tracked` raises
     `NotARepositoryError` because the `git` executable is missing. The
@@ -410,7 +416,8 @@ working directory without naming it: `scripts/job_proxy.sh:135`
   `~/.config/repoach/` by default. Enforcement lives in the CLI, the only
   production entry of both writers. `apply_chain_rewrite` and
   `write_chains_env` keep their contracts (SP-CHAINPILOT-APPLY-WRITE AC5,
-  SP-MFC-GENERATE AC4), and their owners gain no import edge.
+  SP-MFC-GENERATE AC4); the one change is the mode of the staged file in
+  `write_chains_env` (D11), and their owners gain no import edge.
 
 - **D7 — Migration of a checkout's `chains.env`.**
   - `repoach migrate-config` gains a third step,
@@ -423,6 +430,8 @@ working directory without naming it: `scripts/job_proxy.sh:135`
     - `<root>/chains.env` present and user file absent: move it.
     - Both present and byte-identical: remove the checkout copy.
     - Both present and different: `MigrationRefusedError`.
+    - An existing user file that is unsafe is refused, and the moved file
+      is `0600` (D11): a checkout copy may be group-writable.
     - `--dry-run` prints the step.
   - While a `<project_root>/chains.env` exists that is not the resolved
     file, a `review` proxy and each chain command running with role
@@ -489,13 +498,27 @@ working directory without naming it: `scripts/job_proxy.sh:135`
     that one. Users on a shared host each run their own proxies (the
     deployed units are `systemctl --user` units, A3). No request header,
     project file or server response selects or supplies a chain.
-  - `resolve_chains_file` refuses (`ChainsFileError`) a resolved file
-    whose owner is not the effective user (`st_uid != os.geteuid()`), or
-    that is writable by group or others. So a `REPOACH_CHAINS_FILE`
-    pointing into another user's home is never read, and another user
-    cannot plant a chain in yours. The writers (D6) and `chains-init`
-    (D4) apply the same ownership check to their target.
-  - `chains-init` creates each file `0600` under a `0700` directory
+  - *Unsafe file* (one rule for readers and writers): a file, symlinks
+    followed, whose owner is not the effective user
+    (`st_uid != os.geteuid()`), or that is writable by group or others.
+    - `resolve_chains_file` refuses (`ChainsFileError`) an unsafe
+      resolved file. So a `REPOACH_CHAINS_FILE` pointing into another
+      user's home is never read, and another user cannot plant a chain in
+      yours.
+    - The writers (D6), `chains-init` (D4) and `migrate_chains` (D7)
+      refuse, with exit 2, an existing target that is unsafe, before
+      writing anything, and leave it byte-identical.
+    - A successful write never leaves an unsafe file:
+      `write_chains_env` gives its staged file the target's mode, as
+      `apply_chain_rewrite` already does (`chain_apply.py:142`). Today it
+      takes the umask (`chain_generate.py:158-159`), so under umask 002
+      the rewritten file would be group-writable.
+    - Reason: an ownership check alone would let a writer fill a file
+      that others can change and the loader then refuses, a success that
+      hides a broken chain.
+  - `chains-init` and `migrate_chains` create each file `0600`, as
+    `migrate-config` does for env files (`PRIVATE_FILE_MODE`,
+    `migrate_cmds.py:55`), and `chains-init` creates directories `0700`
     (D4), so it is not readable by other users either.
 
 - **D12 — The Coder's own proxy.** The Coder chain is served by a proxy
@@ -556,8 +579,8 @@ working directory without naming it: `scripts/job_proxy.sh:135`
 - G3: `chains-init` composes either or both user chains files from the
   packaged template (D3, D4); the template is never read as a chain.
 - G4: `autopilot` and `regenerate-chains` write the user chains file by
-  default, refuse a tracked or absent target, and keep `.bak` beside the
-  target (D6).
+  default, refuse a tracked, template, unsafe or absent target, and keep
+  `.bak` beside the target (D6, D11).
 - G5: In CI, the CI user's review chain is `.github/review-chains.env`
   through `REPOACH_CHAINS_FILE`, and its Coder chain is the base ref's
   `.github/coder-chains.env` through `REPOACH_CODER_CHAINS_FILE` on a
@@ -569,8 +592,7 @@ working directory without naming it: `scripts/job_proxy.sh:135`
   and docstrings say "user chains file"; `doctor` shows it (D8).
 - G8: Every test in D9 is re-targeted as stated, none weakened.
 - G9: On a shared host, each user's processes read only that user's
-  chains files; a file owned by another user, or writable by others, is
-  refused (D11).
+  chains files; readers and writers refuse an unsafe file (D11).
 - G10: The Coder runs only on its own chain, through a `coder` proxy at
   `REPOACH_CODER_LLM_PROXY_BASE_URL`; the reviewers run only on the
   review chain (D12).
@@ -644,9 +666,8 @@ def settings_for_role(role: ChainRole) -> Settings: ...
   writers use it.
 - `resolve_chains_file` (loading) calls `resolve_chains_path`, then raises
   `ChainsFileError` for a role variable naming a missing file, and for an
-  existing file owned by another user or writable by group or others
-  (D11). It never raises for an absent XDG file: it returns
-  `exists=False`. The proxy entry, the four chain commands (through
+  existing unsafe file (D11). It never raises for an absent XDG file: it
+  returns `exists=False`. The proxy entry, the four chain commands (through
   `settings_for_role`) and `doctor` use it; the Coder never does (D12). The
   same pair serves the `coder` role.
 - `require_chain_source` raises `ChainsUnconfiguredError` (message = the
@@ -708,15 +729,17 @@ started with.
 
 CLI (`src/repoach/cli/`):
 - `repoach chains-init [--role review|coder] [--force]`: exit 0 composed,
-  exit 2 refused.
+  exit 2 refused (an existing selected file without `--force`, a tracked or
+  unsafe target).
 - `repoach autopilot` / `regenerate-chains`: `--role` default `review`;
   `--chains-path` default `None` = resolved user file of that role;
-  exit 2 on a tracked, template, foreign-owned or absent target.
+  exit 2 on a tracked, template, unsafe or absent target.
 - `repoach review fix`: exit 2 without `REPOACH_CODER_LLM_PROXY_BASE_URL`
   or against a gateway whose `chain_role` is not `coder`.
 - `repoach chains-audit` / `chain-status`: exit 2 without the user chains
   file.
-- `repoach migrate-config`: third step, `migrate_chains`.
+- `repoach migrate-config`: third step, `migrate_chains`; exit 2 on an
+  unsafe user file.
 - `repoach doctor`: one `chains[<role>]:` line per role.
 
 Files:
@@ -780,9 +803,10 @@ the base ref's `.github/coder-chains.env`.
   `autopilot` and `regenerate-chains` the file of their `--role`.
 - `REPOACH_CODER_LLM_PROXY_BASE_URL` pointing at a `review` proxy → the
   Coder exits 2 before any LLM call.
-- `REPOACH_CHAINS_FILE` pointing at a file another user owns, or a file
-  writable by group or others → `ChainsFileError`, exit 2, file not
-  read.
+- `REPOACH_CHAINS_FILE` pointing at an unsafe file (D11) →
+  `ChainsFileError`, exit 2, file not read.
+- `chains-init`, a writer or `migrate-config` with an existing unsafe
+  target → exit 2, file untouched, no `.bak` (D11).
 - `.github/coder-chains.env` absent from the base ref → the Coder job's
   proxy-start step fails; the CI user's review chain is not used in its
   place.
@@ -837,9 +861,10 @@ carries exactly the selectors of the slice it implements.
   while keeping its root `chains.env` entry, which S4 drops. Needs the
   owner's approval (workflow change).
 - S3 — per-role resolver with the role explicit at the CLI
-  (`settings_for_role`), fail-loud with no substitute, ownership and
-  mode checks (D11), `chains-init` for both roles, writer defaults and
-  `--role` with the tracked, template and foreign-owner refusals,
+  (`settings_for_role`), fail-loud with no substitute, the unsafe-file
+  refusals of readers and writers (D11), `chains-init` for both roles,
+  writer defaults and `--role` with the tracked, template and unsafe-target
+  refusals,
   `migrate_chains`, deprecation line, `doctor` lines, the Coder's own
   proxy (D12: core setting, `chain_role` in `/health` and its client check
   `require_gateway_chain_role`, `job_proxy.sh` dropping the old export for the `coder` role, `coder` unit), conftest `delenv`, `RestartPreventExitStatus=2`
@@ -970,13 +995,13 @@ flowchart TD
     AC[REPOACH_CODER_CHAINS_FILE absolute] -->|coder, set| R
     X[XDG_CONFIG_HOME/repoach/chains.env] -->|review, else| R
     XC[XDG_CONFIG_HOME/repoach/coder-chains.env] -->|coder, else| R
-    R -->|file exists, owned by the user| P[proxy Settings: .env < chains file < os.environ]
+    R -->|file exists and is safe| P[proxy Settings: .env < chains file < os.environ]
     R -->|file absent| E[exit 2: run repoach chains-init --role, no fallback]
     R -->|other owner or group/world-writable| F[exit 2: ChainsFileError]
     T[template chains.example.env, never read as a chain] -->|copied by| I[repoach chains-init]
     I -->|0600| X
     I -->|0600| XC
-    W[autopilot / regenerate-chains --role] -->|untracked, own target only, .bak beside| X
+    W[autopilot / regenerate-chains --role] -->|untracked, safe target only, .bak beside| X
     W --> XC
     D[repoach review fix] -->|REPOACH_CODER_LLM_PROXY_BASE_URL, chain_role coder| P
     C[CI user review chain: .github/review-chains.env at base] -->|REPOACH_CHAINS_FILE| A

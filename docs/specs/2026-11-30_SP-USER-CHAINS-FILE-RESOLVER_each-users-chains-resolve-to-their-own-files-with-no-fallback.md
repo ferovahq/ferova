@@ -1,7 +1,7 @@
 ---
 id: SP-USER-CHAINS-FILE-RESOLVER
 title: Each user's review and Coder chains resolve to files outside the repository, composed by hand or by chains-init, with no fallback
-version: 0.7
+version: 0.8
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -30,9 +30,8 @@ constraints: {}
 
 ## Intent
 
-Amended (0.7, 2026-11-30, review findings): the legacy path and its
-deprecation line are the review role's alone (D7, AC2); the umbrella's table
-"State after each slice" says what applies after S3.
+Amended (0.8, 2026-11-30): writers refuse unsafe files as readers do
+(umbrella D11).
 
 Slice S3 of SP-CHAINS-PER-USER, the code slice. The umbrella holds F1–F18,
 D1–D12, the Interface and the rationale and is normative; this spec
@@ -74,12 +73,12 @@ Digest of the umbrella decisions this slice implements:
   must equal `.github/review-chains.env` (check C2, umbrella). Keeping
   `source` until S4 is rejected.
 - D6: the writers take `--role`, default to the user file, and refuse an
-  absent, tracked, template or foreign-owned target.
+  absent, tracked, template or unsafe target.
 - D7: `migrate-config` gains `migrate_chains` and the deprecation line,
   both for the review role only (`legacy_chains_file` returns `None` for
   `coder`). It runs no git (AC6b).
 - D8, D9, D11: the `doctor` lines, the re-targets that do not depend on
-  the rename, the owner and mode refusal.
+  the rename, the unsafe-file refusal (AC11).
 - D12: the Coder's own proxy (AC12): `coder_llm_proxy_base_url`,
   `chain_role` in `/health`, `require_gateway_chain_role`, the
   `job_proxy.sh` export (S3 drops the old variable for `coder`), the
@@ -178,11 +177,13 @@ See the umbrella.
   git repo exits 2 with the file byte-identical and no `.bak`, and so does
   a symlink outside the repo pointing at it. With no `git` on `PATH` the
   write exits 2. An absent target exits 2 with no traceback. A successful
-  `--apply` leaves `.bak` beside the target.
+  `--apply` leaves `.bak` beside the target and, even under umask 002,
+  keeps the target's mode.
   `tests/unit/test_chains_writers_target_user_file.py`
 - [ ] AC6: migration (D7). `migrate-config` moves a checkout `chains.env`,
   removes an identical one, refuses a different one with exit 2, and
-  `--dry-run` changes nothing. It runs no git command.
+  `--dry-run` changes nothing. A moved file is `0600`, even from a `0664`
+  copy. It runs no git command.
   `tests/unit/test_migrate_chains.py`
 - [ ] AC6b: migration while `chains.env` is tracked (D7), real git, a
   temp origin and a clone. After `migrate_chains` moved the tracked
@@ -215,11 +216,12 @@ See the umbrella.
 - [ ] AC10: `scripts/ci_local.sh` is green. With a developer's real
   `~/.config/repoach/chains.env` and an exported `REPOACH_CHAINS_FILE` on
   the host, the suite's outcome is unchanged.
-- [ ] AC11: isolation (D11). A resolved file whose owner differs from the
-  effective user (`os.geteuid` faked at the OS boundary) raises
-  `ChainsFileError` and is not parsed; so does a group- or
-  world-writable file; the writers and `chains-init` refuse such a
-  target with exit 2 and leave it byte-identical.
+- [ ] AC11: isolation (D11). An unsafe file is one whose owner differs from
+  the effective user (`os.geteuid` faked at the OS boundary) or that is
+  group- or world-writable. A resolved unsafe file raises `ChainsFileError`
+  and is not parsed. The writers, `chains-init` (also with `--force`) and
+  `migrate-config` refuse an existing unsafe target with exit 2 and leave
+  it byte-identical.
   `tests/unit/test_chains_file_isolation.py`
 - [ ] AC12: the Coder's own proxy (D12), against a fake gateway at the
   HTTP boundary. `repoach review fix` exits 2 with
@@ -241,5 +243,4 @@ See the umbrella.
 
 ## Open Questions
 
-None. The owner decided on 2026-11-30 that S3 removes the CI `source`
-steps (D5, AC13).
+None. The owner settled D5 (AC13) on 2026-11-30.
