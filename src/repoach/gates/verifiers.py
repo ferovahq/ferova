@@ -787,7 +787,17 @@ _TOOLCHAIN_INSTALL_HINTS: dict[Language, tuple[tuple[str, str], ...]] = {
 
 
 def missing_toolchain_install_hints(language: Language) -> tuple[tuple[str, str], ...]:
-    """Return the missing executable and install instructions for standard tools."""
+    """Return the missing executable and install instructions for standard tools.
+
+    Args:
+        language: The language whose standard toolchain executables are
+            looked up on ``PATH``.
+
+    Returns:
+        One ``(binary, hint)`` pair per standard tool absent from ``PATH``,
+        where ``hint`` is an install command or documentation URL. Empty
+        when none are missing or the language has no entry.
+    """
     return tuple(
         (binary, hint)
         for binary, hint in _TOOLCHAIN_INSTALL_HINTS.get(language, ())
