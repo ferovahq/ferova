@@ -1,11 +1,11 @@
 ---
 id: SP-LANG-GO-VERIFIER
 title: Go vet verifier for changed Go files
-version: 0.1
-status: draft
+version: 0.2
+status: approved
 author: agent
 created: 2026-11-29
-updated: 2026-11-29
+updated: 2026-11-30
 
 owns:
   code: [tests/unit/test_go_verifier.py]
