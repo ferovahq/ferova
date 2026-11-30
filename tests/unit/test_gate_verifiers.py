@@ -289,6 +289,16 @@ def test_verifier_command_override_and_advisory_policy(tmp_path: Path, bare_path
     assert report.passed is True
 
 
+def test_option_like_filename_reaches_a_shell_verifier_as_a_path(
+    tmp_path: Path, bare_path: Path
+) -> None:
+    _write(tmp_path, "-x.sh", "echo hi\n")
+    _exe(bare_path.parent, "fake-bin/bash", 'printf "%s\\n" "$@" > bash_args\n')
+    report = run_verifiers(tmp_path, ["-x.sh"], _config("shell", disabled_verifiers=["shellcheck"]))
+    assert _outcome(report, "bash_n").status is VerifierStatus.PASS
+    assert (tmp_path / "bash_args").read_text().splitlines() == ["-n", "./-x.sh"]
+
+
 def test_yaml_parse_error_is_red_and_custom_tags_parse(tmp_path: Path) -> None:
     _write(tmp_path, ".gitlab-ci.yml", "test:\n  script:\n    - !reference [.base, script]\n")
     _write(tmp_path, "bad.yml", "a: [1, 2\nb: 3\n")

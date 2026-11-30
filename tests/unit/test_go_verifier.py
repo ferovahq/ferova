@@ -19,25 +19,33 @@ def _config(
     *,
     advisory: tuple[str, ...] = (),
     disabled: tuple[str, ...] = (),
+    timeout_s: int | None = None,
 ) -> GatesConfig:
     overrides = {"go_vet": command} if command is not None else {}
-    return GatesConfig.from_mapping(
-        {
-            "project": {"languages": ["go"]},
-            "gates": {
-                "verifier_commands": overrides,
-                "advisory_verifiers": list(advisory),
-                "disabled_verifiers": list(disabled),
-            },
-        }
-    )
+    mapping: dict[str, object] = {
+        "project": {"languages": ["go"]},
+        "gates": {
+            "verifier_commands": overrides,
+            "advisory_verifiers": list(advisory),
+            "disabled_verifiers": list(disabled),
+        },
+    }
+    if timeout_s is not None:
+        mapping["commands"] = {"timeout_s": timeout_s}
+    return GatesConfig.from_mapping(mapping)
 
 
-def _fake_go(root: Path, monkeypatch: pytest.MonkeyPatch, script: str) -> list[str]:
-    """Put a shell ``go`` alone on ``PATH`` and write the two changed files."""
+def _fake_go(
+    root: Path, monkeypatch: pytest.MonkeyPatch, script: str, *, tools: tuple[str, ...] = ()
+) -> list[str]:
+    """Put a shell ``go`` and the named real tools alone on ``PATH``; write two changed files."""
     fake_go = root / "go"
     fake_go.write_text(f"#!/bin/sh\n{script}\n")
     fake_go.chmod(0o755)
+    for tool in tools:
+        found = shutil.which(tool)
+        assert found is not None
+        (root / tool).symlink_to(found)
     monkeypatch.setenv("PATH", str(root))
     files = ["one.go", "two.go"]
     for path in files:
@@ -117,6 +125,21 @@ def test_go_vet_default_failure_is_advisory(
     assert "project diagnostic" in outcome.detail
 
 
+def test_go_vet_timeout_is_reported_as_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = _fake_go(tmp_path, monkeypatch, "exec sleep 5", tools=("sleep",))
+
+    report = run_verifiers(tmp_path, files, _config(timeout_s=1))
+    declared = run_verifiers(tmp_path, files, _config("go vet ./...", timeout_s=1))
+
+    (outcome,) = report.outcomes
+    assert outcome.status is VerifierStatus.ADVISORY
+    assert "timeout after 1s" in outcome.detail
+    assert declared.outcomes[0].status is VerifierStatus.FAIL
+    assert "timeout after 1s" in declared.outcomes[0].detail
+
+
 @pytest.mark.parametrize("name", ["-x.go", "+x.go", "@x.go"])
 def test_go_vet_file_scoped_option_like_filename_is_not_parsed_as_flag(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
@@ -193,20 +216,76 @@ def test_go_vet_pins_the_local_toolchain(
     assert set((tmp_path / "toolchains").read_text().splitlines()) == {"local"}
 
 
-def test_doctor_shows_go_vet_availability(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    (tmp_path / "repoach.toml").write_text('[project]\nlanguages = ["go"]\n')
-    bin_dir = tmp_path / "bin"
+def test_go_vet_override_can_opt_out_of_local_toolchain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = _fake_go(
+        tmp_path, monkeypatch, 'printf "%s|%s\\n" "$*" "$GOTOOLCHAIN" >> calls', tools=("env",)
+    )
+    monkeypatch.delenv("GOTOOLCHAIN", raising=False)
+
+    report = run_verifiers(tmp_path, files, _config("env GOTOOLCHAIN=auto go vet ./..."))
+
+    assert report.passed
+    assert (tmp_path / "calls").read_text().splitlines() == ["vet ./...|auto"]
+
+
+def test_go_vet_opt_out_without_go_is_a_blocking_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = _fake_go(tmp_path, monkeypatch, "exit 0", tools=("env",))
+    (tmp_path / "go").unlink()
+
+    report = run_verifiers(tmp_path, files, _config("env GOTOOLCHAIN=auto go vet ./..."))
+
+    (outcome,) = report.outcomes
+    assert not report.passed
+    assert outcome.status is VerifierStatus.FAIL
+    assert "exit status 127" in outcome.detail
+
+
+@pytest.mark.parametrize(("inherited", "seen"), [("-mod=vendor", "-mod=vendor"), (None, "unset")])
+def test_go_vet_does_not_force_goflags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inherited: str | None, seen: str
+) -> None:
+    files = _fake_go(tmp_path, monkeypatch, 'printf "%s\\n" "${GOFLAGS-unset}" >> goflags')
+    if inherited is None:
+        monkeypatch.delenv("GOFLAGS", raising=False)
+    else:
+        monkeypatch.setenv("GOFLAGS", inherited)
+
+    assert run_verifiers(tmp_path, files, _config()).passed
+    assert (tmp_path / "goflags").read_text().splitlines() == [seen]
+
+
+def _doctor_go_row(root: Path, monkeypatch: pytest.MonkeyPatch, *, with_go: bool) -> str:
+    """Return the ``go`` row of ``doctor --gates`` with ``git`` and an optional shell ``go``."""
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    (root / "repoach.toml").write_text('[project]\nlanguages = ["go"]\n')
+    bin_dir = root / "bin"
     bin_dir.mkdir()
     git = shutil.which("git")
     assert git is not None
     (bin_dir / "git").symlink_to(git)
-    monkeypatch.chdir(tmp_path)
+    if with_go:
+        (bin_dir / "go").write_text("#!/bin/sh\nexit 0\n")
+        (bin_dir / "go").chmod(0o755)
+    monkeypatch.chdir(root)
     monkeypatch.setenv("PATH", str(bin_dir))
-
     result = CliRunner().invoke(app, ["doctor", "--gates"])
-
     assert result.exit_code == 0, result.output
-    row = next(line for line in result.output.splitlines() if line.startswith("go "))
+    return next(line for line in result.output.splitlines() if line.startswith("go "))
+
+
+def test_doctor_shows_go_vet_availability(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    row = _doctor_go_row(tmp_path, monkeypatch, with_go=False)
     assert " yes " in row
     assert "go_vet=missing: go" in row
+
+
+def test_doctor_shows_go_vet_found_and_advisory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = _doctor_go_row(tmp_path, monkeypatch, with_go=True)
+    found = tmp_path / "bin" / "go"
+    assert f"go_vet=found: {found} (advisory until declared in [gates].verifier_commands)" in row
