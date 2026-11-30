@@ -211,6 +211,13 @@ def decode_json_values(text: str) -> list[object] | None:
     ``[`` in a comment body) is not JSON either: the decoder's
     ``RecursionError`` is caught with its decode error (0.21, B3), so the
     text is read as text and nothing raises.
+
+    Args:
+        text: A recorded string, surrounding whitespace ignored.
+
+    Returns:
+        Every top-level value in order (several for JSON Lines output), or ``None`` when
+        ``text`` is blank or any part of it does not decode.
     """
     decoder = json.JSONDecoder()
     stripped = text.strip()
@@ -332,7 +339,15 @@ def fixture_strings(value: object, path: str) -> list[tuple[str, str]]:
 
 
 def scanned_strings(fixture: dict[str, Any]) -> list[tuple[str, str]]:
-    """Every string of a fixture about to be written: each exchange first, as ``exchanges[<i>]``, then every other key."""
+    """Every string of a fixture about to be written: each exchange first, as ``exchanges[<i>]``, then every other key.
+
+    Args:
+        fixture: The fixture as it will be written; its ``calls`` are the recorded exchanges.
+
+    Returns:
+        ``(key path, string)`` pairs, as :func:`fixture_strings` reads them: the exchanges'
+        first, under ``exchanges[<i>]``, then every other key's, without a leading dot.
+    """
     calls: list[object] = list(fixture.get("calls") or [])
     found = [hit for i, c in enumerate(calls) for hit in fixture_strings(c, f"exchanges[{i}]")]
     rest = {key: value for key, value in fixture.items() if key != "calls"}
