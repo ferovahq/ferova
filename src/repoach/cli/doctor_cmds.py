@@ -43,7 +43,11 @@ from ..gates.config import (
     load_gates_config,
     resolve_refuter_max_judged,
 )
-from ..gates.verifiers import availability_table, node_install_hint
+from ..gates.verifiers import (
+    availability_table,
+    missing_toolchain_install_hints,
+    node_install_hint,
+)
 from ..project.config import ConfigError, config_path, load_project_config
 from ..project.resolve import (
     UNDECLARED_COMMAND_NOTE,
@@ -397,6 +401,9 @@ def print_gates(root: Path) -> None:
             f"{row.language.value:<11} {'yes' if row.declared else 'no':<9} "
             f"{','.join(row.extensions):<24} {row.selector_kind or '-':<8} {verifiers}"
         )
+        if row.declared:
+            for binary, hint in missing_toolchain_install_hints(row.language):
+                typer.echo(f"  {binary}_install=missing: {binary} -- install: {hint}")
     hint = node_install_hint(root)
     if hint is not None:
         typer.echo(f"node_install=node_modules absent -- run: {hint}")
