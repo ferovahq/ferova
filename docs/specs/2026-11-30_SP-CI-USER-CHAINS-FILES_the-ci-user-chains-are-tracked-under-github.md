@@ -1,0 +1,123 @@
+---
+id: SP-CI-USER-CHAINS-FILES
+title: The CI user's review chain and Coder chain are tracked under .github, beside the root chains.env
+version: 0.1
+status: proposed
+author: jfaye
+created: 2026-11-30
+updated: 2026-11-30
+
+owns:
+  code:
+    - .github/review-chains.env
+    - .github/coder-chains.env
+  resources: []
+
+depends_on:
+  - SP-CHAINS-SINGLE-SOURCE
+provides_to: []
+
+constraints: {}
+---
+
+# The CI user's two chains exist at base before anything reads them
+
+## Intent
+
+Slice S1 of SP-CHAINS-PER-USER (the umbrella holds the facts F1–F17, the
+decisions D1–D12 and the rationale; this spec restates only what S1
+implements). repoach's own CI is one more user, with two chains of its
+own: a review chain and a Coder chain, tracked under `.github/`. Both
+CI jobs will read them from the **base** ref (S2), so base must hold the
+files first. S1 adds them and changes nothing else: no workflow, no code.
+
+## Context
+
+- F1: `chains.env` is tracked at the root, three keys, `MODEL_OPUS`,
+  `MODEL_SONNET`, `MODEL_HAIKU`.
+- F11: the review job's workspace is the base ref; the Coder job's
+  workspace is the PR branch, where the base file is reached through
+  `git show`. A PR therefore cannot change the chains that review or fix
+  it, provided the files are already at base.
+- F13: the Coder jail already refuses the `.github/` prefix, so both
+  files are out of the bots' reach.
+
+## Decisions
+
+Verbatim from D5 of SP-CHAINS-PER-USER:
+
+- *CI review chain.* `.github/review-chains.env` is the chain the CI user
+  reviews with. Its initial content is today's `chains.env`, with a
+  header saying it is the CI user's review chain and that
+  SP-REVIEW-CHAINS-ANTHROPIC-FIRST D1 now applies to it.
+- *CI Coder chain.* `.github/coder-chains.env` is the chain the CI user's
+  Coder fixes PRs with, the CI counterpart of a user's
+  `coder-chains.env`. It is separate from the CI review chain and edited
+  on its own. Its initial content is today's `chains.env`, with a header
+  saying it is the CI user's Coder chain only.
+- From the slice list: from S1 until S4 merges, `chains.env` and
+  `.github/review-chains.env` carry the same `MODEL_*` values: a review
+  chain change in that window edits both files in the same PR. The Coder
+  file is not read until S2; from S2 on it is edited independently and is
+  not synced with either.
+
+## Goals
+
+- G1: both files are tracked, parse with `Chain.parse` and carry exactly
+  the three `MODEL_*` keys (A2 of the umbrella), each with its own header.
+- G2: `chains.env` and the two new files agree on the `MODEL_*` values at
+  S1's base.
+
+## Non-Goals
+
+- NG1: no workflow, `affected-jobs.toml` or code change (S2 and S3).
+- NG2: no change to `chains.env` itself (S4 moves it).
+
+## Assumptions
+
+- A1: the three `MODEL_*` keys are the whole chain contract (A2 of the
+  umbrella).
+
+## Interface
+
+Two tracked files, `.github/review-chains.env` and
+`.github/coder-chains.env`, in the `MODEL_*` format of
+SP-CHAINS-SINGLE-SOURCE (`format:capability-chains`). No code interface.
+
+## Behavior
+
+### Nominal
+
+The two files are added in one PR next to the unchanged `chains.env`.
+Nothing reads them yet.
+
+### Edge cases
+
+- A PR in the S1–S4 window that edits a review chain edits `chains.env`
+  and `.github/review-chains.env` together.
+
+### Failure scenarios
+
+- A header or key is malformed → `Chain.parse` fails, the AC is red.
+
+## Architecture Impact
+
+- Adds dependency: SP-CI-USER-CHAINS-FILES -> SP-CHAINS-SINGLE-SOURCE
+  (it reuses `format:capability-chains`).
+- New / changed coupling, cycles, or shared state: none.
+
+## Diagram
+
+N/A: two data files.
+
+## Acceptance Criteria
+
+- [ ] AC7a: repository facts, the CI chain files. `.github/review-chains.env`
+  and `.github/coder-chains.env` are tracked, parse with `Chain.parse`,
+  and carry exactly the three `MODEL_*` keys.
+  `tests/unit/test_chains_per_user_ci_files.py`
+
+## Open Questions
+
+None. The owner answered every question on 2026-11-30 (Approval in
+SP-CHAINS-PER-USER).

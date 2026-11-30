@@ -1,33 +1,46 @@
 ---
 id: SP-CHAINS-PER-USER
-title: Each user owns their capability chains in a file outside the repository
-version: 0.3
-status: approved
+title: Umbrella — each user owns their capability chains in a file outside the repository
+version: 0.4
+status: proposed
 author: jfaye
 created: 2026-11-29
 updated: 2026-11-30
 
 owns:
-  code:
-    - src/repoach/llm_proxy/config/chains.example.env
-    - .github/review-chains.env
-    - .github/coder-chains.env
-    - deploy/systemd/repoach-llm-proxy-coder.service
+  code: []
   resources: []
 
 depends_on:
-  - SP-CHAINS-SINGLE-SOURCE
-  - SP-UNIVERSAL-INSTALL
-  - SP-CHAINPILOT-APPLY-WRITE
-  - SP-MFC-GENERATE
-  - SP-CODER-CHAINS-GUARD
-  - SP-SUITE-HOST-ISOLATION
+  - SP-CI-USER-CHAINS-FILES
+  - SP-CI-JOBS-READ-CI-CHAINS
+  - SP-USER-CHAINS-FILE-RESOLVER
+  - SP-CHAINS-ENV-LEAVES-THE-REPO
 provides_to: []
 
 constraints: {}
 ---
 
-# Each user owns their capability chains in a file outside the repository
+# Umbrella — each user owns their capability chains in a file outside the repository
+
+Amendment (0.4, 2026-11-30): split into one slice spec per delivery
+slice. The design below is unchanged and was approved by the owner on
+2026-11-30 (Approval). The status goes back to `proposed` and this spec
+becomes an umbrella that owns no code and names no test selector: the
+merge gate grades the acceptance selectors of an `approved` spec at the
+PR head, so a documentation-only PR could not carry an approved spec
+whose tests do not exist yet, and a later code PR must carry every
+selector of the spec it names, which four slices cannot do for one
+spec. Each slice now has its own spec, status `proposed`, owning the
+code paths and the acceptance criteria of its slice (S1
+SP-CI-USER-CHAINS-FILES, S2 SP-CI-JOBS-READ-CI-CHAINS, S3
+SP-USER-CHAINS-FILE-RESOLVER, S4 SP-CHAINS-ENV-LEAVES-THE-REPO). The 12
+acceptance criteria of 0.3 land in exactly one slice, with their wording
+(mapping in Delivery slices); AC7 and AC8 span several slices and are
+split by sentence into lettered criteria. The slice specs stay short on
+purpose: the review tooling reads only the first 12 000 characters of a
+spec, so the facts F1–F17 and the full decisions D1–D12 live here, and
+each slice restates only what it implements.
 
 ## Intent
 
@@ -337,7 +350,7 @@ working directory without naming it: `scripts/job_proxy.sh:135`
   | `tests/integration/test_job_proxy_collision.py` | proxy started with `cwd=ROOT`, so it reads the root `chains.env` | each `helper_env` sets `REPOACH_CHAINS_FILE` to a file in `tmp_path`; collision assertions unchanged |
   | `tests/unit/test_proxy_output_cap_is_not_transport.py:394` | message says "remove it from chains.env" | message names the resolved user chains file |
   | `tests/unit/test_config.py::test_host_dotenv_and_chains_env_are_never_read` | core never reads a project `chains.env` | unchanged (still true) |
-  | `tests/unit/test_env_example_completeness.py` | chain keys excluded as living in `chains.env` | same exclusions, docstring re-targeted; `REPOACH_CHAINS_FILE` asserted declared in `.env.example` |
+  | `tests/unit/test_env_example_completeness.py` | chain keys excluded as living in `chains.env` | same exclusions, docstring re-targeted; `REPOACH_CHAINS_FILE`, `REPOACH_CODER_CHAINS_FILE`, `REPOACH_PROXY_CHAIN_ROLE` and `REPOACH_CODER_LLM_PROXY_BASE_URL` asserted declared in `.env.example` (AC7c of S3) |
   | writer suites (`test_chain_apply.py`, `test_chain_loop.py`, `test_chain_regen.py`, `test_chain_generate.py`, `tests/integration/test_chain_regen_freshness.py`) | explicit `tmp_path / "chains.env"` | unchanged: they pass explicit paths |
 
   `tests/conftest.py::_hermetic_xdg_dirs` also deletes `REPOACH_CHAINS_FILE`,
@@ -605,7 +618,10 @@ the base ref's `.github/coder-chains.env`.
 
 ## Delivery slices
 
-Ordered. Each slice is one PR, and each leaves CI green.
+Ordered. Each slice is one PR, and each leaves CI green. Each slice has
+its own spec (status `proposed` until its implementation PR, which
+carries the slice's tests and moves the spec to `approved`), so the PR
+carries exactly the selectors of the slice it implements.
 
 - S1 — add `.github/review-chains.env` and `.github/coder-chains.env`,
   each a copy of `chains.env` with its own header. No workflow change,
@@ -642,8 +658,31 @@ Ordered. Each slice is one PR, and each leaves CI green.
   `test_routing_*` re-targets, docs and docstrings (G7). In the same PR,
   SP-CHAINS-SINGLE-SOURCE `owns.code` drops `chains.env`.
 
+### Acceptance criteria by slice
+
+| Slice | Spec | Owns (code) | Criteria of 0.3 it carries |
+|-------|------|-------------|----------------------------|
+| S1 | SP-CI-USER-CHAINS-FILES | `.github/review-chains.env`, `.github/coder-chains.env` | AC7a (the CI chain files are tracked and parse) |
+| S2 | SP-CI-JOBS-READ-CI-CHAINS | none (the workflow is frontier) | AC7b (workflow steps and `affected-jobs.toml`) |
+| S3 | SP-USER-CHAINS-FILE-RESOLVER | `deploy/systemd/repoach-llm-proxy-coder.service` | AC1, AC2, AC3, AC4, AC5, AC6, AC7c (`.env.example`), AC8a (seven re-targeted pins), AC9, AC10, AC11, AC12 |
+| S4 | SP-CHAINS-ENV-LEAVES-THE-REPO | `src/repoach/llm_proxy/config/chains.example.env` | AC7d (`chains.env` untracked and ignored, the template), AC8b (three re-targeted pins) |
+
+No slice spec owns a test file (the original spec owned none, and an
+owned test importing source would add import edges). The 19 selectors of
+0.3 are all carried: AC7's single
+`test_chains_per_user_tracking.py` is split into three files, one per
+slice that owns a part of it (S1, S2, S4), because a file belongs to at
+most one spec. AC9 named the same file as AC3, so S3 counts it once.
+
 ## Architecture Impact
 
+- Edges: this umbrella owns no code, so it declares only its four
+  children. The edges below are declared by the slice that holds the
+  coupling: SP-USER-CHAINS-FILE-RESOLVER -> SP-CHAINS-SINGLE-SOURCE,
+  SP-UNIVERSAL-INSTALL, SP-CHAINPILOT-APPLY-WRITE, SP-MFC-GENERATE and
+  SP-SUITE-HOST-ISOLATION; SP-CHAINS-ENV-LEAVES-THE-REPO ->
+  SP-CHAINS-SINGLE-SOURCE and SP-CODER-CHAINS-GUARD; SP-CI-USER-CHAINS-FILES
+  -> SP-CHAINS-SINGLE-SOURCE; each slice after S1 -> the previous slice.
 - Adds dependency: SP-CHAINS-PER-USER -> SP-CHAINS-SINGLE-SOURCE (it
   consumes `format:capability-chains` and amends that spec's NG3).
 - Adds dependency: SP-CHAINS-PER-USER -> SP-UNIVERSAL-INSTALL
@@ -701,101 +740,20 @@ flowchart TD
 
 ## Acceptance Criteria
 
-- [ ] AC1 (two users, no diff): two clones of one origin pull `develop`.
-  User A and user B each get a distinct `XDG_CONFIG_HOME`, run
-  `chains-init`, then write different chains through the `autopilot`
-  write path with `--apply`. Afterwards each user's
-  `Settings().model_opus` is their own value, `git status --porcelain` is
-  empty in both clones, `git diff origin/develop` is empty, and each
-  `.bak` sits beside its user's file, outside the clones. Neither
-  user's file is opened while resolving or writing the other's.
-  `tests/integration/test_chains_per_user_two_users.py`
-- [ ] AC2: resolution (D1), for each role. The role variable
-  (`REPOACH_CHAINS_FILE`, `REPOACH_CODER_CHAINS_FILE`) when absolute wins. Relative
-  values raise `ChainsFileError`; a missing file is refused at loading
-  (`resolve_chains_file`, exit 2, no fallback) but not at path
-  resolution (`resolve_chains_path`). `XDG_CONFIG_HOME` is
-  honoured and a relative one is ignored. A change of either variable
-  after import takes effect. A cwd or project-root `chains.env` is not
-  read and emits one deprecation line. Precedence is `.env` < chains file
-  < `os.environ`. A `coder` proxy never opens the review file and a
-  `review` proxy never opens the Coder file; an unknown
-  `REPOACH_PROXY_CHAIN_ROLE` raises `ChainsFileError`.
-  `tests/unit/test_chains_file_resolution.py`
-- [ ] AC3: absent file (D2). The proxy entry exits 2 with the line
-  naming the path, `REPOACH_CHAINS_FILE` and `repoach chains-init`;
-  `chains-audit`, `chain-status`, `autopilot` and `regenerate-chains` do
-  the same; with all three `MODEL_*` exported and no file, the proxy
-  entry still exits 2; no template or `DEFAULT` chain is loaded in that
-  case; `Settings()` builds without the file. With the review file
-  present and the Coder file absent, a `coder` proxy entry exits 2 and
-  loads no chain.
-  `tests/unit/test_chains_source_required.py`
-- [ ] AC4: `chains-init` resolves the target with `resolve_chains_path`, so
-  it creates a file whose `REPOACH_CHAINS_FILE` or
-  `REPOACH_CODER_CHAINS_FILE` target does not exist yet. It writes the packaged template byte-for-byte to
-  both roles' files, or to one with `--role`. With one selected file
-  existing it exits 2 and writes neither; with `--force` it backs each
-  existing file up to `.bak`. The created file has mode `0600` and a created directory
-  `0700`. The template is reachable through `importlib.resources`.
-  `tests/unit/test_chains_init_cmd.py`
-- [ ] AC5: writers (D6). The default target is the resolved user file of
-  `--role` (`review` by default), and the other role's file is left
-  byte-identical. A target that is the template exits 2. A
-  tracked target in a temp git repo exits 2 with the file byte-identical
-  and no `.bak`, and so does a symlink outside the repo pointing at it.
-  With no `git` on `PATH` the write exits 2. An absent target exits 2
-  with no traceback. A successful
-  `--apply` leaves `.bak` beside the target.
-  `tests/unit/test_chains_writers_target_user_file.py`
-- [ ] AC6: migration (D7). `migrate-config` moves a checkout `chains.env`,
-  removes an identical one, refuses a different one with exit 2, and
-  `--dry-run` changes nothing.
-  `tests/unit/test_migrate_chains.py`
-- [ ] AC7: repository facts. `git ls-files chains.env` is empty and
-  `git check-ignore -q chains.env` succeeds. The template and
-  `.github/review-chains.env` are tracked, parse with `Chain.parse`, and
-  carry exactly the three `MODEL_*` keys, and so does
-  `.github/coder-chains.env`. No `source chains.env` remains under
-  `.github/workflows/`. The review job's proxy-start step sets
-  `REPOACH_CHAINS_FILE` to `.github/review-chains.env`; the Coder job's
-  sets `REPOACH_PROXY_CHAIN_ROLE` to `coder` and
-  `REPOACH_CODER_CHAINS_FILE` to a `runner.temp` file produced by
-  `git show` of `.github/coder-chains.env` from the base ref, and names
-  neither `review-chains.env` nor `chains.env`. `.github/affected-jobs.toml` lists
-  both CI chain files and not `chains.env`. `.env.example` declares
-  `REPOACH_CHAINS_FILE`, `REPOACH_CODER_CHAINS_FILE`,
-  `REPOACH_PROXY_CHAIN_ROLE` and `REPOACH_CODER_LLM_PROXY_BASE_URL`.
-  `tests/unit/test_chains_per_user_tracking.py`
-- [ ] AC8: re-targeted pins (D9) are green with the stated assertions:
-  `tests/unit/test_chains_single_source.py`,
-  `tests/unit/test_settings_chains_env_precedence.py`,
-  `tests/unit/test_proxy_env_residue.py::test_env_files_excludes_foreign_path`,
-  `tests/integration/test_chains_audit_cli.py`,
-  `tests/unit/test_routing_chain.py`, `tests/unit/test_routing_refs.py`,
-  `tests/unit/test_review_coder_loop.py`,
-  `tests/integration/test_job_proxy_collision.py`,
-  `tests/unit/test_proxy_output_cap_is_not_transport.py`,
-  `tests/unit/test_env_example_completeness.py`.
-- [ ] AC9: `doctor` prints one `chains[<role>]:` line per role for the
-  present, absent and invalid variable cases, and exits as it does today. `tests/unit/test_chains_source_required.py`
-- [ ] AC10: `scripts/ci_local.sh` is green. With a developer's real
-  `~/.config/repoach/chains.env` and an exported `REPOACH_CHAINS_FILE` on
-  the host, the suite's outcome is unchanged.
-- [ ] AC11: isolation (D11). A resolved file whose owner differs from the
-  effective user (`os.geteuid` faked at the OS boundary) raises
-  `ChainsFileError` and is not parsed; so does a group- or
-  world-writable file; the writers and `chains-init` refuse such a
-  target with exit 2 and leave it byte-identical.
-  `tests/unit/test_chains_file_isolation.py`
-- [ ] AC12: the Coder's own proxy (D12). `repoach review fix` exits 2
-  with `REPOACH_CODER_LLM_PROXY_BASE_URL` unset, even with
-  `REPOACH_LLM_PROXY_BASE_URL` set, and exits 2 against a fake gateway
-  (HTTP boundary) whose `/health` reports `chain_role: review`; a review
-  exits 2 against one reporting `coder`. `job_proxy.sh start` with
-  `REPOACH_PROXY_CHAIN_ROLE=coder` exports
-  `REPOACH_CODER_LLM_PROXY_BASE_URL` and not `REPOACH_LLM_PROXY_BASE_URL`.
-  `tests/unit/test_coder_chain_role.py`
+- [ ] AC1: the four slice specs (SP-CI-USER-CHAINS-FILES,
+  SP-CI-JOBS-READ-CI-CHAINS, SP-USER-CHAINS-FILE-RESOLVER,
+  SP-CHAINS-ENV-LEAVES-THE-REPO) are implemented and merged in that
+  order; each implementation PR carries every selector of its own spec
+  and moves it to `approved`; `repoach arch check --base origin/develop`
+  → `edge-honesty: ok` at each merge.
+- [ ] AC2: every acceptance criterion of 0.3 lives in exactly one slice
+  spec (the table in Delivery slices); this umbrella names no test
+  selector and owns no code, so no PR is graded against a selector of
+  another slice.
+- [ ] AC3 (end state, written beside this line by the verifier after S4):
+  `git ls-files chains.env` is empty; `git check-ignore -q chains.env`
+  succeeds; no `source chains.env` remains under `.github/workflows/`;
+  `scripts/ci_local.sh` is green.
 
 ## Open Questions
 
@@ -803,7 +761,11 @@ None. The owner answered every question on 2026-11-30 (Approval below).
 
 ## Approval
 
-Approved by the owner on 2026-11-30 (owner decisions):
+Design approved by the owner on 2026-11-30 (owner decisions). The same
+day the owner decided to set this spec back to `proposed` and to split
+it into four slice specs, one per delivery slice, so that each
+implementation PR carries exactly the selectors of its own slice (see the
+Amendment above). The decisions below are unchanged:
 
 - Q1: a missing chains file is a loud refusal with exit 2 and no fallback
   of any kind; each chain is the user's client-side setting, composed by
@@ -814,7 +776,7 @@ Approved by the owner on 2026-11-30 (owner decisions):
   never a fallback, and `chains-init` may copy it (D3).
 - Clarification (2026-11-30, no change of decision): path resolution is
   split from loading so that `chains-init` can create a file the loader
-  would refuse (D1, D4, Interface, AC2, AC4); D12 and `migrate-config`
+  would refuse (D1, D4, Interface, and AC2 and AC4 of SP-USER-CHAINS-FILE-RESOLVER); D12 and `migrate-config`
   are confirmed unchanged.
 - Q3: the Coder has its own chain, distinct from the review chain and
   resolved on the same principle: per user, composed by hand or by

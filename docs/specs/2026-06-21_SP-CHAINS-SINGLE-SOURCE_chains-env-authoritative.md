@@ -21,9 +21,11 @@ constraints: {}
 
 ## Amended (0.2, 2026-11-29) by SP-CHAINS-PER-USER
 
-Pending: SP-CHAINS-PER-USER is approved (owner decisions, 2026-11-30)
-and no code has changed yet. NG3 will be superseded once its slices S3
-and S4 land. From then on the chains will be per user: each user owns a
+Pending: the design of SP-CHAINS-PER-USER is approved (owner decisions,
+2026-11-30); the umbrella and its four slice specs are `proposed` until
+each slice is implemented, and no code has changed yet. NG3 will be
+superseded once its slices S3 and S4 land (SP-USER-CHAINS-FILE-RESOLVER,
+SP-CHAINS-ENV-LEAVES-THE-REPO). From then on the chains will be per user: each user owns a
 review chain and a separate Coder chain, each in a user chains file
 outside any checkout (`$REPOACH_CHAINS_FILE`, else
 `$XDG_CONFIG_HOME/repoach/chains.env`; `$REPOACH_CODER_CHAINS_FILE`, else
