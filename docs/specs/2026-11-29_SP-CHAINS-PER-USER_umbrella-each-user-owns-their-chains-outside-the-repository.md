@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-PER-USER
 title: Umbrella — each user owns their capability chains in a file outside the repository
-version: "0.21"
+version: "0.22"
 status: proposed
 author: jfaye
 created: 2026-11-29
@@ -25,6 +25,9 @@ constraints: {}
 ---
 
 # Umbrella — each user owns their capability chains in a file outside the repository
+
+Amendment (0.22, 2026-12-01, review findings): S3c depends on S3b, its
+previous slice in the delivery order.
 
 Amendment (0.21, 2026-12-01, review findings): *Declared names*: every
 project function or type a slice cites is declared there, with its
@@ -1132,8 +1135,8 @@ most one spec. AC9 named the same file as AC3; since 0.17 it has its own,
     SP-CHAINPILOT-AUDIT-LOG, SP-CHAINPILOT-LOOP, SP-CHAINPILOT-PLAN and
     SP-CHAINPILOT-CHAIN-REWRITE (files in S4's Architecture Impact).
   - Each slice after S1 -> the previous slice (ordering), in the order
-    S1, S2, S3a, S3d, S3b, S3c, S4: S3d depends on S3a, S3b and S3c on S3a
-    and S3d, and S4 on S3d, S3b and S3c.
+    S1, S2, S3a, S3d, S3b, S3c, S4: S3d depends on S3a, S3b on S3a and
+    S3d, S3c on S3a, S3d and S3b, and S4 on S3d, S3b and S3c.
 - New / changed coupling: `settings.py` (owned by
   SP-PROXY-FIRST-BYTE-DEADLINE) gains the resolver functions. That adds
   no import edge: `settings.py` already imports `core.paths`

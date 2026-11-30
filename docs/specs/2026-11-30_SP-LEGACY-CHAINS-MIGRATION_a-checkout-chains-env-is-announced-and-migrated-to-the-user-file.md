@@ -1,7 +1,7 @@
 ---
 id: SP-LEGACY-CHAINS-MIGRATION
 title: A checkout chains.env is announced and migrated to the user chains file, and doctor shows both chains
-version: "0.4"
+version: "0.5"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -14,6 +14,7 @@ owns:
 depends_on:
   - SP-USER-CHAINS-FILE-RESOLVER
   - SP-CHAINS-INIT-AND-WRITERS
+  - SP-CODER-PROXY-OWN-CHAIN
   - SP-UNIVERSAL-INSTALL
   - SP-PROXY-FIRST-BYTE-DEADLINE
   - SP-CHAIN-STATUS-DIGEST
@@ -25,6 +26,9 @@ constraints: {}
 # A checkout chains.env is announced and moved to the user chains file
 
 ## Intent
+
+Amended (0.5, 2026-12-01, review findings): depends on S3b, the previous
+slice.
 
 Amended (0.4, 2026-12-01, review findings): every cited name is declared.
 
@@ -193,7 +197,8 @@ A review user with a checkout `chains.env` sees the deprecation line, runs
 
 - Adds dependency: SP-LEGACY-CHAINS-MIGRATION ->
   SP-USER-CHAINS-FILE-RESOLVER (the resolver), SP-CHAINS-INIT-AND-WRITERS
-  (the writers' `--role`), SP-UNIVERSAL-INSTALL
+  (the writers' `--role`), SP-CODER-PROXY-OWN-CHAIN (ordering),
+  SP-UNIVERSAL-INSTALL
   (`migrate-config`, `doctor`, `notify_deprecated`),
   SP-PROXY-FIRST-BYTE-DEADLINE (`settings.py`) and SP-CHAIN-STATUS-DIGEST
   (`cli/chain_status.py`).
