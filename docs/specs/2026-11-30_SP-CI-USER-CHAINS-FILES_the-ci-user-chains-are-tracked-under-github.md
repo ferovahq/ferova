@@ -1,11 +1,11 @@
 ---
 id: SP-CI-USER-CHAINS-FILES
 title: The CI user's review chain and Coder chain are tracked under .github, beside the root chains.env
-version: "0.5"
+version: "0.6"
 status: proposed
 author: jfaye
 created: 2026-11-30
-updated: 2026-11-30
+updated: 2026-12-01
 
 owns:
   code:
@@ -23,6 +23,9 @@ constraints: {}
 # The CI user's two chains exist at base before anything reads them
 
 ## Intent
+
+Amended (0.6, 2026-12-01, review findings): the Interface names the
+module and owning spec of every signature.
 
 Amended (0.5, 2026-11-30, review findings): Goals, Non-Goals and
 Assumptions are this slice's own.
@@ -97,6 +100,14 @@ Digest of D5 of SP-CHAINS-PER-USER (the umbrella's wording is normative):
 Two tracked files, `.github/review-chains.env` and
 `.github/coder-chains.env`, in the `MODEL_*` format of
 SP-CHAINS-SINGLE-SOURCE (`format:capability-chains`). No code interface.
+
+Modules and owners:
+
+| Names | Module | Owning spec |
+|---|---|---|
+| the review chain file | `.github/review-chains.env` | this spec |
+| the Coder chain file | `.github/coder-chains.env` | this spec |
+| `Chain.parse` | `src/repoach/llm_proxy/routing/chain.py` | unowned |
 
 ## Behavior
 

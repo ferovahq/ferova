@@ -1,11 +1,11 @@
 ---
 id: SP-USER-CHAINS-FILE-RESOLVER
 title: Each user's review and Coder chains resolve to files outside the repository, with no fallback
-version: "0.16"
+version: "0.17"
 status: proposed
 author: jfaye
 created: 2026-11-30
-updated: 2026-11-30
+updated: 2026-12-01
 
 owns:
   code: []
@@ -30,6 +30,9 @@ constraints: {}
 # Each user's chains resolve to the user's own files, and a missing file is refused
 
 ## Intent
+
+Amended (0.17, 2026-12-01, review findings): the Interface names the
+module and owning spec of every signature.
 
 Amended (0.16, 2026-11-30): `chains-init`, the writers and the template
 moved to S3d; the unsafe-file predicate is declared.
@@ -129,6 +132,18 @@ catches them):
 |---|------|---------|---------|
 | 1 | proxy entry, `python -m repoach.llm_proxy` | both | the message as one line, exit 2, no traceback |
 | 2 | CLI frontier: `chains-audit`, `chain-status`, `autopilot`, `regenerate-chains` | both | same as 1 |
+
+Modules and owners:
+
+| Names | Module | Owning spec |
+|---|---|---|
+| every name of the code block above, `_env_files`, `Settings` | `src/repoach/llm_proxy/config/settings.py` | SP-PROXY-FIRST-BYTE-DEADLINE |
+| proxy entry | `src/repoach/llm_proxy/__main__.py` | unowned |
+| `chains-audit`, `autopilot`, `regenerate-chains` | `src/repoach/cli/main.py` | unowned |
+| `chain-status` | `src/repoach/cli/chain_status.py` | SP-CHAIN-STATUS-DIGEST |
+| `_hermetic_xdg_dirs` | `tests/conftest.py` | SP-STRUCTLOG-CACHE-TEST-FIXTURE |
+| `source` steps | `.github/workflows/auto-review.yml` | unowned |
+| `RestartPreventExitStatus=2` | `deploy/systemd/repoach-llm-proxy.service` | SP-SCRUB-PERSONAL-DATA-AT-HEAD |
 
 ## Behavior
 

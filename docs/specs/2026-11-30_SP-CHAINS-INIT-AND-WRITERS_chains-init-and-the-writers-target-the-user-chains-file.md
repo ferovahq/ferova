@@ -1,11 +1,11 @@
 ---
 id: SP-CHAINS-INIT-AND-WRITERS
 title: chains-init composes a user's chains from a packaged template, and the writers rewrite only the user chains file
-version: "0.1"
+version: "0.2"
 status: proposed
 author: jfaye
 created: 2026-11-30
-updated: 2026-11-30
+updated: 2026-12-01
 
 owns:
   code:
@@ -17,6 +17,7 @@ depends_on:
   - SP-UNIVERSAL-INSTALL
   - SP-CHAINPILOT-APPLY-WRITE
   - SP-MFC-GENERATE
+  - SP-PROXY-FIRST-BYTE-DEADLINE
 provides_to: []
 
 constraints: {}
@@ -25,6 +26,9 @@ constraints: {}
 # chains-init and the writers target the user's own chains file
 
 ## Intent
+
+Amended (0.2, 2026-12-01, review findings): the Interface names the
+module and owning spec of every signature.
 
 Slice S3d of SP-CHAINS-PER-USER: the write path. It was part of slice S3a
 until S3a was split on 2026-11-30. Facts, rationale and history are in the
@@ -108,6 +112,18 @@ Catch sites (from the umbrella; library code never catches the errors):
 |---|------|---------|---------|
 | 2 | CLI frontier: `chains-init`, `autopilot`, `regenerate-chains` | `ChainsFileError` and `ChainsUnconfiguredError` | the message as one line, exit 2, no traceback |
 
+Modules and owners:
+
+| Names | Module | Owning spec |
+|---|---|---|
+| `ChainRole`, `ChainsFileError`, `ChainsFileResolution`, `resolve_chains_path`, `chains_file_is_unsafe` | `src/repoach/llm_proxy/config/settings.py` | SP-PROXY-FIRST-BYTE-DEADLINE |
+| `write_chains_env` | `src/repoach/llm_proxy/routing/chain_generate.py` | SP-MFC-GENERATE |
+| `apply_chain_rewrite` | `src/repoach/review/chain_apply.py` | SP-CHAINPILOT-APPLY-WRITE |
+| `is_tracked`, `NotARepositoryError` | `src/repoach/core/paths.py` | SP-UNIVERSAL-INSTALL |
+| `chains-init` (new, beside the other chain commands), `autopilot`, `regenerate-chains` | `src/repoach/cli/main.py` | unowned |
+| the template | `src/repoach/llm_proxy/config/chains.example.env` | this spec |
+| `Chain.parse` | `src/repoach/llm_proxy/routing/chain.py` | unowned |
+
 ## Behavior
 
 ### Nominal
@@ -126,6 +142,7 @@ A user runs `repoach chains-init`, edits the two files or lets
 ## Architecture Impact
 
 - Adds dependency: SP-CHAINS-INIT-AND-WRITERS ->
+  SP-PROXY-FIRST-BYTE-DEADLINE (`settings.py`, called),
   SP-USER-CHAINS-FILE-RESOLVER (resolver and predicate),
   SP-UNIVERSAL-INSTALL (`is_tracked`), SP-CHAINPILOT-APPLY-WRITE and
   SP-MFC-GENERATE (it redirects their write target at the CLI; their

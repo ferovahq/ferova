@@ -1,11 +1,11 @@
 ---
 id: SP-CHAINS-PER-USER
 title: Umbrella — each user owns their capability chains in a file outside the repository
-version: "0.19"
+version: "0.20"
 status: proposed
 author: jfaye
 created: 2026-11-29
-updated: 2026-11-30
+updated: 2026-12-01
 
 owns:
   code: []
@@ -25,6 +25,13 @@ constraints: {}
 ---
 
 # Umbrella — each user owns their capability chains in a file outside the repository
+
+Amendment (0.20, 2026-12-01, review findings): one more rule of the slice
+contract. *Named modules*: every signature names its module and the spec
+that owns it, or says `unowned`, and `depends_on` carries each owner a
+slice edits or calls. Each Interface ends with that table. S3b and S3d add
+SP-PROXY-FIRST-BYTE-DEADLINE, S4 adds SP-UNIVERSAL-GATES, and
+`chains-init` goes beside the other chain commands in `cli/main.py`.
 
 Amendment (0.19, 2026-11-30, review findings): the Approval cites AC4 under
 SP-CHAINS-INIT-AND-WRITERS, where 0.18 moved it.
@@ -848,6 +855,27 @@ holds. `repoach review fix` is not a catch site: it loads no chains file
 (D1) and exits 2 on its own errors, a missing
 `REPOACH_CODER_LLM_PROXY_BASE_URL` or a `GatewayChainRoleError` (D12).
 
+Modules and owners:
+
+| Names | Module | Owning spec |
+|---|---|---|
+| resolver names, `settings_for_role`, `chains_file_is_unsafe`, `legacy_chains_file` | `src/repoach/llm_proxy/config/settings.py` | SP-PROXY-FIRST-BYTE-DEADLINE |
+| `GatewayChainRoleError`, `require_gateway_chain_role` | `src/repoach/agent_engine/adapters.py` | SP-UNIVERSAL-PROVIDERS |
+| `_gateway_client` | `src/repoach/agent_engine/agent_loop.py` | SP-UNIVERSAL-PROVIDERS |
+| `coder_llm_proxy_base_url`, `require_coder_llm_proxy_base_url` | `src/repoach/core/config.py` | SP-DB-PATH-XDG |
+| `AppRuntime.startup` | `src/repoach/llm_proxy/api/runtime.py` | unowned |
+| `/health` (`health`) | `src/repoach/llm_proxy/api/routes.py` | unowned |
+| proxy entry | `src/repoach/llm_proxy/__main__.py` | unowned |
+| `chains-init`, `chains-audit`, `autopilot`, `regenerate-chains` | `src/repoach/cli/main.py` | unowned |
+| `chain-status` | `src/repoach/cli/chain_status.py` | SP-CHAIN-STATUS-DIGEST |
+| `migrate_chains`, beside `migrate_env` and `MigrationRefusedError` | `src/repoach/cli/migrate_cmds.py` | unowned |
+| `doctor` | `src/repoach/cli/doctor_cmds.py` | unowned |
+| `repoach review fix` | `src/repoach/cli/review_cmds.py` | unowned |
+| `write_chains_env` | `src/repoach/llm_proxy/routing/chain_generate.py` | SP-MFC-GENERATE |
+| `apply_chain_rewrite` | `src/repoach/review/chain_apply.py` | SP-CHAINPILOT-APPLY-WRITE |
+| `is_tracked`, `notify_deprecated`, `user_config_dir` | `src/repoach/core/paths.py` | SP-UNIVERSAL-INSTALL |
+| `is_path_allowed` | `src/repoach/review/coder_loop.py` | SP-CI-STATUS-CLIENT-CLASSIFY |
+
 ## Behavior
 
 ### Nominal
@@ -1069,8 +1097,10 @@ most one spec. AC9 named the same file as AC3; since 0.17 it has its own,
   - S3d, SP-CHAINS-INIT-AND-WRITERS -> SP-USER-CHAINS-FILE-RESOLVER (the
     resolver and predicate), SP-UNIVERSAL-INSTALL (`is_tracked`),
     SP-CHAINPILOT-APPLY-WRITE and SP-MFC-GENERATE (it redirects their write
-    target at the CLI; their contracts are unchanged).
-  - S3b, SP-CODER-PROXY-OWN-CHAIN -> SP-UNIVERSAL-INSTALL (the
+    target at the CLI; their contracts are unchanged), and
+    SP-PROXY-FIRST-BYTE-DEADLINE (`settings.py`, called).
+  - S3b, SP-CODER-PROXY-OWN-CHAIN -> SP-PROXY-FIRST-BYTE-DEADLINE
+    (`settings.py`, called), SP-UNIVERSAL-INSTALL (the
     `core.config.Settings` gateway fields that D12 extends with
     `coder_llm_proxy_base_url`), SP-UNIVERSAL-PROVIDERS
     (`agent_engine/adapters.py`, `agent_loop.py`), SP-DB-PATH-XDG
@@ -1086,6 +1116,7 @@ most one spec. AC9 named the same file as AC3; since 0.17 it has its own,
     `chains.env` from its `owns.code`) and SP-CODER-CHAINS-GUARD (extends
     the jail to the template and `coder-chains.env`; the two CI chain
     files are already under `.github/`).
+    S4 declares SP-UNIVERSAL-GATES (`GatesConfig`) for its jail signature.
     S4 also declares the owner of each other owned file it edits:
     SP-CI-STATUS-CLIENT-CLASSIFY (`review/coder_loop.py`),
     SP-AFFECTED-JOBS-TABLE (`.github/affected-jobs.toml`) and, for the G7
@@ -1157,8 +1188,9 @@ flowchart TD
   `scripts/ci_local.sh` is green.
 - [ ] AC4: every slice spec is at most 11 400 characters (`wc -m`) when
   pushed, under the 12 000 the tooling reads, and meets the contract of
-  0.17 and 0.18, its own Goals, Non-Goals and Assumptions included; a
-  slice that grows past it is split before its PR.
+  0.17, 0.18 and 0.20, its own Goals, Non-Goals and Assumptions and the
+  module and owner of every signature included; a slice that grows past it
+  is split before its PR.
 
 ## Open Questions
 

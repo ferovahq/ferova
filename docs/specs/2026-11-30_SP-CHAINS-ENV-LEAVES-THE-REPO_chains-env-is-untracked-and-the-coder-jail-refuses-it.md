@@ -1,11 +1,11 @@
 ---
 id: SP-CHAINS-ENV-LEAVES-THE-REPO
 title: chains.env leaves the repository, the Coder jail refuses the new chain file names, and the docs name the user chains file
-version: "0.14"
+version: "0.15"
 status: proposed
 author: jfaye
 created: 2026-11-30
-updated: 2026-11-30
+updated: 2026-12-01
 
 owns:
   code: []
@@ -18,6 +18,7 @@ depends_on:
   - SP-CHAINS-INIT-AND-WRITERS
   - SP-CHAINS-SINGLE-SOURCE
   - SP-CODER-CHAINS-GUARD
+  - SP-UNIVERSAL-GATES
   - SP-CI-STATUS-CLIENT-CLASSIFY
   - SP-AFFECTED-JOBS-TABLE
   - SP-PROXY-FIRST-BYTE-DEADLINE
@@ -41,6 +42,9 @@ constraints: {}
 # chains.env leaves the repository
 
 ## Intent
+
+Amended (0.15, 2026-12-01, review findings): the Interface names the
+module and owning spec of every signature.
 
 Amended (0.14, 2026-11-30, review findings): scoping sections are this
 slice's own, S4 follows S3d too, and the jail signature is stated.
@@ -171,6 +175,16 @@ drops `chains.env`), and the docs and docstrings that name `chains.env`
 The template `src/repoach/llm_proxy/config/chains.example.env` belongs to
 S3d.
 
+Modules and owners:
+
+| Names | Module | Owning spec |
+|---|---|---|
+| `is_path_allowed` | `src/repoach/review/coder_loop.py` | SP-CI-STATUS-CLIENT-CLASSIFY |
+| `GatesConfig` | `src/repoach/gates/config.py` | SP-UNIVERSAL-GATES |
+| the root chain file | `chains.env` | SP-CHAINS-SINGLE-SOURCE |
+| the suite trigger entry | `.github/affected-jobs.toml` | SP-AFFECTED-JOBS-TABLE |
+| the ignore rule | `.gitignore` | unowned |
+
 ## Behavior
 
 ### Nominal
@@ -198,6 +212,8 @@ still copies it.
   (ordering, and the migration users run before pulling S4),
   SP-CHAINS-SINGLE-SOURCE (drops `chains.env` from its `owns.code`) and
   SP-CODER-CHAINS-GUARD (extends the jail).
+- Adds dependency: SP-UNIVERSAL-GATES (`GatesConfig`, in the jail
+  signature).
 - Adds dependency, owners of the other owned files S4 edits:
   SP-CI-STATUS-CLIENT-CLASSIFY (`review/coder_loop.py`),
   SP-AFFECTED-JOBS-TABLE (`.github/affected-jobs.toml`), and for the G7

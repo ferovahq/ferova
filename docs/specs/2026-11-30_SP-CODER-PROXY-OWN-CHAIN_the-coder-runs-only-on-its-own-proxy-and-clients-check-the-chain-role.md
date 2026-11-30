@@ -1,11 +1,11 @@
 ---
 id: SP-CODER-PROXY-OWN-CHAIN
 title: The Coder runs only on its own coder proxy, and every gateway client checks the proxy's chain role
-version: "0.3"
+version: "0.4"
 status: proposed
 author: jfaye
 created: 2026-11-30
-updated: 2026-11-30
+updated: 2026-12-01
 
 owns:
   code:
@@ -21,6 +21,7 @@ depends_on:
   - SP-CI-STATUS-CLIENT-CLASSIFY
   - SP-JOB-PROXY-IS-PRIVATE-TO-ITS-JOB
   - SP-STRUCTLOG-CACHE-TEST-FIXTURE
+  - SP-PROXY-FIRST-BYTE-DEADLINE
 provides_to: []
 
 constraints: {}
@@ -29,6 +30,9 @@ constraints: {}
 # The Coder runs only on its own proxy, and no client runs on the other role's chain
 
 ## Intent
+
+Amended (0.4, 2026-12-01, review findings): the Interface names the
+module and owning spec of every signature.
 
 Amended (0.3, 2026-11-30, review findings): scoping sections are this
 slice's own, and `/health` has a named role carrier.
@@ -140,6 +144,23 @@ catches `ChainsFileError` and `ChainsUnconfiguredError`, and
 `repoach review fix` is not one: it exits 2 on its own errors, the missing
 URL and `GatewayChainRoleError`.
 
+Modules and owners:
+
+| Names | Module | Owning spec |
+|---|---|---|
+| `ProxyGatewayClient`, `GatewayChainRoleError`, `require_gateway_chain_role` | `src/repoach/agent_engine/adapters.py` | SP-UNIVERSAL-PROVIDERS |
+| `_gateway_client` | `src/repoach/agent_engine/agent_loop.py` | SP-UNIVERSAL-PROVIDERS |
+| `proxy_chain_role` | `src/repoach/llm_proxy/config/settings.py` | SP-PROXY-FIRST-BYTE-DEADLINE |
+| `AppRuntime.startup` | `src/repoach/llm_proxy/api/runtime.py` | unowned |
+| `/health` (`health`) | `src/repoach/llm_proxy/api/routes.py` | unowned |
+| `coder_llm_proxy_base_url`, `require_coder_llm_proxy_base_url` | `src/repoach/core/config.py` | SP-DB-PATH-XDG |
+| the Coder loop | `src/repoach/review/coder_loop.py` | SP-CI-STATUS-CLIENT-CLASSIFY |
+| `repoach review fix` | `src/repoach/cli/review_cmds.py` | unowned |
+| `job_proxy.sh start` | `scripts/job_proxy.sh` | SP-JOB-PROXY-IS-PRIVATE-TO-ITS-JOB |
+| embedded copies | `.github/workflows/auto-review.yml` | unowned |
+| `_hermetic_xdg_dirs` | `tests/conftest.py` | SP-STRUCTLOG-CACHE-TEST-FIXTURE |
+| the `coder` unit | `deploy/systemd/repoach-llm-proxy-coder.service` | this spec |
+
 ## Behavior
 
 ### Nominal
@@ -162,6 +183,7 @@ the S3b row of the umbrella's table "State after each slice".
 ## Architecture Impact
 
 - Adds dependency: SP-CODER-PROXY-OWN-CHAIN ->
+  SP-PROXY-FIRST-BYTE-DEADLINE (`settings.py`, called),
   SP-USER-CHAINS-FILE-RESOLVER (the role the proxy starts with),
   SP-CHAINS-INIT-AND-WRITERS (ordering: the PR body names `chains-init`), SP-UNIVERSAL-INSTALL (the `core.config.Settings` gateway fields),
   SP-UNIVERSAL-PROVIDERS (`adapters.py`, `agent_loop.py`), SP-DB-PATH-XDG

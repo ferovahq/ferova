@@ -1,11 +1,11 @@
 ---
 id: SP-LEGACY-CHAINS-MIGRATION
 title: A checkout chains.env is announced and migrated to the user chains file, and doctor shows both chains
-version: "0.2"
+version: "0.3"
 status: proposed
 author: jfaye
 created: 2026-11-30
-updated: 2026-11-30
+updated: 2026-12-01
 
 owns:
   code: []
@@ -25,6 +25,9 @@ constraints: {}
 # A checkout chains.env is announced and moved to the user chains file
 
 ## Intent
+
+Amended (0.3, 2026-12-01, review findings): the Interface names the
+module and owning spec of every signature.
 
 Amended (0.2, 2026-11-30, review findings): scoping sections are this
 slice's own, and the unsafe-file predicate is listed.
@@ -126,6 +129,10 @@ CLI:
 - `repoach doctor`: per role
   `chains[<role>]: <path> (<variable|xdg>, <present|absent>)`.
 
+`migrate_chains` lives in `src/repoach/cli/migrate_cmds.py`, next to
+`migrate_env` and `MigrationRefusedError`; no spec owns that file, so it
+adds no `depends_on` entry.
+
 Catch sites (from the umbrella; library code never catches
 `ChainsFileError` or `ChainsUnconfiguredError`):
 
@@ -137,6 +144,18 @@ Catch sites (from the umbrella; library code never catches
 `doctor` calls `resolve_chains_file(role)` for each role. It never calls
 `require_chain_source` and never builds proxy `Settings`, so an absent XDG
 file is only `absent` for it.
+
+Modules and owners:
+
+| Names | Module | Owning spec |
+|---|---|---|
+| every name of the code block above | `src/repoach/llm_proxy/config/settings.py` | SP-PROXY-FIRST-BYTE-DEADLINE |
+| `migrate_chains`, `migrate_config`, beside `migrate_env` and `MigrationRefusedError` | `src/repoach/cli/migrate_cmds.py` | unowned |
+| `doctor` | `src/repoach/cli/doctor_cmds.py` | unowned |
+| `notify_deprecated` | `src/repoach/core/paths.py` | SP-UNIVERSAL-INSTALL |
+| proxy entry | `src/repoach/llm_proxy/__main__.py` | unowned |
+| `chains-audit`, `autopilot`, `regenerate-chains` | `src/repoach/cli/main.py` | unowned |
+| `chain-status` | `src/repoach/cli/chain_status.py` | SP-CHAIN-STATUS-DIGEST |
 
 ## Behavior
 

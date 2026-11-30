@@ -1,11 +1,11 @@
 ---
 id: SP-CI-JOBS-READ-CI-CHAINS
 title: The review and Coder jobs read the CI user's chains from .github through the role variables
-version: "0.8"
+version: "0.9"
 status: proposed
 author: jfaye
 created: 2026-11-30
-updated: 2026-11-30
+updated: 2026-12-01
 
 owns:
   code: []
@@ -23,6 +23,9 @@ constraints: {}
 # The CI jobs take their chains from the base ref's CI chain files
 
 ## Intent
+
+Amended (0.9, 2026-12-01, review findings): the Interface names the
+module and owning spec of every signature.
 
 Amended (0.8, 2026-11-30, review findings): Goals, Non-Goals and
 Assumptions are this slice's own.
@@ -137,7 +140,15 @@ normative):
 Workflow steps, the `affected-jobs.toml` prefixes, and `job_proxy.sh`
 with its two embedded copies: for the `coder` role it exports
 `REPOACH_CODER_LLM_PROXY_BASE_URL` and `REPOACH_LLM_PROXY_BASE_URL`. The
-Coder setting `require_coder_llm_proxy_base_url` is S3b (D12).
+Coder client setting that reads the new variable is S3b's (D12).
+
+Modules and owners:
+
+| Names | Module | Owning spec |
+|---|---|---|
+| `job_proxy.sh start` | `scripts/job_proxy.sh` | SP-JOB-PROXY-IS-PRIVATE-TO-ITS-JOB |
+| workflow steps and embedded copies | `.github/workflows/auto-review.yml` | unowned |
+| suite trigger prefixes | `.github/affected-jobs.toml` | SP-AFFECTED-JOBS-TABLE |
 
 ## Behavior
 
