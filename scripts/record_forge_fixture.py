@@ -72,7 +72,7 @@ from repoach.forge.fixture_pipeline import (
     record_live,
     recorder_logs_on_stderr,
 )
-from repoach.forge.protocol import ForgeError
+from repoach.forge.protocol import ForgeError, ForgeUnavailableError
 from repoach.forge.recording import NeedleError, SyntheticIdsExhaustedError
 
 __all__ = ["FIXTURE_ROOT", "main"]
@@ -87,9 +87,11 @@ def main(argv: list[str] | None = None) -> int:
     :class:`~repoach.forge.protocol.ForgeError` carries what ``gh`` or ``glab`` printed
     (:func:`repoach.forge.github.raise_for_gh` keeps up to 500 characters of stderr), which can
     name a private remote, a login or a token-shaped value (PR #319 round 11). A missing CLI is
-    also named by the binary the forge set, ``gh`` or ``glab``. For the same reason the run logs
-    through :func:`~repoach.forge.fixture_pipeline.recorder_logs_on_stderr`: a log line names
-    its event and its numbers, and every other field by its type only (PR #319 round 12).
+    also named by the binary the forge set, ``gh`` or ``glab``: the declared
+    :attr:`~repoach.forge.protocol.ForgeUnavailableError.binary`, read on that class only
+    (PR #319 round 13). For the same reason the run logs through
+    :func:`~repoach.forge.fixture_pipeline.recorder_logs_on_stderr`: a log line names its event
+    and its numbers, and every other field by its type only (PR #319 round 12).
 
     Args:
         argv: The command line after the program name; ``sys.argv[1:]`` when ``None``.
@@ -129,10 +131,12 @@ def main(argv: list[str] | None = None) -> int:
     ) as exc:
         sys.stderr.write(f"{exc}\n")
         return 2
-    except ForgeError as exc:
-        binary = exc.__dict__.get("binary")
-        missing = f": needs the '{binary}' CLI on PATH" if binary in {"gh", "glab"} else ""
+    except ForgeUnavailableError as exc:
+        missing = f": needs the '{exc.binary}' CLI on PATH" if exc.binary in {"gh", "glab"} else ""
         sys.stderr.write(f"forge call failed ({exc.__class__.__name__}){missing}\n")
+        return 2
+    except ForgeError as exc:
+        sys.stderr.write(f"forge call failed ({exc.__class__.__name__})\n")
         return 2
     sys.stdout.write(f"{path}\n")
     return 0

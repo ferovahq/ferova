@@ -55,7 +55,7 @@ from repoach.forge.fixture_reading import (
 )
 from repoach.forge.github import GitHubForge, raise_for_gh
 from repoach.forge.gitlab import GitLabForge
-from repoach.forge.protocol import Forge, ForgeError
+from repoach.forge.protocol import Forge, ForgeError, ForgeUnavailableError
 from repoach.forge.recording import (
     PERSONAL_KEY_RE,
     TOKEN_CHARS,
@@ -1760,6 +1760,34 @@ def test_a_forge_failure_exits_2_naming_its_class_and_never_what_the_cli_printed
     for value in ("zqlogin", "zqsecret", "zqcorp", "zqteam", "zqrepo", "fatal"):
         assert value not in err.err
     assert not out.exists()
+
+
+def test_a_missing_cli_is_named_by_the_declared_binary_of_its_class_only(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """PR #319 round 13: ``main`` reads ``ForgeUnavailableError.binary``, never an ad hoc attribute.
+
+    A ``glab`` forge names ``glab``; a plain ``ForgeError`` that some code gave a ``binary``
+    attribute of its own is named by its class alone, so the hint holds to the declared contract.
+    """
+    raised: list[ForgeError] = []
+
+    def _refuse(**_kw: object) -> Path:
+        raise raised[-1]
+
+    monkeypatch.setattr(rec, "record_live", _refuse)
+    argv = ["--forge", "gitlab", "--case", "c", "--method", "reviews", "--out", str(tmp_path)]
+    raised.append(ForgeUnavailableError("zqprinted", binary="glab"))
+    assert rec.main(argv) == 2
+    expected = "forge call failed (ForgeUnavailableError): needs the 'glab' CLI on PATH\n"
+    assert capsys.readouterr().err == expected
+    ad_hoc = ForgeError("zqprinted")
+    vars(ad_hoc)["binary"] = "gh"
+    raised.append(ad_hoc)
+    assert rec.main(argv) == 2
+    assert capsys.readouterr().err == "forge call failed (ForgeError)\n"
 
 
 _LEAK_DRIVER = """
