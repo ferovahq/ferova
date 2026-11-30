@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-INIT-AND-WRITERS
 title: chains-init composes a user's chains from a packaged template, and the writers rewrite only the user chains file
-version: "0.2"
+version: "0.3"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -27,6 +27,9 @@ constraints: {}
 
 ## Intent
 
+Amended (0.3, 2026-12-01, review findings): the writer commands build
+their settings for their own `--role` (D1).
+
 Amended (0.2, 2026-12-01, review findings): the Interface names the
 module and owning spec of every signature.
 
@@ -42,6 +45,10 @@ umbrella.
 
 ## Decisions
 
+- D1 (the CLI part): `autopilot` and `regenerate-chains` build their proxy
+  `Settings` only through `settings_for_role(role)` with their `--role`,
+  then call `require_chain_source` for that role. They never read
+  `$REPOACH_PROXY_CHAIN_ROLE`.
 - D3: S3d creates and owns the template
   `src/repoach/llm_proxy/config/chains.example.env`, a copy of
   `chains.env` under a template header. Only `chains-init` reads it, through
@@ -89,10 +96,16 @@ class ChainsFileError(ValueError): ...
 
 def resolve_chains_path(role: ChainRole) -> ChainsFileResolution: ...
 def chains_file_is_unsafe(path: Path) -> bool: ...
+def require_chain_source(resolution: ChainsFileResolution) -> None: ...
+def settings_for_role(role: ChainRole) -> Settings: ...
 ```
 
 `resolve_chains_path` returns the role's target (`.path`) without testing
 existence and raises `ChainsFileError` only for a relative role variable.
+`settings_for_role(role)` builds proxy `Settings` on that role's user
+chains file, ignoring `$REPOACH_PROXY_CHAIN_ROLE`.
+`require_chain_source` raises `ChainsUnconfiguredError` when the
+resolution's file is absent.
 `chains_file_is_unsafe` takes an existing file and is True for a foreign
 owner or group or world write access, symlinks followed.
 
@@ -116,7 +129,7 @@ Modules and owners:
 
 | Names | Module | Owning spec |
 |---|---|---|
-| `ChainRole`, `ChainsFileError`, `ChainsFileResolution`, `resolve_chains_path`, `chains_file_is_unsafe` | `src/repoach/llm_proxy/config/settings.py` | SP-PROXY-FIRST-BYTE-DEADLINE |
+| `ChainRole`, `ChainsFileError`, `ChainsFileResolution`, `resolve_chains_path`, `chains_file_is_unsafe`, `require_chain_source`, `settings_for_role` | `src/repoach/llm_proxy/config/settings.py` | SP-PROXY-FIRST-BYTE-DEADLINE |
 | `write_chains_env` | `src/repoach/llm_proxy/routing/chain_generate.py` | SP-MFC-GENERATE |
 | `apply_chain_rewrite` | `src/repoach/review/chain_apply.py` | SP-CHAINPILOT-APPLY-WRITE |
 | `is_tracked`, `NotARepositoryError` | `src/repoach/core/paths.py` | SP-UNIVERSAL-INSTALL |
@@ -171,7 +184,10 @@ See the umbrella.
   The template is reachable through `importlib.resources`. No other command
   calls `chains-init`.
   `tests/unit/test_chains_init_cmd.py`
-- [ ] AC5: writers (D6). The default target is the resolved user file of
+- [ ] AC5: writers (D1, D6). Each command builds its `Settings` through
+  `settings_for_role` with its `--role`: with `--role coder` it loads the
+  Coder file, and an exported `REPOACH_PROXY_CHAIN_ROLE` naming the other
+  role changes nothing. The default target is the resolved user file of
   `--role`; the other role's file stays byte-identical. Among the write
   guards an absent target is checked first and exits 2 with no traceback. A template target exits 2. A
   tracked target in a temp git repo exits 2 with the file byte-identical and

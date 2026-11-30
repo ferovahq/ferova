@@ -1,7 +1,7 @@
 ---
 id: SP-USER-CHAINS-FILE-RESOLVER
 title: Each user's review and Coder chains resolve to files outside the repository, with no fallback
-version: "0.17"
+version: "0.18"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -30,6 +30,9 @@ constraints: {}
 # Each user's chains resolve to the user's own files, and a missing file is refused
 
 ## Intent
+
+Amended (0.18, 2026-12-01, review findings): AC2 covers the role of all
+four chain commands.
 
 Amended (0.17, 2026-12-01, review findings): the Interface names the
 module and owning spec of every signature.
@@ -178,8 +181,9 @@ See the umbrella.
   `ChainsFileError` from `Settings()`. With
   `REPOACH_PROXY_CHAIN_ROLE=coder` (or `developer`) exported,
   `settings_for_role("review")` loads the review file,
-  `settings_for_role("coder")` the Coder file, and `chains-audit` and
-  `chain-status` load the review file.
+  `settings_for_role("coder")` the Coder file, and `chains-audit`,
+  `chain-status`, `autopilot` and `regenerate-chains` (these two by
+  default) load the review file.
   `tests/unit/test_chains_file_resolution.py`
 - [ ] AC3: absent file (D2), catch sites 1 and 2. The proxy entry exits 2
   with the line naming the role, the path, the role's variable and
