@@ -1,7 +1,7 @@
 ---
 id: SP-USER-CHAINS-FILE-RESOLVER
 title: Each user's review and Coder chains resolve to files outside the repository, composed by hand or by chains-init, with no fallback
-version: 0.2
+version: 0.3
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -48,12 +48,17 @@ Digest of the umbrella decisions this slice implements:
   `$REPOACH_CODER_CHAINS_FILE`, else `user_config_dir()/coder-chains.env`.
   A proxy serves one role (`$REPOACH_PROXY_CHAIN_ROLE`, unset = review).
   A variable must be absolute. Path resolution (no existence test) is
-  split from loading (refuses a missing or invalid file). Precedence
+  split from loading. Loading raises `ChainsFileError` from
+  `resolve_chains_file` for a role variable naming a missing file and
+  for an unsafe file; an absent XDG file returns `exists=False` there,
+  and `require_chain_source` raises `ChainsUnconfiguredError`. Precedence
   `.env` < `$FCC_ENV_FILE` < user chains file < `os.environ`.
 - D2: no fallback of any kind; the proxy, `chains-audit`, `chain-status`,
   `autopilot`, `regenerate-chains` and `repoach review fix` exit 2 with
   one line naming the role, the path, the variable and
-  `repoach chains-init --role <role>`; `Settings()` still builds.
+  `repoach chains-init --role <role>`; `Settings()` still builds when
+  the absent file is the XDG default (an explicit role variable naming a
+  missing file raises `ChainsFileError` there, D1).
 - D3: S3 creates and owns the template
   `src/repoach/llm_proxy/config/chains.example.env`, a copy of
   `chains.env` under a template header (D4 and D6 need it; S4 only
@@ -77,7 +82,9 @@ Digest of the umbrella decisions this slice implements:
 - D11: a file owned by another user, or writable by group or others, is
   refused.
 - D12: the Coder's own proxy: `coder_llm_proxy_base_url`, `chain_role` in
-  `/health`, the `job_proxy.sh` export, the `coder` unit.
+  `/health`, the `job_proxy.sh` export, the `coder` unit. Every
+  review-side client, the Developer included, refuses a gateway whose
+  `chain_role` is not `review`; a missing `chain_role` is refused too.
 
 The slice list adds: `tests/conftest.py::_hermetic_xdg_dirs` also deletes
 `REPOACH_CHAINS_FILE`, `REPOACH_CODER_CHAINS_FILE`,
@@ -142,9 +149,13 @@ See the umbrella.
   `tests/integration/test_chains_per_user_two_users.py`
 - [ ] AC2: resolution (D1), for each role. The role variable
   (`REPOACH_CHAINS_FILE`, `REPOACH_CODER_CHAINS_FILE`) when absolute wins. Relative
-  values raise `ChainsFileError`; a missing file is refused at loading
-  (`resolve_chains_file`, exit 2, no fallback) but not at path
-  resolution (`resolve_chains_path`). `XDG_CONFIG_HOME` is
+  values raise `ChainsFileError` from `resolve_chains_path`, which never
+  tests existence. `resolve_chains_file` (loading) raises
+  `ChainsFileError` for a role variable naming a missing file and for an
+  unsafe file (AC11), and returns `exists=False`, without raising, for
+  an absent XDG file; `require_chain_source` is the function that raises
+  `ChainsUnconfiguredError` for that case (AC3). `Settings()` therefore
+  builds without the XDG file. `XDG_CONFIG_HOME` is
   honoured and a relative one is ignored. A change of either variable
   after import takes effect. A cwd or project-root `chains.env` is not
   read and emits one deprecation line. Precedence is `.env` < chains file
@@ -224,7 +235,9 @@ See the umbrella.
   with `REPOACH_CODER_LLM_PROXY_BASE_URL` unset, even with
   `REPOACH_LLM_PROXY_BASE_URL` set, and exits 2 against a fake gateway
   (HTTP boundary) whose `/health` reports `chain_role: review`; a review
-  exits 2 against one reporting `coder`. `job_proxy.sh start` with
+  and the Developer exit 2 against one reporting `coder`; the Coder, a
+  review and the Developer all exit 2 against one whose `/health` lacks
+  `chain_role`. `job_proxy.sh start` with
   `REPOACH_PROXY_CHAIN_ROLE=coder` exports
   `REPOACH_CODER_LLM_PROXY_BASE_URL` and not `REPOACH_LLM_PROXY_BASE_URL`.
   `tests/unit/test_coder_chain_role.py`

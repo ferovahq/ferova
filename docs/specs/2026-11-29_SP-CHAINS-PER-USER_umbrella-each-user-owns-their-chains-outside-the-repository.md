@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-PER-USER
 title: Umbrella — each user owns their capability chains in a file outside the repository
-version: 0.5
+version: 0.6
 status: proposed
 author: jfaye
 created: 2026-11-29
@@ -159,10 +159,22 @@ working directory without naming it: `scripts/job_proxy.sh:135`
   Resolution has two steps. *Path resolution* applies the rule above and
   returns the target path, with no existence check, so that `chains-init`
   and the writers can name a file that does not exist yet. *Loading*
-  resolves the path, then refuses (`ChainsFileError`, exit 2, no
-  fallback) a file that is missing or fails D11. The proxy and the Coder
-  load; `chains-init` and the writers only resolve the path. Both steps
-  apply to each role, the Coder chain included.
+  resolves the path, then checks the file, and which function raises
+  depends on the source (one contract, used by every other mention of
+  loading in this spec):
+  - an explicit role variable naming a missing file, and any existing
+    file that fails D11, raise `ChainsFileError` from
+    `resolve_chains_file`;
+  - an absent XDG default file does not raise there:
+    `resolve_chains_file` returns it with `exists=False`, and
+    `require_chain_source` raises `ChainsUnconfiguredError` (the D2
+    line, exit 2, no fallback) at the point of use. So `Settings()`
+    builds without the XDG file, and raises `ChainsFileError` only for an
+    unknown role, a relative or missing role variable, or an unsafe file.
+
+  The proxy and the Coder load and require; `chains-init` and the writers
+  only resolve the path. Both steps apply to each role, the Coder chain
+  included.
 
   For each role, the rule picks one path and stops. It is not a chain of fallbacks: an
   explicit `$REPOACH_CHAINS_FILE` that is unusable never falls through to
@@ -189,9 +201,12 @@ working directory without naming it: `scripts/job_proxy.sh:135`
     (`repoach chains-init --role <role>`);
   - `chains-audit`, `chain-status`, `autopilot` and `regenerate-chains`
     exit 2 with the same line, before any network call;
-  - `Settings()` itself still builds (as `core.config.Settings` does
-    without a gateway, SP-UNIVERSAL-INSTALL), so `repoach --version`,
-    `doctor` and the suite are unaffected.
+  - `Settings()` itself still builds when the absent file is the XDG
+    default (as `core.config.Settings` does without a gateway,
+    SP-UNIVERSAL-INSTALL), so `repoach --version`, `doctor` and the
+    suite are unaffected. An explicit role variable naming a missing file
+    raises `ChainsFileError` from `Settings()` (D1), with the same exit 2
+    line at the proxy and CLI frontier.
 
   - the Coder (`repoach review fix`) refuses with the same exit 2 when
     `$REPOACH_CODER_LLM_PROXY_BASE_URL` is unset, and its `coder` proxy
@@ -412,9 +427,19 @@ working directory without naming it: `scripts/job_proxy.sh:135`
     from it only; when it is unset, the Coder refuses (D2) and never uses
     `llm_proxy_base_url`.
   - The proxy's authenticated `/health` answer carries `chain_role`. The
-    Coder refuses (exit 2) a gateway whose role is not `coder`, and a
-    review refuses one whose role is not `review`, so a mis-pointed URL
-    cannot run one role on the other's chain.
+    Coder refuses (exit 2) a gateway whose role is not `coder`, and every
+    review-side client refuses one whose role is not `review`, so a
+    mis-pointed URL cannot run one role on the other's chain. The
+    Developer is a review-side client: it builds its gateway client from
+    `require_llm_proxy_base_url` (NG6) and gets the same `chain_role`
+    check, so it cannot be pointed at a `coder` proxy.
+  - A `/health` answer without `chain_role` (a proxy older than this
+    change) is refused by both checks, exit 2, with a line telling the
+    owner to restart the proxy from the current code. The role cannot be
+    verified, and accepting would reopen the silent mis-pointing this
+    check exists to prevent (the owner's rule: no fallback that hides a
+    failure). The proxy and its clients ship from the same repository,
+    so the refusal only occurs until the proxy unit is restarted.
   - `scripts/job_proxy.sh start` exports
     `REPOACH_CODER_LLM_PROXY_BASE_URL` instead of
     `REPOACH_LLM_PROXY_BASE_URL` when `REPOACH_PROXY_CHAIN_ROLE=coder`.
@@ -433,7 +458,8 @@ working directory without naming it: `scripts/job_proxy.sh:135`
   the four chain commands (review role) and the Coder (coder role) refuse
   with exit 2 and the D2 line, whatever `MODEL_*` is exported. Nothing
   substitutes for the file, and neither role's file substitutes for the
-  other. `Settings()` still builds.
+  other. `Settings()` still builds when the absent file is the XDG
+  default (D1).
 - G3: `chains-init` composes either or both user chains files from the
   packaged template (D3, D4); the template is never read as a chain.
 - G4: `autopilot` and `regenerate-chains` write the user chains file by
@@ -472,7 +498,8 @@ working directory without naming it: `scripts/job_proxy.sh:135`
   are not rewritten, except the SP-CHAINS-SINGLE-SOURCE amendment note.
 - NG6: No multi-profile or per-project chain selection beyond the two
   role variables. No role other than `review` and `coder` (the
-  Developer keeps using the review chain's proxy, as today).
+  Developer keeps using the review chain's proxy, as today, and is
+  subject to the review-side `chain_role` check of D12).
 
 ## Assumptions
 
@@ -524,12 +551,16 @@ def legacy_chains_file(root: Path, resolution: ChainsFileResolution) -> Path | N
 - `resolve_chains_file` (loading) calls `resolve_chains_path`, then raises
   `ChainsFileError` for a role variable naming a missing file, and for an
   existing file owned by another user or writable by group or others
-  (D11). It never raises for an absent XDG file; `require_chain_source`
-  refuses that case. The proxy, the Coder and the other readers use it.
-  The same pair serves the `coder` role.
+  (D11). It never raises for an absent XDG file: it returns
+  `exists=False`. The proxy, the Coder and the other readers use it. The
+  same pair serves the `coder` role.
 - `require_chain_source` raises `ChainsUnconfiguredError` (message = the
-  D2 line) when the resolved file is absent. Exported `MODEL_*` values do
-  not change that outcome.
+  D2 line) when `resolution.exists` is false, which after
+  `resolve_chains_file` means the absent XDG file (a missing role
+  variable file already raised `ChainsFileError`). It is the only
+  function that refuses the absent XDG file, and the frontier callers
+  (proxy entry, Coder, the four chain commands) call it; `Settings()`
+  does not. Exported `MODEL_*` values do not change that outcome.
 - `_env_files()` returns
   `(.env, [$FCC_ENV_FILE], resolve_chains_file(proxy_chain_role()).path)`;
   `Settings` applies it per construction, so an invalid role or role

@@ -1,7 +1,7 @@
 ---
 id: SP-CI-JOBS-READ-CI-CHAINS
 title: The review and Coder jobs read the CI user's chains from .github through the role variables
-version: 0.1
+version: 0.2
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -77,7 +77,10 @@ Verbatim from D5 of SP-CHAINS-PER-USER:
 - G1: in CI, the review chain is `.github/review-chains.env` and the
   Coder chain is the base ref's `.github/coder-chains.env`, with no
   fallback.
-- G2: no `source chains.env` remains in `.github/workflows/`.
+- G2: no `source chains.env` (the root file) remains in
+  `.github/workflows/`. A `source` of the job's own `.github/` chain
+  file is expected in S2 and is removed in S3 (AC13 of
+  SP-USER-CHAINS-FILE-RESOLVER).
 
 ## Non-Goals
 
@@ -91,7 +94,12 @@ Verbatim from D5 of SP-CHAINS-PER-USER:
 ## Interface
 
 Workflow steps and the `affected-jobs.toml` prefixes only.
-`job_proxy.sh` exporting `REPOACH_CODER_LLM_PROXY_BASE_URL` is S3 (D12).
+`job_proxy.sh` exporting `REPOACH_CODER_LLM_PROXY_BASE_URL` is S3 (D12),
+and it lands in the same S3 PR as `require_coder_llm_proxy_base_url`:
+the Coder job runs the base ref's scripts, so a PR that switched the
+Coder to the new setting without the export would be refused by its own
+CI. Until then `job_proxy.sh` exports only
+`REPOACH_LLM_PROXY_BASE_URL`, and S2 changes neither.
 
 ## Behavior
 
@@ -123,14 +131,20 @@ N/A: workflow steps.
 
 ## Acceptance Criteria
 
-- [ ] AC7b: repository facts, the CI jobs. No `source chains.env` remains
-  under `.github/workflows/`. The review job's proxy-start step sets
+- [ ] AC7b: repository facts, the CI jobs. No `source` of the root
+  `chains.env` remains under `.github/workflows/`; a `source` of the job's
+  own `.github/` chain file is expected in S2 and removed by S3 (AC13 of
+  SP-USER-CHAINS-FILE-RESOLVER). The review job's proxy-start step sets
   `REPOACH_CHAINS_FILE` to `.github/review-chains.env`; the Coder job's
   sets `REPOACH_PROXY_CHAIN_ROLE` to `coder` and
   `REPOACH_CODER_CHAINS_FILE` to a `runner.temp` file produced by
-  `git show` of `.github/coder-chains.env` from the base ref, and names
-  neither `review-chains.env` nor `chains.env`. `.github/affected-jobs.toml`
-  lists both CI chain files and not `chains.env`.
+  `git show` of `.github/coder-chains.env` from the base ref, and its
+  chain-file references never name `.github/review-chains.env` nor the root
+  `chains.env`. The ban is on those two exact paths (the root path or the
+  exact basename as a whole path component), not on a substring:
+  `coder-chains.env` contains `chains.env` and is the file the Coder job
+  uses. `.github/affected-jobs.toml` lists both CI chain files and not
+  the root `chains.env` entry.
   `tests/unit/test_chains_per_user_workflow.py`
 
 ## Open Questions
