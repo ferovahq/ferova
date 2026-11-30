@@ -5,7 +5,7 @@ version: 0.2
 status: approved
 author: agent
 created: 2026-06-21
-updated: 2026-11-29
+updated: 2026-11-30
 
 owns:
   code: [chains.env]                       # the canonical capability-chain file (non-importable; import tier never fires)
@@ -21,22 +21,24 @@ constraints: {}
 
 ## Amended (0.2, 2026-11-29) by SP-CHAINS-PER-USER
 
-Pending: SP-CHAINS-PER-USER is a draft and no code has changed yet. NG3
-will be superseded once its slices S3 and S4 land. From then on the
-chains will be per user: each user's chain will live in a user chains
-file outside any checkout (`$REPOACH_CHAINS_FILE`, else
-`$XDG_CONFIG_HOME/repoach/chains.env`), and the repository will track
-only a template (`src/repoach/llm_proxy/config/chains.example.env`,
-location still open) and repoach's own CI chains: the review job's
-`.github/review-chains.env` and the Coder job's
-`.github/coder-chains.env`. A missing user chains file is refused, with
-no fallback. Until then this
-spec applies as written. After S4 the rest of it still holds once
-re-targeted:
+Pending: SP-CHAINS-PER-USER is approved (owner decisions, 2026-11-30)
+and no code has changed yet. NG3 will be superseded once its slices S3
+and S4 land. From then on the chains will be per user: each user owns a
+review chain and a separate Coder chain, each in a user chains file
+outside any checkout (`$REPOACH_CHAINS_FILE`, else
+`$XDG_CONFIG_HOME/repoach/chains.env`; `$REPOACH_CODER_CHAINS_FILE`, else
+`$XDG_CONFIG_HOME/repoach/coder-chains.env`), written by hand or composed
+by `repoach chains-init`. The repository will track only a template that
+is never read as a chain (`src/repoach/llm_proxy/config/chains.example.env`)
+and the chains of the CI user, which is one more user: its review chain
+`.github/review-chains.env` and its Coder chain `.github/coder-chains.env`.
+A missing chains file is refused, with no fallback of any kind. Until
+then this spec applies as written. After S4 the rest of it still holds
+once re-targeted:
 
 - G1 and G3 (the chains file is read last and beats `.env`) apply to the
-  resolved user chains file.
-- G2 (bare `MODEL_*` keys only) is unchanged.
+  resolved user chains file of the proxy's role.
+- G2 (bare `MODEL_*` keys only) is unchanged, for both chains.
 - `format:capability-chains` stays owned here.
 
 When SP-CHAINS-PER-USER untracks `chains.env` (its slice S4), the same PR
@@ -80,8 +82,8 @@ are the proxy's own config resolution.
 - NG3: Does NOT preserve a per-machine `.env` override of the chains
   (operator's call): a machine-specific chain is made by editing
   `chains.env`, the canonical file. *To be superseded by SP-CHAINS-PER-USER
-  (draft, 2026-11-29) once its S3/S4 land: the chain will then be per
-  user, in the user chains file.*
+  (approved, 2026-11-30) once its S3/S4 land: the chains will then be per
+  user, in the user chains files.*
 - NG4: Does NOT touch `core/config.py` (no `MODEL_*` fields there).
 
 ## Assumptions

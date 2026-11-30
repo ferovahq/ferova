@@ -1,8 +1,8 @@
 ---
 id: SP-CHAINS-PER-USER
 title: Each user owns their capability chains in a file outside the repository
-version: 0.2
-status: draft
+version: 0.3
+status: approved
 author: jfaye
 created: 2026-11-29
 updated: 2026-11-30
@@ -12,6 +12,7 @@ owns:
     - src/repoach/llm_proxy/config/chains.example.env
     - .github/review-chains.env
     - .github/coder-chains.env
+    - deploy/systemd/repoach-llm-proxy-coder.service
   resources: []
 
 depends_on:
@@ -35,16 +36,20 @@ user's choice: which providers they hold keys for, which they pay for,
 what Chain Autopilot learned on their traffic. Today one tracked
 `chains.env` at the repository root imposes repoach's own chains on every
 checkout, and every Autopilot write dirties the working tree. After this
-spec the chain is a client-side setting owned by each user, in a per-user
-file outside any checkout. A user either writes the chain they want by
-hand, or runs `repoach chains-init`, which creates the file from a
-template. Nothing in the repository, the installed package, a working
-directory or a server dictates a user's chain, and no user's chain is
-ever read for another user. The repository ships only that template and,
-separately, the two chains repoach's own CI runs with: one for the review
-job, one for the Coder job. Two users with different chains pull
-`develop` and see no diff. A missing chain is refused loudly; nothing
-stands in for it.
+spec the chains are a client-side setting owned by each user, in per-user
+files outside any checkout. Each user owns two chains, resolved the same
+way and never mixed: the *review chain*, used by the reviewers, and the
+*Coder chain*, used by the Coder. For each one, a user either writes the
+chain they want by hand, or runs `repoach chains-init`, which composes it
+from a template. Nothing in the repository, the installed package, a
+working directory or a server dictates a user's chain, and no user's
+chain is ever read for another user. A missing chain is refused loudly;
+nothing stands in for it, and the review chain never stands in for the
+Coder chain. repoach's own CI is one more user: its two chains are
+provided the same way, and happen to be tracked files under `.github/`
+read from the base ref. The repository ships nothing else but the
+template, which is never read as a chain. Two users with different
+chains pull `develop` and see no diff.
 
 ## Context
 
@@ -98,48 +103,72 @@ working directory without naming it: `scripts/job_proxy.sh:135`
 
 ## Decisions
 
-- **D1 — Resolution, per user.** The chain is a client-side setting owned
-  by the user who runs the process. The proxy reads exactly one chains
-  file, the *user chains file*, chosen from that user's own environment
-  by one rule:
-  1. `$REPOACH_CHAINS_FILE` when set and non-empty. It must be an
+- **D1 — Resolution, per user and per role.** A chain is a client-side
+  setting owned by the user who runs the process. Each user has two
+  chains, one per *role*, each in its own file with the same
+  `MODEL_*` format:
+
+  | Role | Used by | Variable | Default file |
+  |------|---------|----------|--------------|
+  | `review` | the reviewers, `chains-audit`, `chain-status` | `$REPOACH_CHAINS_FILE` | `user_config_dir() / "chains.env"` |
+  | `coder` | the Coder (`repoach review fix`, CI Coder job) | `$REPOACH_CODER_CHAINS_FILE` | `user_config_dir() / "coder-chains.env"` |
+
+  A proxy process serves exactly one role, chosen at start by
+  `$REPOACH_PROXY_CHAIN_ROLE` (`review` or `coder`; unset means
+  `review`; any other value is refused with `ChainsFileError`). It reads
+  exactly one chains file, the *user chains file* of that role, chosen
+  from the running user's own environment by one rule:
+  1. The role's variable when set and non-empty. It must be an
      absolute path to an existing file. A relative value or a missing file
      is refused (`ChainsFileError`). A relative value would bring back the
      working-directory dependence of F3.
-  2. Otherwise `user_config_dir() / "chains.env"`, i.e.
-     `$XDG_CONFIG_HOME/repoach/chains.env`, default
-     `~/.config/repoach/chains.env`. It reuses F6, so a relative
-     `XDG_CONFIG_HOME` is ignored as the XDG specification requires.
+  2. Otherwise the role's default file under `user_config_dir()`, i.e.
+     `$XDG_CONFIG_HOME/repoach/`, default `~/.config/repoach/`. It reuses
+     F6, so a relative `XDG_CONFIG_HOME` is ignored as the XDG
+     specification requires.
 
-  The rule picks one path and stops. It is not a chain of fallbacks: an
+  The two roles never cross: a `coder` proxy never reads the review
+  file, and a `review` proxy never reads the Coder file. The Coder
+  reaches a `coder` proxy through its own gateway URL,
+  `$REPOACH_CODER_LLM_PROXY_BASE_URL` (D12), never through the reviewers'
+  `$REPOACH_LLM_PROXY_BASE_URL`.
+
+  For each role, the rule picks one path and stops. It is not a chain of fallbacks: an
   explicit `$REPOACH_CHAINS_FILE` that is unusable never falls through to
   the XDG path, and an absent resolved file is refused (D2). No other
   location is ever consulted: not the repository, not the packaged
   template, not the working directory, not a server.
 
   Resolution runs at each `Settings()` construction, not at import (F4).
+  The rest of this spec says "user chains file" for either role; every
+  rule applies to both.
   `_env_file=None` still disables every file. Precedence is unchanged
   from SP-CHAINS-SINGLE-SOURCE G1/G3, re-targeted: `.env` <
   `$FCC_ENV_FILE` < user chains file < `os.environ`. A `chains.env` in the
   working directory or the project root is never read.
 
 - **D2 — Absent file: loud refusal, no fallback of any kind** (decided by
-  the owner, 2026-11-30, former Q1). The only *chain source* is the
-  resolved user chains file. Exported `MODEL_OPUS`/`MODEL_SONNET`/
+  the owner, 2026-11-30, Q1). For each role, the only *chain source* is
+  that role's resolved user chains file. Exported `MODEL_OPUS`/`MODEL_SONNET`/
   `MODEL_HAIKU` still override the file's keys (precedence, D1), but they
   never stand in for a missing file. Without the file:
   - the proxy (`python -m repoach.llm_proxy`) refuses to start. It exits
-    with code 2 and prints one line naming the resolved path, the
-    `REPOACH_CHAINS_FILE` variable and the command that creates the file
-    (`repoach chains-init`);
+    with code 2 and prints one line naming the role, the resolved path,
+    the role's variable and the command that creates the file
+    (`repoach chains-init --role <role>`);
   - `chains-audit`, `chain-status`, `autopilot` and `regenerate-chains`
     exit 2 with the same line, before any network call;
   - `Settings()` itself still builds (as `core.config.Settings` does
     without a gateway, SP-UNIVERSAL-INSTALL), so `repoach --version`,
     `doctor` and the suite are unaffected.
 
+  - the Coder (`repoach review fix`) refuses with the same exit 2 when
+    `$REPOACH_CODER_LLM_PROXY_BASE_URL` is unset, and its `coder` proxy
+    refuses to start without the Coder chains file;
+
   Nothing stands in for the missing file: not the template, not a
-  tracked file, not exported variables, not the `DEFAULT` chain of F5.
+  tracked file, not exported variables, not the `DEFAULT` chain of F5,
+  and not the other role's file.
   The reasons:
   1. Today's substitute is already silent and wrong (F5).
   2. Any substitute is someone else's chain. The template heads every
@@ -155,67 +184,81 @@ working directory without naming it: `scripts/job_proxy.sh:135`
   hand. A present file that lacks a tier keeps today's per-tier `DEFAULT`
   routing. That rule is out of scope (NG4).
 
-- **D3 — Template (proposed, Q2 open).** The proposed tracked template is
-  `src/repoach/llm_proxy/config/chains.example.env`, next to the proxy's
-  `env.example`. It starts as today's `chains.env` values with a header
-  saying it is a template, never read at runtime. Its only reader is
-  `repoach chains-init`; it is a starting point a user copies, not a
-  default anything resolves to. It sits under the package
-  and not at the root because both wheel and editable installs then ship
-  it with no `force-include` mapping (F7). `repoach chains-init` reads it
-  through `importlib.resources`. This deviates from a root-level
-  `chains.example.env`; the location awaits the owner's decision (Q2).
+- **D3 — Template** (decided by the owner, 2026-11-30, Q2). The tracked
+  template is `src/repoach/llm_proxy/config/chains.example.env`, in the
+  package config directory, next to the proxy's `env.example`. It is
+  only an example that shows a user how to compose a chain, for either
+  role. It starts as today's `chains.env` values with a header saying it
+  is a template, never read at runtime. It is never resolved, read or
+  loaded as a chain, and is never a fallback. Its only reader is
+  `repoach chains-init`, which may copy it; a user may also read it to
+  write their own file by hand. Being under the package, both wheel and
+  editable installs ship it with no `force-include` mapping (F7).
+  `repoach chains-init` reads it through `importlib.resources`.
 
-- **D4 — `repoach chains-init [--force]`.** This is the automatic way to
-  create a user's chain; writing the file by hand is the other, and both
-  yield the same thing: a file the user owns. It copies the template
-  byte-for-byte to the resolved user chains file of the user who runs it.
-  It creates missing parent directories with mode `0700` and the file
-  with mode `0600`. If the file exists, it refuses with exit 2. `--force`
-  first backs the existing file up to `<file>.bak`. It refuses a target
-  that a git repository tracks or that another user owns (D6). It never
-  runs implicitly: no other command calls it.
+- **D4 — `repoach chains-init [--role review|coder] [--force]`.** This is
+  the automatic way to compose a user's chains; writing a file by hand is
+  the other, and both yield the same thing: a file the user owns. Without
+  `--role` it composes both roles; with it, only that role. For each
+  selected role it copies the template byte-for-byte to that role's
+  resolved user chains file of the user who runs it. It creates missing
+  parent directories with mode `0700` and each file with mode `0600`.
+  If a selected file exists, it refuses with exit 2 before writing
+  anything, so it never composes one role and refuses the other.
+  `--force` first backs each existing selected file up to `<file>.bak`.
+  It refuses a target that a git repository tracks or that another user
+  owns (D6). It never runs implicitly: no other command calls it, and no
+  refusal of D2 runs it on the user's behalf.
 
-- **D5 — repoach's own CI: two dedicated chains.** CI is a user like any
-  other: it gets its chain through `REPOACH_CHAINS_FILE` (D1), never
-  through a user's file. Each job has its own tracked file, and neither
-  job reads the other's.
-  - *Review chain.* `.github/review-chains.env` holds the chains repoach
-    reviews itself with (dogfooding config). Its initial content is
-    today's `chains.env`, with a header saying what it is and that
+- **D5 — repoach's own CI is one more user.** The CI runner gets its two
+  chains exactly as any user does (D1): through the role variables, never
+  through another user's file. Its chains happen to be tracked under
+  `.github/`, because the runner has no home of its own that survives a
+  job; they are the CI user's chains, not chains the repository imposes on
+  anyone, and no other user's process reads them.
+  - *CI review chain.* `.github/review-chains.env` is the chain the CI
+    user reviews with. Its initial content is today's `chains.env`, with
+    a header saying it is the CI user's review chain and that
     SP-REVIEW-CHAINS-ANTHROPIC-FIRST D1 now applies to it. The review
     job's proxy-start step sets
     `REPOACH_CHAINS_FILE: ${{ github.workspace }}/.github/review-chains.env`
     in its `env:`. The workspace is the base ref (F11), so a PR cannot
     change its reviewers' chain.
-  - *Coder chain* (decided by the owner, 2026-11-30, former Q3).
-    `.github/coder-chains.env` holds the chain the Coder job fixes PRs
-    with. It is separate from every user's chain and from the review
-    chain, and is edited on its own. Its initial content is today's
-    `chains.env`, with a header saying it is the Coder job's chain only.
-    The Coder job's workspace is the PR branch (F11), so the file is read
-    from the **base ref**, like the review chain: the proxy-start step
+  - *CI Coder chain* (decided by the owner, 2026-11-30, Q3).
+    `.github/coder-chains.env` is the chain the CI user's Coder fixes PRs
+    with, the CI counterpart of a user's `coder-chains.env`. It is
+    separate from the CI review chain and edited on its own. Its initial
+    content is today's `chains.env`, with a header saying it is the CI
+    user's Coder chain only. The Coder job's workspace is the PR branch
+    (F11), so the file is read from the **base ref**: the proxy-start step
     runs
     `git show "origin/${BASE_REF}:.github/coder-chains.env" > "$RUNNER_TEMP/coder-chains.env"`
     under `set -e`, with `BASE_REF` set from
     `github.event.pull_request.base.ref || 'develop'` (the expression the
     job's other base-ref steps use), and sets
-    `REPOACH_CHAINS_FILE: ${{ runner.temp }}/coder-chains.env`. A PR
-    therefore cannot change the chain that fixes it.
+    `REPOACH_PROXY_CHAIN_ROLE: coder` and
+    `REPOACH_CODER_CHAINS_FILE: ${{ runner.temp }}/coder-chains.env`. A
+    PR therefore cannot change the chain that fixes it. `job_proxy.sh`
+    then exports `REPOACH_CODER_LLM_PROXY_BASE_URL` for the Coder step
+    (D12).
   - *No fallback.* If the job's file is missing (absent from the base
     ref, `git show` fails), the step fails and the job stops red. The
     Coder job never falls back to `.github/review-chains.env`, to the
     workspace copy, or to a `chains.env`; the review job never falls back
     to anything either. The proxy's own refusal (D2) is the second line.
-  - Both steps then run `set -a; source "$REPOACH_CHAINS_FILE"; set +a`
-    before `job_proxy.sh start`, so the proxy reads the same file through
-    D1 and through the environment.
+  - Until S3 lands, both steps also run
+    `set -a; source "<the job's chain file>"; set +a` before
+    `job_proxy.sh start`, so the proxy gets the same chain through the
+    environment; the role variables are inert until then.
   - The `.github/` prefix already puts both files in the Coder jail
     (F13).
 
 - **D6 — Writers write the user chains file, never a tracked file.** The
-  `autopilot` and `regenerate-chains` `--chains-path` defaults become "the
-  resolved user chains file" (D1). Before any write, the CLI refuses with
+  `autopilot` and `regenerate-chains` commands gain
+  `--role review|coder` (default `review`), and their `--chains-path`
+  default becomes "the resolved user chains file of that role" (D1). A
+  writer never touches the other role's file unless `--chains-path`
+  names it explicitly. Before any write, the CLI refuses with
   exit 2 when:
   - the target does not exist (F9; replaces `regenerate-chains`'
     traceback). This check runs first;
@@ -225,6 +268,7 @@ working directory without naming it: `scripts/job_proxy.sh:135`
     this covers `.github/review-chains.env`, `.github/coder-chains.env`
     and the template;
   - the resolved target is owned by another user (D11);
+  - the target is the template, whatever its path (D3);
   - the tracking check cannot run: `is_tracked` raises
     `NotARepositoryError` because the `git` executable is missing. The
     guard fails closed rather than writing a file it could not check.
@@ -243,6 +287,10 @@ working directory without naming it: `scripts/job_proxy.sh:135`
   - `repoach migrate-config` gains a third step,
     `migrate_chains(root, dry_run)`, with the semantics of `migrate_env`
     (F15):
+    - It acts on the review role only: today's `chains.env` is the chain
+      the reviewers run with. It never creates the Coder chains file,
+      which the user composes by hand or with `chains-init --role coder`
+      (D4).
     - `<root>/chains.env` present and user file absent: move it.
     - Both present and byte-identical: remove the checkout copy.
     - Both present and different: `MigrationRefusedError`.
@@ -260,9 +308,9 @@ working directory without naming it: `scripts/job_proxy.sh:135`
     lost silently: users must run `migrate-config` before pulling S4,
     which the S3 PR body states.
 
-- **D8 — `repoach doctor`** prints one line, `chains: <path>
-  (<REPOACH_CHAINS_FILE|xdg>, <present|absent>)`, so a user sees which
-  file is live.
+- **D8 — `repoach doctor`** prints one line per role,
+  `chains[<role>]: <path> (<variable|xdg>, <present|absent>)`, so a user
+  sees which files are live.
 
 - **D9 — Tests that pin today's behaviour, re-targeted with equal or greater
   strength.** No assertion is dropped.
@@ -275,8 +323,8 @@ working directory without naming it: `scripts/job_proxy.sh:135`
   | `tests/unit/test_settings_chains_env_precedence.py::test_proxy_env_files_reads_chains_env_after_dotenv` | `.env` index < `"chains.env"` index | `.env` index < resolved user file index; added assertion: no relative `chains.env` entry |
   | `tests/unit/test_proxy_env_residue.py::test_env_files_excludes_foreign_path` | `files[-1] == Path("chains.env")`, file written to cwd | `files[-1] ==` resolved file, written via `REPOACH_CHAINS_FILE` in `tmp_path`; foreign-path assertions unchanged |
   | `tests/integration/test_chains_audit_cli.py::test_chains_audit_reports_reasoner_head` | temp `chains.env` + `chdir` | temp file + `REPOACH_CHAINS_FILE`; the three asserts unchanged; new sibling test: no user chains file exits 2 with the D2 line, even with `MODEL_*` exported |
-  | `tests/unit/test_routing_chain.py`, `tests/unit/test_routing_refs.py` | parse repo-root `chains.env` | parametrised over the three tracked chain files (template, `.github/review-chains.env`, `.github/coder-chains.env`); same round-trip assertions on each |
-  | `tests/unit/test_review_coder_loop.py` (`chains.env` cases) | `chains.env`, `a/b/chains.env` refused | unchanged, plus `chains.example.env`, `.github/review-chains.env` and `.github/coder-chains.env` refused (D10) |
+  | `tests/unit/test_routing_chain.py`, `tests/unit/test_routing_refs.py` | parse repo-root `chains.env` | parametrised over the three tracked chain-format files (template, `.github/review-chains.env`, `.github/coder-chains.env`); same round-trip assertions on each |
+  | `tests/unit/test_review_coder_loop.py` (`chains.env` cases) | `chains.env`, `a/b/chains.env` refused | unchanged, plus `chains.example.env`, `coder-chains.env`, `a/b/coder-chains.env`, `.github/review-chains.env` and `.github/coder-chains.env` refused (D10) |
   | `tests/integration/test_job_proxy_collision.py` | proxy started with `cwd=ROOT`, so it reads the root `chains.env` | each `helper_env` sets `REPOACH_CHAINS_FILE` to a file in `tmp_path`; collision assertions unchanged |
   | `tests/unit/test_proxy_output_cap_is_not_transport.py:394` | message says "remove it from chains.env" | message names the resolved user chains file |
   | `tests/unit/test_config.py::test_host_dotenv_and_chains_env_are_never_read` | core never reads a project `chains.env` | unchanged (still true) |
@@ -284,21 +332,25 @@ working directory without naming it: `scripts/job_proxy.sh:135`
   | writer suites (`test_chain_apply.py`, `test_chain_loop.py`, `test_chain_regen.py`, `test_chain_generate.py`, `tests/integration/test_chain_regen_freshness.py`) | explicit `tmp_path / "chains.env"` | unchanged: they pass explicit paths |
 
   `tests/conftest.py::_hermetic_xdg_dirs` also deletes `REPOACH_CHAINS_FILE`,
-  so an operator's exported variable cannot leak into the suite.
+  `REPOACH_CODER_CHAINS_FILE`, `REPOACH_PROXY_CHAIN_ROLE` and
+  `REPOACH_CODER_LLM_PROXY_BASE_URL`, so an operator's exported variables
+  cannot leak into the suite.
 
-- **D10 — Coder jail.** `is_path_allowed` also refuses the basename
-  `chains.example.env`. `chains.env` stays refused: a stray local copy
-  must not be committed by a bot either. Both CI chain files sit under
+- **D10 — Coder jail.** `is_path_allowed` also refuses the basenames
+  `chains.example.env` and `coder-chains.env`. `chains.env` stays
+  refused: a stray local copy of a user's chain must not be committed by
+  a bot either. Both CI chain files sit under
   `.github/`, already refused (F13).
 
 - **D11 — Multiple users, one host.** The chain belongs to the OS user
   who runs the process, and isolation follows from that:
   - Resolution reads only the running user's own environment
-    (`$REPOACH_CHAINS_FILE`, `$XDG_CONFIG_HOME`, `$HOME`). Two users on a
+    (`$REPOACH_CHAINS_FILE`, `$REPOACH_CODER_CHAINS_FILE`,
+    `$XDG_CONFIG_HOME`, `$HOME`). Two users on a
     shared host resolve two different files, under their own homes.
-  - A proxy process serves the chain of the user who runs it, and only
-    that one. Users on a shared host each run their own proxy (the
-    deployed unit is a `systemctl --user` unit, A3). No request header,
+  - A proxy process serves one role of the user who runs it, and only
+    that one. Users on a shared host each run their own proxies (the
+    deployed units are `systemctl --user` units, A3). No request header,
     project file or server response selects or supplies a chain.
   - `resolve_chains_file` refuses (`ChainsFileError`) a resolved file
     whose owner is not the effective user (`st_uid != os.geteuid()`), or
@@ -306,8 +358,28 @@ working directory without naming it: `scripts/job_proxy.sh:135`
     pointing into another user's home is never read, and another user
     cannot plant a chain in yours. The writers (D6) and `chains-init`
     (D4) apply the same ownership check to their target.
-  - `chains-init` creates the file `0600` under a `0700` directory (D4),
-    so it is not readable by other users either.
+  - `chains-init` creates each file `0600` under a `0700` directory
+    (D4), so it is not readable by other users either.
+
+- **D12 — The Coder's own proxy.** The Coder chain is served by a proxy
+  started with `REPOACH_PROXY_CHAIN_ROLE=coder`, distinct from the
+  reviewers' proxy.
+  - `core.config.Settings` gains `coder_llm_proxy_base_url`
+    (`REPOACH_CODER_LLM_PROXY_BASE_URL`) and
+    `require_coder_llm_proxy_base_url`, the Coder's analogue of
+    `require_llm_proxy_base_url`. The Coder builds its gateway client
+    from it only; when it is unset, the Coder refuses (D2) and never uses
+    `llm_proxy_base_url`.
+  - The proxy's authenticated `/health` answer carries `chain_role`. The
+    Coder refuses (exit 2) a gateway whose role is not `coder`, and a
+    review refuses one whose role is not `review`, so a mis-pointed URL
+    cannot run one role on the other's chain.
+  - `scripts/job_proxy.sh start` exports
+    `REPOACH_CODER_LLM_PROXY_BASE_URL` instead of
+    `REPOACH_LLM_PROXY_BASE_URL` when `REPOACH_PROXY_CHAIN_ROLE=coder`.
+  - `deploy/systemd/` gains `repoach-llm-proxy-coder.service`, the same
+    unit with `REPOACH_PROXY_CHAIN_ROLE=coder`, its own port and
+    `RestartPreventExitStatus=2`.
   - Nothing in the repository or the package names a user's file:
     `migrate-config` (D7) acts only on the running user's checkout and
     file, and only when that user runs it.
@@ -316,26 +388,32 @@ working directory without naming it: `scripts/job_proxy.sh:135`
 
 - G1: The proxy resolves the user chains file per D1, at construction,
   and never reads a working-directory or project-root `chains.env`.
-- G2: Without the user chains file, the proxy and the four chain commands
-  refuse with exit 2 and the D2 line, whatever `MODEL_*` is exported.
-  Nothing substitutes for the file. `Settings()` still builds.
-- G3: `chains-init` seeds the user chains file from the packaged template
-  (D3, D4).
+- G2: Without the user chains file of a role, the proxy of that role,
+  the four chain commands (review role) and the Coder (coder role) refuse
+  with exit 2 and the D2 line, whatever `MODEL_*` is exported. Nothing
+  substitutes for the file, and neither role's file substitutes for the
+  other. `Settings()` still builds.
+- G3: `chains-init` composes either or both user chains files from the
+  packaged template (D3, D4); the template is never read as a chain.
 - G4: `autopilot` and `regenerate-chains` write the user chains file by
   default, refuse a tracked or absent target, and keep `.bak` beside the
   target (D6).
-- G5: The review job reads `.github/review-chains.env` and the Coder job
-  reads `.github/coder-chains.env` from the base ref, each through
-  `REPOACH_CHAINS_FILE`, with no fallback (D5). No `source chains.env`
-  remains in `.github/workflows/`.
+- G5: In CI, the CI user's review chain is `.github/review-chains.env`
+  through `REPOACH_CHAINS_FILE`, and its Coder chain is the base ref's
+  `.github/coder-chains.env` through `REPOACH_CODER_CHAINS_FILE` on a
+  `coder` proxy, with no fallback (D5). No `source chains.env` remains in
+  `.github/workflows/`.
 - G6: `chains.env` is untracked and ignored; `migrate-config` moves a
   checkout copy (D7).
 - G7: Every consumer listed in Context names the new locations. Messages
   and docstrings say "user chains file"; `doctor` shows it (D8).
 - G8: Every test in D9 is re-targeted as stated, none weakened.
 - G9: On a shared host, each user's processes read only that user's
-  chains file; a file owned by another user, or writable by others, is
+  chains files; a file owned by another user, or writable by others, is
   refused (D11).
+- G10: The Coder runs only on its own chain, through a `coder` proxy at
+  `REPOACH_CODER_LLM_PROXY_BASE_URL`; the reviewers run only on the
+  review chain (D12).
 
 ## Non-Goals
 
@@ -345,23 +423,25 @@ working directory without naming it: `scripts/job_proxy.sh:135`
 - NG2: No change to how `.env` / `$FCC_ENV_FILE` are located. They stay
   relative (F3); a follow-up may anchor them.
 - NG3: No change to which ref each CI job checks out as its workspace
-  (F11). Only the Coder job's chain moves to the base ref, through its
-  own file (D5).
+  (F11). Only the CI user's Coder chain is read from the base ref,
+  through its own file (D5).
 - NG4: No change to per-tier `DEFAULT` routing when a present file lacks
   a tier.
 - NG5: Historical specs and plans under `docs/specs/` and `docs/plans/`
   are not rewritten, except the SP-CHAINS-SINGLE-SOURCE amendment note.
-- NG6: No multi-profile or per-project chain selection beyond
-  `REPOACH_CHAINS_FILE`.
+- NG6: No multi-profile or per-project chain selection beyond the two
+  role variables. No role other than `review` and `coder` (the
+  Developer keeps using the review chain's proxy, as today).
 
 ## Assumptions
 
 - A1: `user_config_dir()` is the right home for a user's chains. It is
   already where the user's `env` lives (F6).
-- A2: The three `MODEL_*` keys are the whole chain contract (F1). The
-  template and the CI file carry exactly them.
-- A3: The deployed proxy runs as the owner's user (`systemctl --user`), so
-  `~/.config/repoach/chains.env` is the owner's file.
+- A2: The three `MODEL_*` keys are the whole chain contract (F1), for
+  both roles. The template and both CI files carry exactly them.
+- A3: The deployed proxies run as the owner's user (`systemctl --user`),
+  so `~/.config/repoach/chains.env` and `coder-chains.env` are the
+  owner's files.
 - A4: One proxy process serves one user. A multi-tenant proxy that serves
   several users' chains is not a supported deployment (D11).
 
@@ -372,77 +452,100 @@ import edge):
 
 ```python
 CHAINS_FILE_ENV = "REPOACH_CHAINS_FILE"
+CODER_CHAINS_FILE_ENV = "REPOACH_CODER_CHAINS_FILE"
+CHAIN_ROLE_ENV = "REPOACH_PROXY_CHAIN_ROLE"
+
+ChainRole = Literal["review", "coder"]
 
 class ChainsFileError(ValueError): ...
 class ChainsUnconfiguredError(RuntimeError): ...
 
 @dataclass(frozen=True)
 class ChainsFileResolution:
+    role: ChainRole
     path: Path
-    source: Literal["REPOACH_CHAINS_FILE", "xdg"]
+    source: Literal["REPOACH_CHAINS_FILE", "REPOACH_CODER_CHAINS_FILE", "xdg"]
     exists: bool
 
-def resolve_chains_file() -> ChainsFileResolution: ...
+def proxy_chain_role() -> ChainRole: ...
+def resolve_chains_file(role: ChainRole) -> ChainsFileResolution: ...
 def require_chain_source(resolution: ChainsFileResolution) -> None: ...
 def legacy_chains_file(root: Path, resolution: ChainsFileResolution) -> Path | None: ...
 ```
 
+- `proxy_chain_role` reads `$REPOACH_PROXY_CHAIN_ROLE` and raises
+  `ChainsFileError` for a value other than `review` or `coder`.
 - `resolve_chains_file` raises `ChainsFileError` for a relative or missing
-  `$REPOACH_CHAINS_FILE`, and for an existing resolved file owned by
+  role variable, and for an existing resolved file owned by
   another user or writable by group or others (D11). It never raises for
   an absent XDG file.
 - `require_chain_source` raises `ChainsUnconfiguredError` (message = the
   D2 line) when the resolved file is absent. Exported `MODEL_*` values do
   not change that outcome.
-- `_env_files()` returns `(.env, [$FCC_ENV_FILE], resolve_chains_file().path)`;
-  `Settings` applies it per construction, so an invalid
-  `$REPOACH_CHAINS_FILE` raises `ChainsFileError` from `Settings()`.
+- `_env_files()` returns
+  `(.env, [$FCC_ENV_FILE], resolve_chains_file(proxy_chain_role()).path)`;
+  `Settings` applies it per construction, so an invalid role or role
+  variable raises `ChainsFileError` from `Settings()`.
 - Error contract. `ChainsFileError` and `ChainsUnconfiguredError` are
   caught at two places only: the proxy entry
   (`python -m repoach.llm_proxy`) and the CLI frontier (the four chain
-  commands, `chains-init`, `migrate-config`). Both print the exception
+  commands, `chains-init`, `migrate-config`, `review fix`). Both print the exception
   message as one line and exit 2, with no traceback. Library code never
   catches them.
-- `doctor` calls `resolve_chains_file()` directly and never builds proxy
-  `Settings`. On `ChainsFileError` it prints
-  `chains: <value> (REPOACH_CHAINS_FILE, invalid: <reason>)` and goes on
+- `doctor` calls `resolve_chains_file(role)` for each role directly and
+  never builds proxy `Settings`. On `ChainsFileError` it prints
+  `chains[<role>]: <value> (<variable>, invalid: <reason>)` and goes on
   with its other checks, so D2's "doctor is unaffected" holds.
 - `legacy_chains_file(root, resolution)` only decides whether to print
   the D7 deprecation line; it never makes a file readable. The CLI passes
   the project root it already resolves for `.repoach.env` (F6). The proxy
   passes `Path.cwd()`, which is the `WorkingDirectory` of the deployed
-  unit (F17). That keeps a working-directory dependence, but only for a
+  unit (F17). It is consulted for the review role only. That keeps a working-directory dependence, but only for a
   warning: the file read stays `resolution.path` (D1), so F3 is not
   reintroduced.
 
+`src/repoach/core/config.py`: `coder_llm_proxy_base_url`
+(`REPOACH_CODER_LLM_PROXY_BASE_URL`, default `None`) and
+`require_coder_llm_proxy_base_url(settings) -> str` (D12).
+
 CLI (`src/repoach/cli/`):
-- `repoach chains-init [--force]`: exit 0 seeded, exit 2 refused.
-- `repoach autopilot` / `regenerate-chains`: `--chains-path` default
-  `None` = resolved user file; exit 2 on a tracked, foreign-owned or
-  absent target.
+- `repoach chains-init [--role review|coder] [--force]`: exit 0 composed,
+  exit 2 refused.
+- `repoach autopilot` / `regenerate-chains`: `--role` default `review`;
+  `--chains-path` default `None` = resolved user file of that role;
+  exit 2 on a tracked, template, foreign-owned or absent target.
+- `repoach review fix`: exit 2 without `REPOACH_CODER_LLM_PROXY_BASE_URL`
+  or against a gateway whose `chain_role` is not `coder`.
 - `repoach chains-audit` / `chain-status`: exit 2 without the user chains
   file.
 - `repoach migrate-config`: third step, `migrate_chains`.
-- `repoach doctor`: one `chains:` line.
+- `repoach doctor`: one `chains[<role>]:` line per role.
 
 Files:
-- `src/repoach/llm_proxy/config/chains.example.env`: tracked template, never read at runtime.
-- `.github/review-chains.env`: tracked chain of the CI review job.
-- `.github/coder-chains.env`: tracked chain of the CI Coder job, read from
-  the base ref.
+- `src/repoach/llm_proxy/config/chains.example.env`: tracked template for
+  composing a chain, never read at runtime, never a fallback.
+- `.github/review-chains.env`: the CI user's review chain.
+- `.github/coder-chains.env`: the CI user's Coder chain, read from the
+  base ref.
+- `deploy/systemd/repoach-llm-proxy-coder.service`: the user's `coder`
+  proxy unit.
 - `chains.env`: untracked, `/chains.env` ignored.
 
 ## Behavior
 
 ### Nominal
 
-A user writes `~/.config/repoach/chains.env` by hand, or runs
-`repoach chains-init` and edits the result, or lets Autopilot rewrite it
-with `--apply`. The proxy, run as that user, reads it at start. `git
-status` in every checkout stays clean. Another user on the same host does
-the same in their own home and never sees the first user's file. In CI,
-the review job exports `REPOACH_CHAINS_FILE` to `.github/review-chains.env`
-and the Coder job to the base ref's `.github/coder-chains.env`.
+A user writes `~/.config/repoach/chains.env` and
+`~/.config/repoach/coder-chains.env` by hand, or runs
+`repoach chains-init` and edits the results, or lets Autopilot rewrite
+them with `--apply`. The user's review proxy reads the first at start,
+their `coder` proxy the second; `repoach review fix` talks to the
+`coder` proxy. `git status` in every checkout stays clean. Another user
+on the same host does the same in their own home and never sees the
+first user's files. In CI, the CI user does the same: the review job
+exports `REPOACH_CHAINS_FILE` to `.github/review-chains.env`, and the
+Coder job starts a `coder` proxy with `REPOACH_CODER_CHAINS_FILE` set to
+the base ref's `.github/coder-chains.env`.
 
 ### Edge cases
 
@@ -453,11 +556,18 @@ and the Coder job to the base ref's `.github/coder-chains.env`.
 - `XDG_CONFIG_HOME` relative → ignored, `~/.config` used (F6).
 - `MODEL_OPUS` exported, no file → no source; the proxy exits 2 with the
   D2 line.
+- Review chains file present, Coder chains file absent → the `coder`
+  proxy exits 2 with the D2 line; the review file is not used in its
+  place, and `repoach review fix` exits 2.
+- `REPOACH_PROXY_CHAIN_ROLE=developer` → `ChainsFileError`, exit 2.
+- `REPOACH_CODER_LLM_PROXY_BASE_URL` pointing at a `review` proxy → the
+  Coder exits 2 before any LLM call.
 - `REPOACH_CHAINS_FILE` pointing at a file another user owns, or a file
   writable by group or others → `ChainsFileError`, exit 2, file not
   read.
 - `.github/coder-chains.env` absent from the base ref → the Coder job's
-  proxy-start step fails; the review chain is not used in its place.
+  proxy-start step fails; the CI user's review chain is not used in its
+  place.
 - Checkout still holds `chains.env` → deprecation line, file not read.
 - `--chains-path` pointing at a tracked file, directly or through a
   symlink → exit 2, file untouched, no `.bak`.
@@ -470,7 +580,7 @@ and the Coder job to the base ref's `.github/coder-chains.env`.
 ### Failure scenarios
 
 - No user chains file → proxy exits 2 with the D2 line. S3 adds
-  `RestartPreventExitStatus=2` to the proxy unit, so systemd does not
+  `RestartPreventExitStatus=2` to both proxy units, so systemd does not
   loop on a configuration error.
 - `migrate-config` with both files present and different → exit 2,
   nothing moved.
@@ -491,18 +601,24 @@ Ordered. Each slice is one PR, and each leaves CI green.
   not synced with either. The template needs no sync, since S4 creates it
   by `git mv` from `chains.env`.
 - S2 — `auto-review.yml` switches the review job to
-  `.github/review-chains.env` and the Coder job to the base ref's
-  `.github/coder-chains.env`, both through `REPOACH_CHAINS_FILE` (D5),
-  plus `.github/affected-jobs.toml` (both files listed). Needs the
-  owner's approval (workflow change).
-- S3 — resolver, fail-loud with no substitute, ownership and mode checks
-  (D11), `chains-init`, writer defaults with the tracked and foreign-owner
-  refusals, `migrate_chains`, deprecation line, `doctor` line, conftest
-  `delenv`, proxy unit `RestartPreventExitStatus=2`, and the D9 re-targets
-  that do not depend on the rename (including
-  `test_job_proxy_collision.py`). `chains.env` stays tracked but is no
-  longer read; the PR body tells users to run `repoach migrate-config`
-  before pulling S4.
+  `.github/review-chains.env` through `REPOACH_CHAINS_FILE`, and the Coder
+  job to the base ref's `.github/coder-chains.env` through
+  `REPOACH_PROXY_CHAIN_ROLE=coder` and `REPOACH_CODER_CHAINS_FILE` (D5),
+  each still sourced into the environment, plus
+  `.github/affected-jobs.toml` (both files listed). Needs the owner's
+  approval (workflow change).
+- S3 — per-role resolver, fail-loud with no substitute, ownership and
+  mode checks (D11), `chains-init` for both roles, writer defaults and
+  `--role` with the tracked, template and foreign-owner refusals,
+  `migrate_chains`, deprecation line, `doctor` lines, the Coder's own
+  proxy (D12: core setting, `chain_role` in `/health`, `job_proxy.sh`
+  export, `coder` unit), conftest `delenv`, `RestartPreventExitStatus=2`
+  on both units, and the D9 re-targets that do not depend on the rename
+  (including `test_job_proxy_collision.py`). `chains.env` stays tracked
+  but is no longer read; the PR body tells users to run
+  `repoach migrate-config` before pulling S4, and `repoach chains-init
+  --role coder` (or to write `coder-chains.env` by hand) before running
+  the Coder locally.
 - S4 — `git mv chains.env src/repoach/llm_proxy/config/chains.example.env`,
   header rewrite, a check that the template and
   `.github/review-chains.env` carry identical `MODEL_*` values at S4's
@@ -516,7 +632,8 @@ Ordered. Each slice is one PR, and each leaves CI green.
   consumes `format:capability-chains` and amends that spec's NG3).
 - Adds dependency: SP-CHAINS-PER-USER -> SP-UNIVERSAL-INSTALL
   (`user_config_dir`, `is_tracked`, `notify_deprecated`, `migrate-config`,
-  `doctor`).
+  `doctor`, and the `core.config.Settings` gateway fields that D12
+  extends with `coder_llm_proxy_base_url`).
 - Adds dependency: SP-CHAINS-PER-USER -> SP-CHAINPILOT-APPLY-WRITE and
   SP-MFC-GENERATE (it redirects their write target at the CLI; their
   contracts are unchanged).
@@ -534,10 +651,13 @@ Ordered. Each slice is one PR, and each leaves CI green.
   SP-PROXY-FIRST-BYTE-DEADLINE) gains the resolver functions. That keeps
   the import graph unchanged. The CLI (frontier) imports them.
 - Interactions:
-  - SP-REVIEW-CHAINS-ANTHROPIC-FIRST D1/G1 now constrain
+  - SP-REVIEW-CHAINS-ANTHROPIC-FIRST D1/G1 now constrain the CI user's
     `.github/review-chains.env`, not a root file. They do not constrain
-    `.github/coder-chains.env`, which starts from the same values but is
-    the Coder job's own setting.
+    `.github/coder-chains.env` or any user's chains: the CI Coder chain
+    starts from the same values but is the CI user's own Coder setting.
+  - The Coder loop (`review/coder_loop.py`) builds its gateway client
+    from `require_coder_llm_proxy_base_url` instead of
+    `require_llm_proxy_base_url` (D12).
   - SP-BYO-PROVIDERS ("a third party still authors their own
     `chains.env`") becomes the default path.
 
@@ -545,15 +665,22 @@ Ordered. Each slice is one PR, and each leaves CI green.
 
 ```mermaid
 flowchart TD
-    A[REPOACH_CHAINS_FILE absolute] -->|set| R[resolve_chains_file]
-    X[XDG_CONFIG_HOME/repoach/chains.env] -->|else| R
+    O[REPOACH_PROXY_CHAIN_ROLE] -->|review or coder| R[resolve_chains_file role]
+    A[REPOACH_CHAINS_FILE absolute] -->|review, set| R
+    AC[REPOACH_CODER_CHAINS_FILE absolute] -->|coder, set| R
+    X[XDG_CONFIG_HOME/repoach/chains.env] -->|review, else| R
+    XC[XDG_CONFIG_HOME/repoach/coder-chains.env] -->|coder, else| R
     R -->|file exists, owned by the user| P[proxy Settings: .env < chains file < os.environ]
-    R -->|file absent| E[exit 2: run repoach chains-init, no fallback]
+    R -->|file absent| E[exit 2: run repoach chains-init --role, no fallback]
     R -->|other owner or group/world-writable| F[exit 2: ChainsFileError]
-    I[repoach chains-init] -->|copies template, 0600| X
-    W[autopilot / regenerate-chains] -->|untracked, own target only, .bak beside| X
-    C[CI review job: .github/review-chains.env at base] -->|REPOACH_CHAINS_FILE| A
-    K[CI Coder job: base ref .github/coder-chains.env via git show] -->|REPOACH_CHAINS_FILE| A
+    T[template chains.example.env, never read as a chain] -->|copied by| I[repoach chains-init]
+    I -->|0600| X
+    I -->|0600| XC
+    W[autopilot / regenerate-chains --role] -->|untracked, own target only, .bak beside| X
+    W --> XC
+    D[repoach review fix] -->|REPOACH_CODER_LLM_PROXY_BASE_URL, chain_role coder| P
+    C[CI user review chain: .github/review-chains.env at base] -->|REPOACH_CHAINS_FILE| A
+    K[CI user Coder chain: base ref .github/coder-chains.env via git show] -->|REPOACH_CODER_CHAINS_FILE| AC
 ```
 
 ## Acceptance Criteria
@@ -567,26 +694,34 @@ flowchart TD
   `.bak` sits beside its user's file, outside the clones. Neither
   user's file is opened while resolving or writing the other's.
   `tests/integration/test_chains_per_user_two_users.py`
-- [ ] AC2: resolution (D1). Absolute `REPOACH_CHAINS_FILE` wins. Relative
+- [ ] AC2: resolution (D1), for each role. The role variable
+  (`REPOACH_CHAINS_FILE`, `REPOACH_CODER_CHAINS_FILE`) when absolute wins. Relative
   and missing values raise `ChainsFileError`. `XDG_CONFIG_HOME` is
   honoured and a relative one is ignored. A change of either variable
   after import takes effect. A cwd or project-root `chains.env` is not
   read and emits one deprecation line. Precedence is `.env` < chains file
-  < `os.environ`.
+  < `os.environ`. A `coder` proxy never opens the review file and a
+  `review` proxy never opens the Coder file; an unknown
+  `REPOACH_PROXY_CHAIN_ROLE` raises `ChainsFileError`.
   `tests/unit/test_chains_file_resolution.py`
 - [ ] AC3: absent file (D2). The proxy entry exits 2 with the line
   naming the path, `REPOACH_CHAINS_FILE` and `repoach chains-init`;
   `chains-audit`, `chain-status`, `autopilot` and `regenerate-chains` do
   the same; with all three `MODEL_*` exported and no file, the proxy
   entry still exits 2; no template or `DEFAULT` chain is loaded in that
-  case; `Settings()` builds without the file.
+  case; `Settings()` builds without the file. With the review file
+  present and the Coder file absent, a `coder` proxy entry exits 2 and
+  loads no chain.
   `tests/unit/test_chains_source_required.py`
-- [ ] AC4: `chains-init` writes the packaged template byte-for-byte,
-  refuses an existing file with exit 2, and with `--force` backs up to
-  `.bak`. The created file has mode `0600` and a created directory
+- [ ] AC4: `chains-init` writes the packaged template byte-for-byte to
+  both roles' files, or to one with `--role`. With one selected file
+  existing it exits 2 and writes neither; with `--force` it backs each
+  existing file up to `.bak`. The created file has mode `0600` and a created directory
   `0700`. The template is reachable through `importlib.resources`.
   `tests/unit/test_chains_init_cmd.py`
-- [ ] AC5: writers (D6). The default target is the resolved user file. A
+- [ ] AC5: writers (D6). The default target is the resolved user file of
+  `--role` (`review` by default), and the other role's file is left
+  byte-identical. A target that is the template exits 2. A
   tracked target in a temp git repo exits 2 with the file byte-identical
   and no `.bak`, and so does a symlink outside the repo pointing at it.
   With no `git` on `PATH` the write exits 2. An absent target exits 2
@@ -604,11 +739,13 @@ flowchart TD
   `.github/coder-chains.env`. No `source chains.env` remains under
   `.github/workflows/`. The review job's proxy-start step sets
   `REPOACH_CHAINS_FILE` to `.github/review-chains.env`; the Coder job's
-  sets it to a `runner.temp` file produced by `git show` of
-  `.github/coder-chains.env` from the base ref, and names neither
-  `review-chains.env` nor `chains.env`. `.github/affected-jobs.toml` lists
+  sets `REPOACH_PROXY_CHAIN_ROLE` to `coder` and
+  `REPOACH_CODER_CHAINS_FILE` to a `runner.temp` file produced by
+  `git show` of `.github/coder-chains.env` from the base ref, and names
+  neither `review-chains.env` nor `chains.env`. `.github/affected-jobs.toml` lists
   both CI chain files and not `chains.env`. `.env.example` declares
-  `REPOACH_CHAINS_FILE`.
+  `REPOACH_CHAINS_FILE`, `REPOACH_CODER_CHAINS_FILE`,
+  `REPOACH_PROXY_CHAIN_ROLE` and `REPOACH_CODER_LLM_PROXY_BASE_URL`.
   `tests/unit/test_chains_per_user_tracking.py`
 - [ ] AC8: re-targeted pins (D9) are green with the stated assertions:
   `tests/unit/test_chains_single_source.py`,
@@ -620,8 +757,8 @@ flowchart TD
   `tests/integration/test_job_proxy_collision.py`,
   `tests/unit/test_proxy_output_cap_is_not_transport.py`,
   `tests/unit/test_env_example_completeness.py`.
-- [ ] AC9: `doctor` prints the `chains:` line for the present, absent
-  and invalid `REPOACH_CHAINS_FILE` cases, and exits as it does today. `tests/unit/test_chains_source_required.py`
+- [ ] AC9: `doctor` prints one `chains[<role>]:` line per role for the
+  present, absent and invalid variable cases, and exits as it does today. `tests/unit/test_chains_source_required.py`
 - [ ] AC10: `scripts/ci_local.sh` is green. With a developer's real
   `~/.config/repoach/chains.env` and an exported `REPOACH_CHAINS_FILE` on
   the host, the suite's outcome is unchanged.
@@ -631,19 +768,35 @@ flowchart TD
   world-writable file; the writers and `chains-init` refuse such a
   target with exit 2 and leave it byte-identical.
   `tests/unit/test_chains_file_isolation.py`
+- [ ] AC12: the Coder's own proxy (D12). `repoach review fix` exits 2
+  with `REPOACH_CODER_LLM_PROXY_BASE_URL` unset, even with
+  `REPOACH_LLM_PROXY_BASE_URL` set, and exits 2 against a fake gateway
+  (HTTP boundary) whose `/health` reports `chain_role: review`; a review
+  exits 2 against one reporting `coder`. `job_proxy.sh start` with
+  `REPOACH_PROXY_CHAIN_ROLE=coder` exports
+  `REPOACH_CODER_LLM_PROXY_BASE_URL` and not `REPOACH_LLM_PROXY_BASE_URL`.
+  `tests/unit/test_coder_chain_role.py`
 
 ## Open Questions
 
-- Q2 (awaiting the owner): confirm D3, the template at
-  `src/repoach/llm_proxy/config/chains.example.env` (packaged with no
-  mapping) rather than a root `chains.example.env` plus a wheel
-  `force-include` that editable installs do not honour. The package
-  location stays the proposal until the owner decides.
+None. The owner answered every question on 2026-11-30 (Approval below).
 
-Decided by the owner on 2026-11-30:
+## Approval
+
+Approved by the owner on 2026-11-30 (owner decisions):
+
 - Q1: a missing chains file is a loud refusal with exit 2 and no fallback
-  of any kind; the chain is each user's client-side setting (D1, D2,
-  D11).
-- Q3: the Coder job gets its own chain, `.github/coder-chains.env`, read
-  from the base ref, separate from users' chains and from the review
-  chain, with no fallback (D5).
+  of any kind; each chain is the user's client-side setting, composed by
+  hand or by `repoach chains-init` (D1, D2, D4, D11).
+- Q2: the template lives in the package config directory,
+  `src/repoach/llm_proxy/config/chains.example.env`. It only shows a
+  user how to compose a chain; it is never read at runtime as a chain and
+  never a fallback, and `chains-init` may copy it (D3).
+- Q3: the Coder has its own chain, distinct from the review chain and
+  resolved on the same principle: per user, composed by hand or by
+  `chains-init`, no fallback, loud refusal when missing (D1, D4, D12). In
+  CI the runner is one more user; its Coder chain is
+  `.github/coder-chains.env`, read from the base ref (D5).
+- Also accepted: exported `MODEL_*` never replace a missing file (D2);
+  the "present file lacking a tier routes to `DEFAULT`" rule stays out
+  of scope (NG4); the CI Coder chain is read from the base ref (D5).
