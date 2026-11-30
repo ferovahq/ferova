@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ast
 import base64
+import codecs
 import importlib.util
 import inspect
 import json
@@ -7750,6 +7751,26 @@ def test_an_unreadable_denylist_file_is_a_named_refusal_never_an_empty_list(tmp_
     absent = tmp_path / "absent"
     absent.mkdir()
     assert len(deny_list.read_denylist(absent)) == 0
+
+
+def test_a_bom_in_the_denylist_file_does_not_disable_the_first_entry(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """D3 (PR #319 round 14): a byte order mark before the first line is no part of an entry.
+
+    Decoded as plain ``utf-8``, the mark stayed on line 1: the first entry never matched, so the
+    recorder wrote a fixture the deny-list should refuse, and a first-line comment became a
+    one-character entry. Both files hold one entry, and it matches.
+    """
+    monkeypatch.delenv(deny_list.DENYLIST_ENV, raising=False)
+    entry = "zqbomfirst" + "4714"
+    for name, body in (("entry", f"{entry}\n"), ("comment", f"# the owner's strings\n{entry}\n")):
+        config = tmp_path / name
+        config.mkdir()
+        deny_list.denylist_file(config).write_bytes(codecs.BOM_UTF8 + body.encode())
+        denylist = deny_list.read_denylist(config)
+        assert len(denylist) == 1, name
+        assert denylist.hit(f"deployed by {entry}") == 1, name
 
 
 def test_the_denylist_hands_its_entries_to_no_caller() -> None:

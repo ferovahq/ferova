@@ -184,14 +184,16 @@ def _read_entries(config_dir: Path | None) -> tuple[Denylist, bool, str]:
     """The merged entries, opaque, whether :data:`DENYLIST_ENV` holds a comma, and why the file cannot be read.
 
     Never raises: the file is absent (``""``), read, or named unreadable by a reason that holds
-    no entry, so the frame that raises (:func:`read_denylist`) binds none.
+    no entry, so the frame that raises (:func:`read_denylist`) binds none. The file is decoded as
+    ``utf-8-sig``: a byte order mark an editor wrote before the first line is dropped, so the
+    first entry still matches and a first-line comment stays a comment (PR #319 round 14).
     """
     raw: list[str] = []
     path = denylist_file(config_dir)
     try:
         present = path.is_symlink() or path.exists()
         regular = present and path.is_file()
-        text = path.read_text(encoding="utf-8") if regular else ""
+        text = path.read_text(encoding="utf-8-sig") if regular else ""
     except UnicodeDecodeError:
         return Denylist(), False, "not UTF-8"
     except OSError as exc:
