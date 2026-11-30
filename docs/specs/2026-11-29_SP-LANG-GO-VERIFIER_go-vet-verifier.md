@@ -153,7 +153,7 @@ named.
 | 22 | Doctor reports a missing `go` | `test_doctor_shows_go_vet_availability` |
 | 23 | Doctor reports a found `go` and the advisory default | `test_doctor_shows_go_vet_found_and_advisory` |
 | 24 | A timed-out run is a failure under the same policy | `test_go_vet_timeout_is_reported_as_a_failure` |
-| 25 | `env_overrides` replaces inherited values; callers that omit it are unaffected | `test_go_vet_pins_the_local_toolchain`, `test_toolchain_spawn.py::test_run_argv_sets_the_typed_missing_module_flag` |
+| 25 | `env_overrides` replaces inherited values | `test_go_vet_pins_the_local_toolchain` |
 | 26 | A non-zero exit status is reported | `test_go_vet_opt_out_without_go_is_a_blocking_failure` |
 
 Statements about Go’s own behaviour (sibling resolution, real vet diagnostics,
