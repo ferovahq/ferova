@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-PER-USER
 title: Umbrella — each user owns their capability chains in a file outside the repository
-version: 0.6
+version: 0.7
 status: proposed
 author: jfaye
 created: 2026-11-29
@@ -22,6 +22,26 @@ constraints: {}
 ---
 
 # Umbrella — each user owns their capability chains in a file outside the repository
+
+Amendment (0.7, 2026-11-30, review findings): the role of a command is
+explicit. Only the proxy entry reads `$REPOACH_PROXY_CHAIN_ROLE`; every CLI
+command that builds proxy `Settings` passes its own role through
+`settings_for_role`, so an exported value never makes a command read the
+other role's file (D1, Interface, AC2 and AC3 of S3). The `chain_role`
+check of D12 has one home, `require_gateway_chain_role` in
+`agent_engine/adapters.py`, called by `agent_loop._gateway_client` for
+every review-side client and by `repoach review fix` for the Coder
+(Interface, AC12 of S3). New AC4 caps each slice spec at 12 000
+characters, and S3 was trimmed under it.
+
+Amendment (0.6, 2026-11-30, review findings): D12 and NG6 give the
+Developer the same `chain_role == review` check as the reviewers, and a
+`/health` without `chain_role` is refused by both checks. Loading has one
+contract, worded the same in D1, D2, G2 and the Interface:
+`resolve_chains_path` raises only for a relative variable;
+`resolve_chains_file` raises `ChainsFileError` for a variable naming a
+missing file or an unsafe file and returns `exists=False` for an absent XDG
+file, which `require_chain_source` refuses.
 
 Amendment (0.5, 2026-11-30, owner decisions): the template
 `chains.example.env` is now created and owned by S3 as a copy of
@@ -49,8 +69,10 @@ acceptance criteria of 0.3 land in exactly one slice, with their wording
 (mapping in Delivery slices); AC7 and AC8 span several slices and are
 split by sentence into lettered criteria. The slice specs stay short on
 purpose: the review tooling reads only the first 12 000 characters of a
-spec, so the facts F1–F17 and the full decisions D1–D12 live here, and
-each slice restates only what it implements.
+spec (`planner.py`, `spec.py`), so the facts F1–F17 and the full decisions
+D1–D12 live here, and each slice restates only what it implements and
+stays under that cap (AC4). This umbrella owns no code and is never
+planned, so its own length is not capped.
 
 ## Intent
 
@@ -151,7 +173,14 @@ working directory without naming it: `scripts/job_proxy.sh:135`
      specification requires.
 
   The two roles never cross: a `coder` proxy never reads the review
-  file, and a `review` proxy never reads the Coder file. The Coder
+  file, and a `review` proxy never reads the Coder file. Who chooses
+  the role: only the proxy entry reads `$REPOACH_PROXY_CHAIN_ROLE`. Every
+  CLI command that builds proxy `Settings` names its role itself and
+  ignores that variable: `chains-audit` and `chain-status` use `review`,
+  `autopilot` and `regenerate-chains` use their `--role` (default
+  `review`), all through `settings_for_role(role)` (Interface). A value
+  exported for a proxy, or a stray one, never makes a command read the
+  other role's file or fail on an unknown role. The Coder
   reaches a `coder` proxy through its own gateway URL,
   `$REPOACH_CODER_LLM_PROXY_BASE_URL` (D12), never through the reviewers'
   `$REPOACH_LLM_PROXY_BASE_URL`.
@@ -426,7 +455,9 @@ working directory without naming it: `scripts/job_proxy.sh:135`
     `require_llm_proxy_base_url`. The Coder builds its gateway client
     from it only; when it is unset, the Coder refuses (D2) and never uses
     `llm_proxy_base_url`.
-  - The proxy's authenticated `/health` answer carries `chain_role`. The
+  - The proxy's authenticated `/health` answer carries `chain_role`, the
+    role it started with. The check has one home,
+    `require_gateway_chain_role` (Interface). The
     Coder refuses (exit 2) a gateway whose role is not `coder`, and every
     review-side client refuses one whose role is not `review`, so a
     mis-pointed URL cannot run one role on the other's chain. The
@@ -455,7 +486,7 @@ working directory without naming it: `scripts/job_proxy.sh:135`
 - G1: The proxy resolves the user chains file per D1, at construction,
   and never reads a working-directory or project-root `chains.env`.
 - G2: Without the user chains file of a role, the proxy of that role,
-  the four chain commands (review role) and the Coder (coder role) refuse
+  the four chain commands (each with its own explicit role, D1) and the Coder (coder role) refuse
   with exit 2 and the D2 line, whatever `MODEL_*` is exported. Nothing
   substitutes for the file, and neither role's file substitutes for the
   other. `Settings()` still builds when the absent file is the XDG
@@ -540,6 +571,7 @@ def resolve_chains_path(role: ChainRole) -> ChainsFileResolution: ...
 def resolve_chains_file(role: ChainRole) -> ChainsFileResolution: ...
 def require_chain_source(resolution: ChainsFileResolution) -> None: ...
 def legacy_chains_file(root: Path, resolution: ChainsFileResolution) -> Path | None: ...
+def settings_for_role(role: ChainRole) -> Settings: ...
 ```
 
 - `proxy_chain_role` reads `$REPOACH_PROXY_CHAIN_ROLE` and raises
@@ -561,10 +593,14 @@ def legacy_chains_file(root: Path, resolution: ChainsFileResolution) -> Path | N
   function that refuses the absent XDG file, and the frontier callers
   (proxy entry, Coder, the four chain commands) call it; `Settings()`
   does not. Exported `MODEL_*` values do not change that outcome.
-- `_env_files()` returns
-  `(.env, [$FCC_ENV_FILE], resolve_chains_file(proxy_chain_role()).path)`;
-  `Settings` applies it per construction, so an invalid role or role
-  variable raises `ChainsFileError` from `Settings()`.
+- `_env_files(role: ChainRole | None = None)` returns
+  `(.env, [$FCC_ENV_FILE], resolve_chains_file(role or proxy_chain_role()).path)`.
+  `Settings()` with no argument is the proxy's: it takes the role from
+  `proxy_chain_role()`, so an invalid role or role variable raises
+  `ChainsFileError` from it. `settings_for_role(role)` is
+  `Settings(_env_file=_env_files(role))`: the role is explicit and
+  `$REPOACH_PROXY_CHAIN_ROLE` is not read. The CLI commands build their
+  proxy `Settings` only through it (D1).
 - Error contract. `ChainsFileError` and `ChainsUnconfiguredError` are
   caught at two places only: the proxy entry
   (`python -m repoach.llm_proxy`) and the CLI frontier (the four chain
@@ -582,6 +618,31 @@ def legacy_chains_file(root: Path, resolution: ChainsFileResolution) -> Path | N
   unit (F17). It is consulted for the review role only. That keeps a working-directory dependence, but only for a
   warning: the file read stays `resolution.path` (D1), so F3 is not
   reintroduced.
+
+`src/repoach/agent_engine/adapters.py`, next to `ProxyGatewayClient`
+(already imported by every review-side caller; the module imports nothing
+new):
+
+```python
+class GatewayChainRoleError(ValueError): ...
+
+def require_gateway_chain_role(
+    base_url: str, api_key: str, expected: Literal["review", "coder"]
+) -> None: ...
+```
+
+It sends the authenticated `GET /health` and raises
+`GatewayChainRoleError` when `chain_role` differs from `expected` or is
+absent (D12; the message names the URL, both roles and, when absent, the
+proxy restart). It takes the role as a literal, so the client side
+imports nothing from `llm_proxy`. Callers: `agent_loop._gateway_client`
+calls it with `"review"`, once per process and base URL, for every
+`AgentLoop` (the reviewers, planner, refuter and Developer), and only
+when the route is the gateway (not `claude_code` or `anthropic`);
+`repoach review fix` calls it with `"coder"` before any LLM call.
+Both callers exit 2 on the error. The proxy side is `api/routes.py`'s
+authenticated `/health`, which adds `chain_role` from the role the proxy
+started with.
 
 `src/repoach/core/config.py`: `coder_llm_proxy_base_url`
 (`REPOACH_CODER_LLM_PROXY_BASE_URL`, default `None`) and
@@ -638,7 +699,11 @@ the base ref's `.github/coder-chains.env`.
 - Review chains file present, Coder chains file absent → the `coder`
   proxy exits 2 with the D2 line; the review file is not used in its
   place, and `repoach review fix` exits 2.
-- `REPOACH_PROXY_CHAIN_ROLE=developer` → `ChainsFileError`, exit 2.
+- `REPOACH_PROXY_CHAIN_ROLE=developer` → `ChainsFileError` and exit 2 at
+  the proxy entry. The CLI commands ignore the variable (D1).
+- `REPOACH_PROXY_CHAIN_ROLE=coder` exported in a shell →
+  `chains-audit` and `chain-status` still load the review file, and
+  `autopilot` and `regenerate-chains` the file of their `--role`.
 - `REPOACH_CODER_LLM_PROXY_BASE_URL` pointing at a `review` proxy → the
   Coder exits 2 before any LLM call.
 - `REPOACH_CHAINS_FILE` pointing at a file another user owns, or a file
@@ -690,12 +755,13 @@ carries exactly the selectors of the slice it implements.
   each still sourced into the environment until S3, plus
   `.github/affected-jobs.toml` (both files listed). Needs the owner's
   approval (workflow change).
-- S3 — per-role resolver, fail-loud with no substitute, ownership and
+- S3 — per-role resolver with the role explicit at the CLI
+  (`settings_for_role`), fail-loud with no substitute, ownership and
   mode checks (D11), `chains-init` for both roles, writer defaults and
   `--role` with the tracked, template and foreign-owner refusals,
   `migrate_chains`, deprecation line, `doctor` lines, the Coder's own
-  proxy (D12: core setting, `chain_role` in `/health`, `job_proxy.sh`
-  export, `coder` unit), conftest `delenv`, `RestartPreventExitStatus=2`
+  proxy (D12: core setting, `chain_role` in `/health` and its client check
+  `require_gateway_chain_role`, `job_proxy.sh` export, `coder` unit), conftest `delenv`, `RestartPreventExitStatus=2`
   on both units, and the D9 re-targets that do not depend on the rename
   (including `test_job_proxy_collision.py`). S3 also creates and owns the
   template `src/repoach/llm_proxy/config/chains.example.env`, a copy of
@@ -777,7 +843,8 @@ most one spec. AC9 named the same file as AC3, so S3 counts it once.
 
 ```mermaid
 flowchart TD
-    O[REPOACH_PROXY_CHAIN_ROLE] -->|review or coder| R[resolve_chains_file role]
+    O[REPOACH_PROXY_CHAIN_ROLE, proxy entry only] -->|review or coder| R[resolve_chains_file role]
+    CL[chains-audit, chain-status: review; writers: --role] -->|settings_for_role| R
     A[REPOACH_CHAINS_FILE absolute] -->|review, set| R
     AC[REPOACH_CODER_CHAINS_FILE absolute] -->|coder, set| R
     X[XDG_CONFIG_HOME/repoach/chains.env] -->|review, else| R
@@ -811,6 +878,9 @@ flowchart TD
   `git ls-files chains.env` is empty; `git check-ignore -q chains.env`
   succeeds; no `source chains.env` remains under `.github/workflows/`;
   `scripts/ci_local.sh` is green.
+- [ ] AC4: every slice spec is at most 12 000 characters (`wc -m`), so the
+  review tooling reads its last acceptance criterion; a slice that grows
+  past it is trimmed or split before its PR.
 
 ## Open Questions
 

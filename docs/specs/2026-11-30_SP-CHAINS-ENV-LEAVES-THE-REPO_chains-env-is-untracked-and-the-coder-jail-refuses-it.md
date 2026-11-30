@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-ENV-LEAVES-THE-REPO
 title: chains.env leaves the repository, the Coder jail refuses the new chain file names, and the docs name the user chains file
-version: 0.3
+version: 0.4
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -46,7 +46,8 @@ no diff.
 
 ## Decisions
 
-Verbatim from the umbrella:
+Digest of the umbrella decisions this slice implements (the umbrella's
+wording is normative):
 
 - D3: the template, created by S3, stays as it is. S4 does not touch it,
   apart from the one-time check below.

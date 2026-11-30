@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-SINGLE-SOURCE
 title: Make chains.env the authoritative single source for capability chains
-version: 0.2
+version: 0.3
 status: approved
 author: agent
 created: 2026-06-21
@@ -19,7 +19,7 @@ constraints: {}
 
 # SP-CHAINS-SINGLE-SOURCE — make chains.env the authoritative single source for capability chains
 
-## Amended (0.2, 2026-11-29) by SP-CHAINS-PER-USER
+## Amended (0.3, 2026-11-30) by SP-CHAINS-PER-USER
 
 Pending: the design of SP-CHAINS-PER-USER is approved (owner decisions,
 2026-11-30); the umbrella and its four slice specs are `proposed` until
@@ -43,9 +43,12 @@ once re-targeted:
 - G2 (bare `MODEL_*` keys only) is unchanged, for both chains.
 - `format:capability-chains` stays owned here.
 
-When SP-CHAINS-PER-USER untracks `chains.env` (its slice S4), the same PR
-drops `chains.env` from `owns.code` and re-targets
-`tests/unit/test_chains_single_source.py` as its D9 states.
+SP-CHAINS-PER-USER splits this change in two. Its slice S3
+(SP-USER-CHAINS-FILE-RESOLVER, AC8a) re-targets
+`tests/unit/test_chains_single_source.py` as its D9 states, because the
+resolver stops reading the root `chains.env` in S3, while the file is
+still tracked. Its slice S4 (SP-CHAINS-ENV-LEAVES-THE-REPO) only
+untracks `chains.env` and, in the same PR, drops it from `owns.code`.
 
 ## Intent
 End the `chains.env` ↔ `.env` drift on the four capability chains
