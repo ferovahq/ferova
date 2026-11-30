@@ -1,11 +1,11 @@
 ---
 id: SP-NO-PERSONAL-DATA-GATE
 title: A generic gate refuses absolute home paths, public addresses, personal mailboxes and an untracked per-maintainer deny-list, with a declared allow-list and redacted output, and would have refused today's tree
-version: 0.6
+version: 0.7
 status: approved
 author: agent
 created: 2026-11-18
-updated: 2026-11-29
+updated: 2026-11-30
 
 owns:
   code: [src/repoach/lint/no_personal_data.py, scripts/lint_no_personal_data.py, .github/no-personal-data.toml, tests/unit/test_no_personal_data_gate.py, tests/unit/test_no_personal_data_scanner.py, tests/fixtures/personal_data/]
@@ -55,6 +55,13 @@ token ends at any character but a letter or a digit, so `control-<entry>` is
 a hit there; this gate keeps D1's boundary, where `-` and `_` are word
 characters.
 
+Amendment (0.7, 2026-11-30): the deny-list secret is push-only (PR #319,
+SP-RECORDER-REDACTS-BY-CLASS 0.34 (a), `docs/security_posture.md`): a pull
+request's head is untrusted, so no `pull_request` step receives it. D3, D6,
+the End state, the Behavior, the Tests and C3 say so; D4 no longer judges a
+`denylist` allow entry stale in a run with an empty deny-list, which every
+pull request's CI now is.
+
 ## Intent
 
 Child 3 of SP-REPO-CARRIES-NO-PERSONAL-DATA. After child 1 the tree is
@@ -89,27 +96,30 @@ names the class and the location, never the matched text.
   - `mailbox`: `(?<![A-Za-z0-9._%+-])[A-Za-z0-9]([A-Za-z0-9._%+-]*[A-Za-z0-9])?@([A-Za-z0-9-]+\.)+[A-Za-z]{2,}\b`, excluded when the domain is `example.com|org|net`, ends in `.invalid`, `.test`, `.example`, `.localhost`, `.internal`, is `localhost`, contains `noreply` or `no-reply` in the local part or domain, when the match sits inside URL userinfo (the F8 regex, own copy), or when the match is immediately followed by `:` and a character that is not a space or `/` (an scp-style remote `user@host:path`, F6). The local part must end in an alphanumeric, so `n+@pytest.fixture` (a decorator after a `+`) never matches.
   - `denylist`: every entry of the deny-list (D3) matched case-insensitively as a whole word with the hyphen counted as a word character (`(?<![A-Za-z0-9_-])<entry>(?![A-Za-z0-9_-])`), so a hostname entry does not flag an English compound such as `control-<entry>` (parent F5) while `<entry>.example.com`, `<entry>:` and `ssh <entry>` are hits; an entry holding a `/` (a layout such as `<dir>/<dir>`) is matched as a path fragment, same boundaries; the finding's `reason` is `deny-list entry <ordinal>`.
 - D2. **The scan covers every tracked text file.** The tree is `git ls-files -z` of the root (so `tmp/`, `.venv/` and build output are never read), a file is text when its first 8 KiB holds no NUL byte, and files ending in `.png` are skipped by extension, every other binary by the NUL rule (an `.svg` is text and is scanned). Commit messages are judged by a separate mode (D7), not by the tree scan.
-- D3. **The deny-list is untracked, twice.** Locally, the file `user_config_dir() / "personal-denylist"` (F4), one entry per line, `#` comments allowed; in CI, the environment variable `REPOACH_PERSONAL_DENYLIST`, one entry per line, a comma refused with exit 2 (2026-11-24, SP-RECORDER-REDACTS-BY-CLASS PR #319: the runner masks a secret's value and each of its lines, never the parts of a line a comma separates), which `gate` reads from the repository secret of the same name (`secrets.REPOACH_PERSONAL_DENYLIST`). Both sources are merged; an entry shorter than 4 characters is refused with exit 2 and the ordinal (it would match everywhere). The lint never prints an entry, never writes one anywhere, and `--print-denylist` does not exist. `.gitignore` gains nothing: the file lives outside the tree. The recommended initial deny-list (O1) has seven entries: the system login, the service account, the two hostnames, the handle, the product domain and the directory layout; the real name and the git `user.name` are not in it (parent D3), so `LICENSE`, `pyproject.toml` and the 81 `author:` lines need no allow entry.
-- D4. **False positives are declared in `.github/no-personal-data.toml`** (`format:no-personal-data-allowlist`), one `[[allow]]` per declaration with `path` (a glob relative to the root), `rule` (one of the five names, or a list of them), `reason` (free text, ≥ 10 characters), and optionally `line_prefix` (the declaration applies only to lines starting with that text). The file is read with `tomllib`; a malformed file is exit 2. An entry that matched nothing in the run is reported as `stale allow entry <n>: <path> <rule>` and makes the run exit 1, so the allow-list shrinks when the tree does; an entry whose `rule` is a list is judged per rule — each listed rule must have allowed at least one finding on the entry's paths, and a listed rule that allowed none is reported as `stale allow entry <n>: <path> <that rule>` on its own line, so the author removes that rule from the list, not the entry. The initial content is eight entries, each with its measured reason: (1) `SECURITY.md`, `denylist`, attribution — the security contact; (2) `docs/languages.md`, `denylist`, attribution — the maintainer column; (3) `docs/specs/2026-11-18_SP-NO-PERSONAL-DATA-GATE_*.md`, `[home_path, public_ipv4, public_ipv6, mailbox]` — this spec's worked examples (lines of D1, D8 and the Tests table); (4) `tests/unit/test_no_personal_data_scanner.py`, the same four — the measured positive set; (5) `tests/fixtures/personal_data/**`, `[home_path, public_ipv4, mailbox]` — the synthetic tree of D8, which holds no IPv6 address; (6) `tests/unit/test_review_planner_cc.py`, `home_path` — a synthetic `HOME`; (7) `tests/unit/test_secret_env.py`, `home_path` — a synthetic `HOME`; (8) `tests/unit/test_forge_recording_redaction.py`, `home_path` — the recorder's generic-class refusal test (SP-RECORDER-REDACTS-BY-CLASS D3), which lands before this gate. `scripts/wheel_smoke.sh` needs no entry: the look-behind already excludes it, and the scanner test pins that. The terminal line counts entries used and findings allowed separately (D5).
+- D3. **The deny-list is untracked, twice.** Locally, the file `user_config_dir() / "personal-denylist"` (F4), one entry per line, `#` comments allowed; in CI, the environment variable `REPOACH_PERSONAL_DENYLIST`, one entry per line, a comma refused with exit 2 (2026-11-24, SP-RECORDER-REDACTS-BY-CLASS PR #319: the runner masks a secret's value and each of its lines, never the parts of a line a comma separates), which `gate` reads from the repository secret of the same name (`secrets.REPOACH_PERSONAL_DENYLIST`) on a `push` alone, never on a `pull_request` (D6). Both sources are merged; an entry shorter than 4 characters is refused with exit 2 and the ordinal (it would match everywhere). The lint never prints an entry, never writes one anywhere, and `--print-denylist` does not exist. `.gitignore` gains nothing: the file lives outside the tree. The recommended initial deny-list (O1) has seven entries: the system login, the service account, the two hostnames, the handle, the product domain and the directory layout; the real name and the git `user.name` are not in it (parent D3), so `LICENSE`, `pyproject.toml` and the 81 `author:` lines need no allow entry.
+- D4. **False positives are declared in `.github/no-personal-data.toml`** (`format:no-personal-data-allowlist`), one `[[allow]]` per declaration with `path` (a glob relative to the root), `rule` (one of the five names, or a list of them), `reason` (free text, ≥ 10 characters), and optionally `line_prefix` (the declaration applies only to lines starting with that text). The file is read with `tomllib`; a malformed file is exit 2. An entry that matched nothing in the run is reported as `stale allow entry <n>: <path> <rule>` and makes the run exit 1, so the allow-list shrinks when the tree does; an entry whose `rule` is a list is judged per rule — each listed rule must have allowed at least one finding on the entry's paths, and a listed rule that allowed none is reported as `stale allow entry <n>: <path> <that rule>` on its own line, so the author removes that rule from the list, not the entry. The `denylist` rule is judged for staleness only when the deny-list holds at least one entry: a run without one (a pull request's CI, D6, or a fork) cannot tell whether entries (1) and (2) still match, so it reports neither and its terminal line counts six entries used. No code implements this stale rule yet (the lint and its allow-list land with this spec), and the shipped reader `repoach.core.denylist.read_denylist` returns an empty `Denylist`, not an error, when neither source exists. The initial content is eight entries, each with its measured reason: (1) `SECURITY.md`, `denylist`, attribution — the security contact; (2) `docs/languages.md`, `denylist`, attribution — the maintainer column; (3) `docs/specs/2026-11-18_SP-NO-PERSONAL-DATA-GATE_*.md`, `[home_path, public_ipv4, public_ipv6, mailbox]` — this spec's worked examples (lines of D1, D8 and the Tests table); (4) `tests/unit/test_no_personal_data_scanner.py`, the same four — the measured positive set; (5) `tests/fixtures/personal_data/**`, `[home_path, public_ipv4, mailbox]` — the synthetic tree of D8, which holds no IPv6 address; (6) `tests/unit/test_review_planner_cc.py`, `home_path` — a synthetic `HOME`; (7) `tests/unit/test_secret_env.py`, `home_path` — a synthetic `HOME`; (8) `tests/unit/test_forge_recording_redaction.py`, `home_path` — the recorder's generic-class refusal test (SP-RECORDER-REDACTS-BY-CLASS D3), which lands before this gate. `scripts/wheel_smoke.sh` needs no entry: the look-behind already excludes it, and the scanner test pins that. The terminal line counts entries used and findings allowed separately (D5).
 - D5. **The output is redacted by construction, the path included.** A finding prints `<path>:<line>: <rule> (<reason>)`; the line's text is never printed, and `Finding` has no field that holds the match, so no later caller can print it. The printed path is itself passed through the deny-list: a span matching entry `n` is replaced by `[entry n]` in the output, and such a path is additionally reported as `<redacted path>:0: denylist (deny-list entry n, in the path)`, since a file name can carry a login as well as a line can. The terminal line is `personal-data: ok (<n> files, <k> findings allowed by <e> entries, <s> stale)` on exit 0, `personal-data: <k> finding(s)` on exit 1, and the error on exit 2 (`scripts/lint_no_ai_attribution.py:19-21` convention).
-- D6. **Where it runs.** (a) `scripts/lint_no_personal_data.py --tree .` as a fifth lint step of `gate` in `ci.yml`, after `Lint — CONTRIBUTING cites real paths` (`:94-95`), with `env: REPOACH_PERSONAL_DENYLIST: ${{ secrets.REPOACH_PERSONAL_DENYLIST }}`, on every event (a push to `develop` or `main` is judged too, since a merge can carry what a pull request did not). (b) `tests/unit/test_no_personal_data_gate.py` in `[gate].pytest` of `.github/affected-jobs.toml`, a tree suite like `test_no_inline_comments_gate.py:41-56`, with a `MAX_FINDINGS = 0` constant and no ratchet above zero: the tree is clean on arrival (child 1). The tree suite reads the deny-list the same way, so a local `pytest` with the maintainer's file judges what CI judges. (c) `scripts/lint_no_personal_data.py --tree <dir>` over an extracted sdist and wheel in child 5. The affected-jobs table needs no new row: the lint's own files are under `src/`, `scripts/`, `tests/` (`rows.python`) and `.github/` (`[full]`), and `rows.docs` already relies on the gate (F2).
+- D6. **Where it runs.** (a) `scripts/lint_no_personal_data.py --tree .` as a fifth lint step of `gate` in `ci.yml`, after `Lint — CONTRIBUTING cites real paths` (`:94-95`), on every event (a push to `develop` or `main` is judged too, since a merge can carry what a pull request did not), written as two steps: one `if: github.event_name != 'push'` with no deny-list variable, and one `if: success() && github.event_name == 'push'` with `env: REPOACH_PERSONAL_DENYLIST: ${{ secrets.REPOACH_PERSONAL_DENYLIST }}`. **The secret is push-only.** A pull request's head is untrusted: a `pull_request` step runs the head's own lint script and modules, which could print an entry of the step's environment in a form the runner's masking misses (base64, reversed), so no `pull_request` step receives the secret (`docs/security_posture.md`; SP-RECORDER-REDACTS-BY-CLASS 0.34 (a)). The shipped guard `test_no_pull_request_step_receives_the_denylist_secret` (`tests/unit/test_forge_recording_redaction.py`) accepts that condition, but it and `test_ci_passes_the_denylist_secret_to_the_denylist_test_only_and_never_echoes_it` count one holder of the secret: this child raises both counts to two, and `docs/security_posture.md` names the second step. (b) `tests/unit/test_no_personal_data_gate.py` in `[gate].pytest` of `.github/affected-jobs.toml`, a tree suite like `test_no_inline_comments_gate.py:41-56`, with a `MAX_FINDINGS = 0` constant and no ratchet above zero: the tree is clean on arrival (child 1). The tree suite reads the deny-list the same way and receives the secret in no CI step, so in CI it judges the four classes. A local `pytest` (hence `scripts/ci_local.sh` and `scripts/safe_merge.sh`, before the merge) with the maintainer's file judges what the push run's lint step judges; the suite's XDG directories are hermetic, so the tree suite finds the file through the `real_user_config_dir` fixture of `tests/conftest.py`. (c) `scripts/lint_no_personal_data.py --tree <dir>` over an extracted sdist and wheel in child 5. The affected-jobs table needs no new row: the lint's own files are under `src/`, `scripts/`, `tests/` (`rows.python`) and `.github/` (`[full]`), and `rows.docs` already relies on the gate (F2).
 - D7. **Commit mailboxes are judged on the pull request's range.** `scripts/lint_no_personal_data.py --range <base>..<head>` reads `%ae` and `%ce` of every commit the range lists (F9 pattern) and applies the `mailbox` rule; a hit prints `commit <sha12>: mailbox (author)` or `(committer)`, never the address. `gate` passes `${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}` on `pull_request` like `ci.yml:84-92`. A merge commit by GitHub's noreply passes; the repository's `user.email` is already the noreply (parent F11); the 23 past commits are not in any range a pull request adds.
 - D8. **The oracle that it would have caught today's tree is a fixture, not the live tree.** `tests/fixtures/personal_data/` holds a synthetic tree of eight files, written with placeholders, that reproduce the shapes of parent F1–F9: a JSON with `"corpus_root": "/home/someone/work/x"` (`home_path`); a unit with `%h/someone-layout/x`, which no class detects since `%h` is not `/home/`, caught by the entry `someone-layout` of the test's synthetic deny-list — the documented way a maintainer catches their own layout; a spec with `203.0.113.1`, `198.51.100.1`, `100.64.0.1`, `v4.2.1.3` and `pkg==4.2.1.3` (not flagged) beside `11.22.33.44`, a public address in no reserved range (flagged); a markdown with `someone@mailbox-provider.com` (flagged) beside `t@example.invalid` and `git@example.com:org/repo.git` (not); a fixture JSON with `"login": "someone-handle"` caught by a deny-list entry; a doc with `someone-host` caught by a deny-list entry, beside `control-someone-host` (not); a YAML with `'["someone-handle"]'` as a fallback, caught by the same entry; a plain file with nothing to find. Synthetic deny-list: `["someone-layout", "someone-host", "someone-handle"]`; expected findings: seven `(path, line, rule)` triples over seven files, the eighth file clean. The scanner test asserts the exact set. The verifier additionally runs the lint at `0be2a56` on their machine and writes the counts (F7: `home_path` 8 files, `public_ipv4` 1 line, `mailbox` 0, `public_ipv6` 0; with the owner's deny-list, ≥ 42 more files) beside AC2.
 
 ## End state
 
 A pull request by an allowed actor that adds `/home/<x>`, `/Users/<x>`,
-a public address, a mailbox outside the documentation domains, or a
-string of the maintainer's deny-list is red in `gate` with one line per
-hit, `<path>:<line>: <rule> (<reason>)`, and never the text, the path
-redacted when it needs to be; a declared false positive is one
+a public address or a mailbox outside the documentation domains is red
+in `gate` with one line per hit, `<path>:<line>: <rule> (<reason>)`,
+and never the text, the path redacted when it needs to be; a string of
+the maintainer's deny-list is red the same way in the maintainer's local
+run before the merge and in `gate` on the push to `develop` or `main`,
+the one run that holds the secret (D6); a declared false positive is one
 `[[allow]]` entry with a reason in `.github/no-personal-data.toml`, and
-an entry nothing matches makes the gate red as stale; a maintainer's
-local `pytest tests/unit/test_no_personal_data_gate.py` with their
-deny-list file judges the same as CI with the secret; a fork running
-the workflow in its own repository, where the secret does not exist, is
-judged by the four classes; the commits a pull request adds carry no
-personal mailbox.
+an entry nothing matches makes the gate red as stale (D4); a
+maintainer's local `pytest tests/unit/test_no_personal_data_gate.py`
+with their deny-list file judges the same as the push run with the
+secret; a pull request's CI, which never receives the secret, and a
+fork running the workflow in its own repository, where it does not
+exist, are judged by the four classes; the commits a pull request adds
+carry no personal mailbox.
 
 ## Easy solution rejected
 
@@ -145,7 +155,7 @@ is itself redacted.
 ## Goals
 
 - G1: the four rules of D1 with the exclusions of D1, pinned on F6 and the fixture of D8.
-- G2: the deny-list from the file and the secret, merged, never printed, the path included (D3, D5).
+- G2: the deny-list from the file and, on a `push`, the secret, merged, never printed, the path included (D3, D5, D6).
 - G3: the allow-list format with list-valued rules and stale detection (D4).
 - G4: the gate step, the tree suite in `[gate].pytest`, the range mode on pull requests (D6, D7).
 - G5: the lint is callable on any directory, for child 5's artefacts (D6c).
@@ -161,7 +171,7 @@ is itself redacted.
 ## Assumptions
 
 - A1: children 1 and 2 have merged, so the live tree yields zero findings beyond the eight allow entries (otherwise this gate is red on arrival and the line stops).
-- A2: `secrets.REPOACH_PERSONAL_DENYLIST` is set by the owner before this merges (O1); an unset secret is an empty deny-list, not an error, and `gate` prints `deny-list: 0 entries` so the omission is visible.
+- A2: `secrets.REPOACH_PERSONAL_DENYLIST` is set by the owner before this merges (O1); an unset secret is an empty deny-list, not an error, and `gate` on a `push` prints `deny-list: 0 entries` so the omission is visible (a pull request's `gate` always prints it, D6).
 - A3: `git ls-files` lists the tree in CI (the gate checks out with `fetch-depth: 0`, `ci.yml:51-53`).
 
 ## Interface
@@ -182,10 +192,12 @@ Errors:
 
 ### Nominal
 
-`gate` runs the tree lint with the secret, the range lint on the pull
-request's commits, and the tree suite among the gate suites; all three
-print their `ok` lines on the scrubbed tree, the tree lint with
-`allowed by 8 entries, 0 stale`.
+On a pull request `gate` runs the tree lint without the secret, the
+range lint on the pull request's commits, and the tree suite among the
+gate suites; all three pass on the scrubbed tree, the tree lint with
+`deny-list: 0 entries` and `allowed by 6 entries, 0 stale`. On a push to
+`develop` or `main` the tree lint runs with the secret and prints
+`deny-list: 7 entries` and `allowed by 8 entries, 0 stale`.
 
 ### Edge cases
 
@@ -198,7 +210,7 @@ print their `ok` lines on the scrubbed tree, the tree lint with
 
 ### Failure scenarios
 
-- The secret holds an entry of 3 characters → exit 2 before any scan, with the ordinal; the author cannot fix it in the pull request, the owner fixes the secret; the gate stays red, by design.
+- The secret holds an entry of 3 characters → on the next push run, exit 2 before any scan, with the ordinal; a pull request's CI never reads the secret; the owner fixes it; the push run's gate stays red until then, by design.
 - `git ls-files` fails (not a work tree) → every regular file under `<dir>` is read instead, which is the extracted-sdist case of child 5.
 
 ### Operator steps
@@ -214,18 +226,19 @@ print their `ok` lines on the scrubbed tree, the tree lint with
 | `::test_recorder_regexes_equal_the_gate_patterns` | D1: the three regexes copied into `scripts/record_forge_fixture.py` (SP-RECORDER-REDACTS-BY-CLASS D3) equal the scanner's patterns, so the two copies cannot diverge | unit |
 | `::test_mailbox_rule_excludes_documentation_domains_userinfo_noreply_and_scp_remotes` | D1: `someone@mailbox-provider.com` and `someone@mailbox-provider.com: a sentence` flagged; `t@example.invalid`, `x@example.com`, `noreply@anthropic.com`, `12345+someone@users.noreply.github.com`, `git@gitlab.com:org/repo.git`, `git@github.com:org/repo`, `https://tok@github.com/x`, `n+@pytest.fixture`, `https://pass@pypi.internal/x` not | drop the userinfo, the scp or the local-part rule |
 | `::test_denylist_merges_two_sources_and_never_appears_in_output` | D3, D5: entries from a temp `XDG_CONFIG_HOME` file and the env var are both applied, whole-word, case-insensitive, and `control-<entry>` is not a hit while `<entry>.example.com` and a `<dir>/<dir>` layout entry are; a file whose name holds an entry is printed as `[entry n]` and reported at line 0; `capsys` output contains no entry text; a 3-character entry is exit 2 with its ordinal; `Finding` has no attribute named `match` or `text` | print an entry, print the raw path, or add the field |
-| `::test_allowlist_covers_declared_lines_and_reports_stale_entries` | D4: an entry with `line_prefix: "author:"` allows the `author:` line and not another line of the same file; an entry with `rule = ["home_path", "mailbox"]` allows both rules on its path and not `public_ipv4`; the same entry on a file with a home path and no mailbox → `stale allow entry 1: <path> mailbox` and exit 1, with no stale line for `home_path`; an entry nothing matches → `stale allow entry 1` and exit 1; a malformed TOML or an unknown rule name → exit 2 | apply the entry to every line or rule, or ignore a stale one |
+| `::test_allowlist_covers_declared_lines_and_reports_stale_entries` | D4: an entry with `line_prefix: "author:"` allows the `author:` line and not another line of the same file; an entry with `rule = ["home_path", "mailbox"]` allows both rules on its path and not `public_ipv4`; the same entry on a file with a home path and no mailbox → `stale allow entry 1: <path> mailbox` and exit 1, with no stale line for `home_path`; an entry nothing matches → `stale allow entry 1` and exit 1; a `denylist` entry that matched nothing is not stale with an empty deny-list and is stale with one entry; a malformed TOML or an unknown rule name → exit 2 | apply the entry to every line or rule, ignore a stale one, or judge a `denylist` entry stale with an empty deny-list |
 | `::test_fixture_tree_reproduces_the_shapes_of_the_measured_tree` | D8: on `tests/fixtures/personal_data/` with the synthetic deny-list `["someone-layout", "someone-host", "someone-handle"]`, the finding set is exactly the seven expected `(path, line, rule)` triples over seven of the eight files | remove a rule, or an entry |
 | `::test_range_mode_judges_author_and_committer_mailboxes` | D7: a temp repository with one commit by `someone@mailbox-provider.com` and one by `1+x@users.noreply.github.com` → one finding `commit <sha12>: mailbox (author)`, no address in the output | print `%ae` |
-| `tests/unit/test_no_personal_data_gate.py::test_tree_has_no_personal_data` | D6b: `scan_tree(repo_root, allow=<the committed allow-list>, denylist=<file + env>)` → `[]`, with the eight allow entries all used | add a home path anywhere in the tree, or leave an entry stale |
+| `tests/unit/test_no_personal_data_gate.py::test_tree_has_no_personal_data` | D6b: `scan_tree(repo_root, allow=<the committed allow-list>, denylist=<file + env>)` → `[]`, with the eight allow entries all used when the deny-list holds entries, and the six class entries used and none stale without it | add a home path anywhere in the tree, or leave an entry stale |
 | `tests/unit/test_affected_table.py` (existing, SP-AFFECTED-JOBS-TABLE) | D6b: `[gate].pytest` lists `tests/unit/test_no_personal_data_gate.py` | remove the row |
-| `tests/unit/test_affected_workflow_wiring.py` (existing) | D6a: the new `gate` step is unconditional (a lint step, not gated on `job_<id>`), like the four before it | gate it on an output |
+| `tests/unit/test_affected_workflow_wiring.py` (existing) | D6a: neither new `gate` step is gated on `job_<id>` (a lint step runs whatever the diff selects); each is conditioned on the event alone | gate one on an output |
+| `tests/unit/test_forge_recording_redaction.py::test_no_pull_request_step_receives_the_denylist_secret` (existing, counts raised to two) | D6a: the step that holds the secret runs on a `push` alone | drop or widen its `github.event_name == 'push'` guard |
 
 ## Success conditions
 
-- C1 (oracle: pytest, CI): `pytest -q tests/unit/test_no_personal_data_scanner.py tests/unit/test_no_personal_data_gate.py tests/unit/test_affected_table.py tests/unit/test_affected_workflow_wiring.py tests/unit/test_ci_portability.py` → green.
+- C1 (oracle: pytest, CI): `pytest -q tests/unit/test_no_personal_data_scanner.py tests/unit/test_no_personal_data_gate.py tests/unit/test_affected_table.py tests/unit/test_affected_workflow_wiring.py tests/unit/test_ci_portability.py tests/unit/test_forge_recording_redaction.py` → green.
 - C2 (oracle: the lint on a past tree, by the verifier, counts written beside AC2): `git worktree add <tmp> 0be2a56 && scripts/lint_no_personal_data.py --tree <tmp> --allow /dev/null` → exit 1 with `home_path` on 8 files, `public_ipv4` on 1 line, `public_ipv6` 0 and `mailbox` 0 (F7); with the owner's deny-list, ≥ 42 more files.
-- C3 (oracle: CI log of the pull request): the `gate` job shows `deny-list: 7 entries` and `personal-data: ok (<n> files, <k> findings allowed by 8 entries, 0 stale)`; the range step shows `personal-data: ok` on the pull request's commits.
+- C3 (oracle: CI logs of the pull request and of the push to `develop` that merges it): the pull request's `gate` job shows `deny-list: 0 entries` and `personal-data: ok (<n> files, <k> findings allowed by 6 entries, 0 stale)`, and its range step shows `personal-data: ok` on the pull request's commits; the push run's `gate` job shows `deny-list: 7 entries` and `personal-data: ok (<n> files, <k> findings allowed by 8 entries, 0 stale)`.
 - C4 (oracle: a deliberately red pull request, closed unmerged, by the implementer, URL written beside AC3): a pull request adding one file with `HOME=/home/someone/x` is red in `gate` with exactly one finding line naming the file, the line and `home_path`, and the log does not contain the string `someone`.
 
 ## Architecture Impact
@@ -242,7 +255,7 @@ print their `ok` lines on the scrubbed tree, the tree lint with
 ```mermaid
 flowchart LR
     T[git ls-files, text files] --> R[4 rules: home_path, public_ip, mailbox, denylist]
-    D[deny-list: config file + secret env] --> R
+    D[deny-list: config file + secret env on push only] --> R
     R --> A[allow-list .github/no-personal-data.toml, stale check]
     A --> O[redacted path:line: rule, never the text; exit 0/1/2]
     C[PR range: %ae %ce] --> R
@@ -250,7 +263,7 @@ flowchart LR
 
 ## Acceptance Criteria
 
-- [ ] AC1: C1 as written; `python scripts/lint_no_personal_data.py --tree .` on the merged tree → `personal-data: ok (<n> files, <k> findings allowed by 8 entries, 0 stale)`, the line written here with its numbers.
+- [ ] AC1: C1 as written; `python scripts/lint_no_personal_data.py --tree .` on the merged tree, with the maintainer's deny-list file → `personal-data: ok (<n> files, <k> findings allowed by 8 entries, 0 stale)`, the line written here with its numbers.
 - [ ] AC2: C2's counts written here by the verifier.
 - [ ] AC3: C4's pull request URL written here; `grep -c someone <gate log>` → `0`.
 - [ ] AC4: `repoach arch check --base origin/develop` → `edge-honesty: ok`; `repoach arch graph --check 2>&1 | grep -c '^dependency cycle'` → `27`; the `ownership conflict` lines are the parent's five.
