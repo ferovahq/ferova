@@ -2083,6 +2083,26 @@ asserts the identity and the concatenation.
 still names `repoach.forge.denylist`, the module before 0.29; a workflow
 change needs the owner, so it is `docs/tech_debt.md` row 115.
 
+(e) **D3, what is JSON no longer depends on the interpreter's decoder.**
+`decode_json_values` read a text as text only when the decoder raised
+`RecursionError`, a limit that differs by interpreter (measured: a
+nested array decodes to depth 995 on Python 3.11, 9 997 on 3.12, 9 998 on
+3.13 and without limit on 3.14). On 3.14 the 20 000-deep `[` + `]` of 0.21
+(c) therefore decoded, a reader overflowed and the row
+`v21_nesting_past_the_decoder_in_stdout_written` was refused `nesting too
+deep` instead of written, with CI on 3.13 green. A decoded value whose
+arrays and objects nest deeper than `MAX_JSON_NESTING` (1 000, the default
+recursion limit) is now text on every interpreter: the depth is measured by
+`nests_past`, without recursion, and the decoder's `RecursionError` is
+still caught. The 0.21 (c) refusal of a value that decodes and cannot be
+walked is unchanged below the bound; the bound only fixes where a text
+stops being JSON, and below it the readers' own overflow is still refused
+`nesting too deep`. Tests:
+`test_the_nesting_depth_of_a_decoded_value_is_measured_without_recursion`,
+`test_a_text_nested_past_the_bound_is_text_on_an_interpreter_whose_decoder_has_no_limit`
+(a decoder without limit, faked at the boundary) and the 0.21 test and
+corpus rows, which now pass on 3.11, 3.12, 3.13 and 3.14.
+
 ## Intent
 
 Child 2 of SP-REPO-CARRIES-NO-PERSONAL-DATA. SP-SCRUB-PERSONAL-DATA-AT-HEAD
@@ -2876,7 +2896,7 @@ login and a deny-list entry (`pos_*`, `deny_in_*`).
 | `::test_known_values_read_the_path_after_a_led_address_only` (0.20, rewrites the 0.19 test; 0.21) | D8 IPv4, D7 source 3: the namespace and repository after a led quad, a five-digit port included; a followed quad is never learnt and its path never read; a followed public quad is refused | read the path after a followed address (R10), read four port digits (R01) |
 | `::test_a_lone_path_segment_after_a_host_is_a_page_not_a_namespace` (0.20, 0.21) | C2, NG4-11: a lone segment is never a value, two segments and an API root are, on the instance too; 0.21 B1: the segments before a GitLab `/-/` (one, two, after `groups/` or `users/`) are, on the instance, gitlab.com (convenience layer only) and a third party, and `/-/jobs/5` names no one | learn a lone segment (R11), keep the segment before `/-/` |
 | `::test_a_mention_only_handle_equal_to_a_language_word_is_the_documented_residual` (0.21) | NG4-13, B2: every `LANGUAGE_AT_WORDS` word is no mention in a body or a title; a participant login equal to one is a role, replaced and refused when it survives; a mention-only one is no value | drop a word from the skip set, learn a mention-only word as a login |
-| `::test_the_recorder_never_raises_on_a_recording_nested_past_the_readers` (0.21) | D3, B3: 20 000 nested `[`, `[]` and `{}` decode to `None` and are text; a 990-deep value is bounded (written as it stands, or refused `nesting too deep`, by interpreter, 0.28 (g)); a reader's `RecursionError` is refused offline; `record()` turns a reader's `RecursionError` into `UnclassifiedValueError` | catch the decode error only, drop the guard |
+| `::test_the_recorder_never_raises_on_a_recording_nested_past_the_readers` (0.21, 0.32 (e)) | D3, B3: 20 000 nested `[`, `[]` and `{}` decode to `None` and are text; a 990-deep value is bounded (written as it stands, or refused `nesting too deep`, by interpreter, 0.28 (g)); a reader's `RecursionError` is refused offline; `record()` turns a reader's `RecursionError` into `UnclassifiedValueError` | catch the decode error only, drop the guard |
 | `tests/unit/test_forge_recording_acceptance_corpus.py` rows `v21_*` (0.21) | B1 (seven route rows), NG4-13 (two residual rows, two participant rows), B3 (two written, two bounded `nesting too deep`, 0.28 (g)) | any of the three rules reverted |
 | `::test_a_reserved_route_word_is_never_an_identity` (0.22) | D1b, D7 source 3, NG4-14: every word of `_RESERVED_ROUTE_WORDS` in two shapes, bare, with a trailing slash and in upper case names no one through `path_identity`, `redact_url` and `known_values`; the instance's own values still read beside one; `user` is not reserved; the five NG4-14 grammars | drop a word, compare case-sensitively, read the segment after a reserved word |
 | `::test_a_web_ide_route_reads_its_project_path` (0.22) | D1b, D7 source 3: `-/ide/project/<ns>/<repo>/<ide word>/…` on every host and lead, subgroups, `.git`, a trailing slash, every IDE word in any case, the bare and the lone shapes, `_api_route` counts the route, `known_values` learns the segments, gitlab.com rewritten by the convenience layer only | stop at the wrong segment, read a non-IDE dash route, drop `_ide_route` from `_api_route` |
