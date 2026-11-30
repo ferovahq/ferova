@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-PER-USER
 title: Umbrella — each user owns their capability chains in a file outside the repository
-version: "0.12"
+version: "0.13"
 status: proposed
 author: jfaye
 created: 2026-11-29
@@ -22,6 +22,10 @@ constraints: {}
 ---
 
 # Umbrella — each user owns their capability chains in a file outside the repository
+
+Amendment (0.13, 2026-11-30, review findings): S2 and S4 declare, as S3
+does, the owner of every owned file they edit (Architecture Impact). S1
+only creates files.
 
 Amendment (0.12, 2026-11-30, review findings): D1 says who loads. "Only the
 proxy" contrasts it with the Coder; the four chain commands load their
@@ -965,7 +969,8 @@ most one spec. AC9 named the same file as AC3, so S3 counts it once.
   - S1, SP-CI-USER-CHAINS-FILES -> SP-CHAINS-SINGLE-SOURCE (it consumes
     `format:capability-chains`).
   - S2, SP-CI-JOBS-READ-CI-CHAINS -> SP-JOB-PROXY-IS-PRIVATE-TO-ITS-JOB
-    (it owns `scripts/job_proxy.sh`, whose export S2 extends, D12).
+    (it owns `scripts/job_proxy.sh`, whose export S2 extends, D12) and
+    SP-AFFECTED-JOBS-TABLE (`.github/affected-jobs.toml`).
   - S3, SP-USER-CHAINS-FILE-RESOLVER -> SP-CHAINS-SINGLE-SOURCE (it
     consumes `format:capability-chains` and, with S4, supersedes that
     spec's NG3), SP-UNIVERSAL-INSTALL (`user_config_dir`, `is_tracked`,
@@ -994,6 +999,14 @@ most one spec. AC9 named the same file as AC3, so S3 counts it once.
     `chains.env` from its `owns.code`) and SP-CODER-CHAINS-GUARD (extends
     the jail to the template and `coder-chains.env`; the two CI chain
     files are already under `.github/`).
+    S4 also declares the owner of each other owned file it edits:
+    SP-CI-STATUS-CLIENT-CLASSIFY (`review/coder_loop.py`),
+    SP-AFFECTED-JOBS-TABLE (`.github/affected-jobs.toml`) and, for the G7
+    docs and docstrings, SP-PROXY-FIRST-BYTE-DEADLINE,
+    SP-UNIVERSAL-PROVIDERS, SP-DB-PATH-XDG, SP-MFC-GENERATE,
+    SP-MFC-REGEN, SP-BUDGET-RETRY-FIXES, SP-SCRUB-PERSONAL-DATA-AT-HEAD
+    and SP-OPEN-THREADS-BLOCK-THE-MERGE (files in S4's Architecture
+    Impact).
   - Each slice after S1 -> the previous slice (ordering).
 - New / changed coupling: `settings.py` (owned by
   SP-PROXY-FIRST-BYTE-DEADLINE) gains the resolver functions. That adds

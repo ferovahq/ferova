@@ -1,7 +1,7 @@
 ---
 id: SP-CI-JOBS-READ-CI-CHAINS
 title: The review and Coder jobs read the CI user's chains from .github through the role variables
-version: 0.4
+version: 0.5
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -14,6 +14,7 @@ owns:
 depends_on:
   - SP-CI-USER-CHAINS-FILES
   - SP-JOB-PROXY-IS-PRIVATE-TO-ITS-JOB
+  - SP-AFFECTED-JOBS-TABLE
 provides_to: []
 
 constraints: {}
@@ -22,6 +23,9 @@ constraints: {}
 # The CI jobs take their chains from the base ref's CI chain files
 
 ## Intent
+
+Amended (0.5, 2026-11-30, review findings): `depends_on` adds the owner of
+`.github/affected-jobs.toml`.
 
 Amended (0.4, 2026-11-30, review findings): what the proxy reads before and
 after S2 is the S1 and S2 rows of the umbrella's table "State after each
@@ -150,8 +154,9 @@ proxy with the `coder` role on it.
 ## Architecture Impact
 
 - Adds dependency: SP-CI-JOBS-READ-CI-CHAINS -> SP-CI-USER-CHAINS-FILES
-  (ordering) and SP-JOB-PROXY-IS-PRIVATE-TO-ITS-JOB (it owns
-  `scripts/job_proxy.sh`).
+  (ordering), SP-JOB-PROXY-IS-PRIVATE-TO-ITS-JOB (it owns
+  `scripts/job_proxy.sh`) and SP-AFFECTED-JOBS-TABLE (it owns
+  `.github/affected-jobs.toml`).
 - New / changed coupling, cycles, or shared state: none.
 
 ## Diagram

@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-ENV-LEAVES-THE-REPO
 title: chains.env leaves the repository, the Coder jail refuses the new chain file names, and the docs name the user chains file
-version: 0.7
+version: 0.8
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -15,6 +15,16 @@ depends_on:
   - SP-USER-CHAINS-FILE-RESOLVER
   - SP-CHAINS-SINGLE-SOURCE
   - SP-CODER-CHAINS-GUARD
+  - SP-CI-STATUS-CLIENT-CLASSIFY
+  - SP-AFFECTED-JOBS-TABLE
+  - SP-PROXY-FIRST-BYTE-DEADLINE
+  - SP-UNIVERSAL-PROVIDERS
+  - SP-DB-PATH-XDG
+  - SP-MFC-GENERATE
+  - SP-MFC-REGEN
+  - SP-BUDGET-RETRY-FIXES
+  - SP-SCRUB-PERSONAL-DATA-AT-HEAD
+  - SP-OPEN-THREADS-BLOCK-THE-MERGE
 provides_to: []
 
 constraints: {}
@@ -23,6 +33,9 @@ constraints: {}
 # chains.env leaves the repository
 
 ## Intent
+
+Amended (0.8, 2026-11-30, review findings): `depends_on` names the owner of
+every owned file S4 edits (Architecture Impact).
 
 Amended (0.7, 2026-11-30, review findings): the state S4 starts from and
 leaves is the S3 and S4 rows of the umbrella's table "State after each
@@ -136,6 +149,16 @@ still copies it.
   SP-USER-CHAINS-FILE-RESOLVER (ordering, and the template it owns),
   SP-CHAINS-SINGLE-SOURCE (drops `chains.env` from its `owns.code`) and
   SP-CODER-CHAINS-GUARD (extends the jail).
+- Adds dependency, owners of the other owned files S4 edits:
+  SP-CI-STATUS-CLIENT-CLASSIFY (`review/coder_loop.py`),
+  SP-AFFECTED-JOBS-TABLE (`.github/affected-jobs.toml`), and for the G7
+  docs and docstrings SP-PROXY-FIRST-BYTE-DEADLINE (`settings.py`),
+  SP-UNIVERSAL-PROVIDERS (`adapters.py`, `agent_loop.py`),
+  SP-DB-PATH-XDG (`core/config.py`), SP-MFC-GENERATE
+  (`chain_generate.py`), SP-MFC-REGEN (`chain_regen.py`),
+  SP-BUDGET-RETRY-FIXES (`api/services.py`),
+  SP-SCRUB-PERSONAL-DATA-AT-HEAD (`deploy/systemd/`) and
+  SP-OPEN-THREADS-BLOCK-THE-MERGE (`docs/merge_gate.md`).
 - New / changed coupling, cycles, or shared state: none.
 
 ## Diagram
