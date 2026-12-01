@@ -2,7 +2,7 @@
 
 The wrapper defines a ``git`` shell function that refuses
 ``git push --no-verify`` (or ``-n``) while the current branch is
-``develop`` or ``main``, refuses the ``EMERGENCY_PUSH`` bypass without a
+``develop``, ``main`` or ``master``, refuses the ``EMERGENCY_PUSH`` bypass without a
 TTY, and passes every other invocation through to the real ``git``.
 ``spec/*`` is no longer protected: the branch model is ``<type>/<slug>``
 and ``spec`` is not a commit type.

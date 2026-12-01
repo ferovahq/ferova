@@ -5,7 +5,7 @@
 #   source /path/to/repo/.claude/scripts/git-wrapper.sh
 #
 # Effect: defines a `git` shell function that intercepts `git push --no-verify`
-# on protected branches (develop, main) and refuses with exit 1. The GitHub
+# on protected branches (develop, main, master) and refuses with exit 1. The GitHub
 # rulesets on develop and main refuse a direct push server-side as well.
 #
 # Emergency bypass, on the owner's explicit order only: EMERGENCY_PUSH=1 git push ...
