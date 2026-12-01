@@ -7,7 +7,9 @@ literals of that clause to ``repoach.toml`` and the release procedure;
 T4 holds the two merge lanes to one of the two shapes of D8 (a pinned
 mint step whose token is the ``GH_TOKEN`` of exactly the two merge
 steps, or the fallback secret in the same two steps); T5 holds the
-release procedure to the oracle of D7 with no close/reopen toggle.
+release procedure to the oracle of D7 with no close/reopen toggle; T6
+(b) holds every step that reads or writes the merge-attempts comment to
+the merge identity variable of D9.
 """
 
 from __future__ import annotations
@@ -271,6 +273,24 @@ def _merge_token_shape(name: str) -> str:
 def test_only_the_two_merge_steps_use_the_merge_token() -> None:
     shapes = {name: _merge_token_shape(name) for name in _MERGE_STEPS}
     assert len(set(shapes.values())) == 1, shapes
+
+
+_ATTEMPTS_STEPS = (
+    ("merge-on-ci.yml", "merge", "Run the merge gate at head"),
+    ("auto-review.yml", "auto_merge", "Run auto-merge"),
+    ("auto-review.yml", "retry", "Dispatch the retry, or record the retry run"),
+    ("release-verify.yml", "stranded_sweep", "Dispatch merge-on-ci for every stranded PR"),
+)
+_MERGE_ACTOR_ENV = "${{ vars.REPOACH_MERGE_ACTOR }}"
+
+
+def test_every_merge_attempts_step_names_the_merge_identity() -> None:
+    for name, job_id, step_name in _ATTEMPTS_STEPS:
+        steps = _jobs(name)[job_id]["steps"]
+        matching = [s for s in steps if s.get("name") == step_name]
+        assert len(matching) == 1, (name, job_id, step_name)
+        env = matching[0].get("env", {})
+        assert env.get("REPOACH_MERGE_ACTOR") == _MERGE_ACTOR_ENV, (name, job_id, step_name, env)
 
 
 def test_releasing_doc_has_no_toggle_and_names_the_oracle() -> None:

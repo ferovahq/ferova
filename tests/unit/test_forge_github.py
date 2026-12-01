@@ -22,6 +22,7 @@ import pytest
 
 from repoach.forge import ARCHIVE_MARKER
 from repoach.forge.github import ArchiveFetch, GhResult, GitHubForge, flatten_paginated_pages
+from repoach.review.merge_wait import MERGE_ATTEMPTS_MARKER
 
 _MARKER = ARCHIVE_MARKER
 _BOT_LOGIN = "repoach-review-bot"
@@ -276,3 +277,50 @@ def test_a_large_archive_body_goes_on_stdin_not_in_argv(existing: bool) -> None:
     assert argv[-2:] == ["--input", "-"]
     assert argv[argv.index("--method") + 1] == ("PATCH" if existing else "POST")
     assert json.loads(upserter.write_inputs[0] or "") == {"body": body}
+
+
+_MERGE_LOGIN = "repoach-merge[bot]"
+
+
+class _TwoIdentityGitHubForge(GitHubForge):
+    """``GitHubForge`` with a merge identity whose ``_run`` returns one canned page."""
+
+    def __init__(self, canned: GhResult, *, bot_login: str, merge_login: str) -> None:
+        super().__init__(bot_login=bot_login, merge_login=merge_login)
+        self._canned = canned
+
+    def _run(self, args: list[str], *, input_data: str | None = None) -> GhResult:
+        return self._canned
+
+
+def _two_identity_comments() -> list[dict[str, object]]:
+    return [
+        {"id": 3, "body": f"{MERGE_ATTEMPTS_MARKER}\nstranger", "user": {"login": _FORGER_LOGIN}},
+        {"id": 5, "body": f"{MERGE_ATTEMPTS_MARKER}\nmerge", "user": {"login": _MERGE_LOGIN}},
+        {"id": 4, "body": f"{MERGE_ATTEMPTS_MARKER}\nbot", "user": {"login": _BOT_LOGIN}},
+        {"id": 6, "body": f"{_MARKER}\nmerge archive", "user": {"login": _MERGE_LOGIN}},
+        {"id": 7, "body": f"{_MARKER}\nbot archive", "user": {"login": _BOT_LOGIN}},
+    ]
+
+
+def test_merge_attempts_marker_trusts_the_merge_identity_only() -> None:
+    """SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR T6 (a), D9.
+
+    The merge-attempts marker trusts the review bot and the configured
+    merge identity, oldest first; the archive marker trusts the review
+    bot alone; an empty merge identity trusts nobody new.
+    """
+    canned = _comments_result(_two_identity_comments())
+    forge = _TwoIdentityGitHubForge(canned, bot_login=_BOT_LOGIN, merge_login=_MERGE_LOGIN)
+
+    found, error = forge._marked_raw(42, MERGE_ATTEMPTS_MARKER)
+    assert error is None
+    assert [c["id"] for c in found] == [4, 5]
+    attempts = forge.find_marked_comment(42, MERGE_ATTEMPTS_MARKER)
+    assert attempts is not None and attempts.id == 4
+    archive, _ = forge._marked_raw(42, _MARKER)
+    assert [c["id"] for c in archive] == [7]
+    assert forge._find_archive_comment(42) == 7
+
+    unset = _TwoIdentityGitHubForge(canned, bot_login=_BOT_LOGIN, merge_login="")
+    assert [c["id"] for c in unset._marked_raw(42, MERGE_ATTEMPTS_MARKER)[0]] == [4]
