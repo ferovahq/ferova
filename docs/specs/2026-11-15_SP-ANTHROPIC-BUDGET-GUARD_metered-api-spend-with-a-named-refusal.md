@@ -1,14 +1,14 @@
 ---
 id: SP-ANTHROPIC-BUDGET-GUARD
 title: Every metered Anthropic call is priced, summed against a configured budget, and refused by name when the budget is reached
-version: 0.4
+version: 0.5
 status: approved
 author: agent
 created: 2026-11-15
 updated: 2026-12-01
 
 owns:
-  code: [src/repoach/providers/budget.py, src/repoach/llm_proxy/routing/budget_gate.py, src/repoach/cli/budget_cmds.py, tests/unit/test_budget_guard.py, tests/unit/test_budget_gate_dispatch.py, tests/unit/test_prices_current_models.py, tests/unit/test_anthropic_key_kind.py, tests/integration/test_budget_exhausted_names_the_refusal.py]
+  code: [src/repoach/providers/budget.py, src/repoach/llm_proxy/routing/budget_gate.py, src/repoach/cli/budget_cmds.py, tests/unit/test_budget_guard.py, tests/unit/test_budget_window.py, tests/unit/test_budget_gate_dispatch.py, tests/unit/test_prices_current_models.py, tests/unit/test_anthropic_key_kind.py, tests/integration/test_budget_exhausted_names_the_refusal.py]
   resources: [db:table:anthropic_spend, format:budget-refusal-line]
 
 depends_on: [SP-USAGE-LEDGER, SP-PROVIDER-DIRECT-ANTHROPIC, SP-UNIVERSAL-PROVIDERS, SP-BREAKER-PROVIDER-SCOPE, SP-FAILOVER-SKIPS-BLOCKED-PROVIDER, SP-CREDITS-CHECK, SP-CHAIN-STATUS-DIGEST, SP-REVIEW-TRANSPORT-ERROR-VERDICT, SP-PROXY-STATE-PERSIST, SP-UNIVERSAL-INSTALL, SP-DB-PATH-XDG, SP-PROVIDER-INIT-DEDUP, SP-PROXY-FIRST-BYTE-DEADLINE, SP-ORCH-DOCSTRING, SP-RETRY-BACKOFF-DEDUP, SP-BUDGET-RETRY-FIXES]
@@ -21,6 +21,16 @@ constraints:
 ---
 
 # Every metered Anthropic call is priced, summed against a budget, and refused by name when the budget is reached
+
+## Amendment (0.5, 2026-12-01): a monthly budget window
+
+Owner decision 2026-12-01: the budget is 100 EUR per calendar month, so
+a fixed first day (`REPOACH_BUDGET_SINCE`, reset by hand, Q3) no longer
+fits. D9 adds the window period `monthly`; D4, D7, G9, the Interface,
+the Tests table and AC6 carry it. The amount stays USD
+(`REPOACH_BUDGET_USD`); currency conversion is out of scope (NG5).
+Nothing else of 0.4 changes, and a configuration that sets
+`REPOACH_BUDGET_SINCE` behaves as before.
 
 ## Amendment (0.4, 2026-11-16): claude-haiku-5-5 stays unpriced
 
@@ -131,8 +141,9 @@ configured in USD.
   point and the review ends `ERROR` with the same figures and `next hop
   not taken`.
 - D4. The budget is configuration, read once per process: `[budget]`
-  in `repoach.toml` or `REPOACH_BUDGET_USD`, `REPOACH_BUDGET_SINCE`
-  (a date; default the day the key was first seen), `REPOACH_BUDGET_WARN_RATIO`
+  in `repoach.toml` or `REPOACH_BUDGET_USD`, `REPOACH_BUDGET_PERIOD`
+  and `REPOACH_BUDGET_SINCE` (the window of D9; amendment 0.5 replaces
+  the former default "the day the key was first seen"), `REPOACH_BUDGET_WARN_RATIO`
   (0.8), `REPOACH_BUDGET_ON_EXHAUSTED` (`next_hop`, the default |
   `refuse`). A
   budget of 0 (the default) means every metered call is refused: the
@@ -162,10 +173,31 @@ configured in USD.
   line (`spent 41.20 / 108.00 USD, 38 %, since 2026-11-15`); the review
   report and the archive comment carry `cost: 4.17 USD (budget 41.20 /
   108.00)`. At `warn_ratio` the line is prefixed `WARN` once per
-  process.
+  process. Under the `monthly` period of D9 every one of these lines,
+  the refusal sentence of D3 and the `x-repoach-budget*` response
+  headers name the window instead of `since <date>`: `spent 41.20 /
+  108.00 USD, 38 %, window 2026-12-01..2026-12-31 (monthly)` and
+  `budget exhausted: 103.21 of 108.00 USD, window 2026-12-01..2026-12-31
+  (monthly)`; the `since` period keeps the `since 2026-11-15` text.
 - D8. This spec lands before, or in the same pull request as, the first
   chain that names an `anthropic/…` hop (SP-REVIEW-CHAINS-ANTHROPIC-
   FIRST depends on it). Nothing here edits `chains.env`.
+- D9 (amendment 0.5, owner decision 2026-12-01). The spend window has a
+  period, `REPOACH_BUDGET_PERIOD` / `[budget].period`, `monthly` or
+  `since`. `monthly`: the window starts at 00:00 UTC on the 1st of the
+  current calendar month and ends on its last day; it is computed from
+  the UTC day of each call, not cached with the configuration, so a
+  long-running gateway starts a new window at 00:00 UTC on the 1st with
+  no restart. `since`: the window starts on `REPOACH_BUDGET_SINCE` and
+  has no end, the behaviour of 0.4. When the period is unset it is
+  `monthly` if `REPOACH_BUDGET_SINCE` is unset and `since` if it is set,
+  so an existing configuration is unchanged. `period = monthly` with an
+  explicit `REPOACH_BUDGET_SINCE`, and `period = since` without one, are
+  configuration errors refused by name (fail closed, like the unset
+  budget of D4): every metered call is refused with the sentence, `repoach
+  doctor` and `repoach budget` print it, and `repoach ci review` stops
+  with `config_error` before the job runs. Neither is ever resolved by a
+  silent pick.
 
 ## End state
 
@@ -211,6 +243,7 @@ call too when both read the same database file.
 - G6: a user-level key is refused by name unless `REPOACH_ANTHROPIC_WORKSPACE_ID` is set, in which case the header travels on every call; no log or error carries a key character.
 - G7: a budget of 0 refuses every metered call; `repoach doctor` names the setting.
 - G8 (2026-11-16): `estimate_prompt_tokens` and `ESTIMATOR_NAME` are the one estimator and its name; `grep -rn "utf8_bytes / 3\|/ 3.2\|cl100k" src/repoach` finds the rule in `providers/budget.py` (and the gateway's `tokens.py` it wraps) only; SP-REVIEW-TOKEN-ESTIMATE and `refuter_evidence` import them.
+- G9 (2026-12-01): under `monthly` a call on 2026-11-30 (UTC) is judged against November's spend and a call on 2026-12-01 against December's alone, and 2026-12-31 → 2027-01-01 likewise; the period resolves as D9 says, a conflicting setting is refused by name, and the refusal, `repoach budget`, `doctor`, `/health` and the `/v1/messages` headers name the window.
 
 ## Non-Goals
 
@@ -218,6 +251,7 @@ call too when both read the same database file.
 - NG2: no new tier (SP-REVIEW-FABLE-TIER) and no prompt caching (SP-REVIEW-DELTA-FIRST G5).
 - NG3: no reading of the Anthropic console's balance: the budget is the owner's number, the spend is what repoach sent.
 - NG4: no budget for subscription or self-hosted providers (`claude_code`, `ollama`), which the price table already treats as unpriced by design.
+- NG5 (2026-12-01): no currency conversion; the owner's 100 EUR is set as a USD amount in `REPOACH_BUDGET_USD`.
 
 ## Assumptions
 
@@ -231,7 +265,8 @@ call too when both read the same database file.
 # src/repoach/providers/budget.py
 class BudgetConfig(BaseModel):
     budget_usd: Decimal            # default 0
-    since: date
+    period: Literal["monthly", "since"]   # D9; unset: "since" when since is given, else "monthly"
+    since: date | None             # required by "since", refused with "monthly"
     warn_ratio: float = 0.8
     on_exhausted: Literal["next_hop", "refuse"] = "next_hop"
     db_path: Path
@@ -243,6 +278,10 @@ class SpendRow(BaseModel):
 
 class BudgetState(BaseModel):
     spent_usd: Decimal; budget_usd: Decimal; since: date; ratio: float
+    period: Literal["monthly", "since"]; until: date | None   # the window's last day under "monthly"
+
+def budget_window(config: BudgetConfig, on: date) -> tuple[date, date | None]: ...   # D9
+def budget_period_problem(period: str | None, since: str | None) -> str | None: ...  # project/config.py, the named refusal
 
 class BudgetExhaustedError(GatewayError):
     retryable = False
@@ -255,7 +294,7 @@ def estimate_prompt_tokens(text: str) -> int: ...     # the one estimator; impor
 def estimate_call_usd(*, host, model, prompt_tokens: int, max_tokens: int, on: date) -> Decimal: ...
 def admit(config: BudgetConfig, *, host, model, prompt_tokens, max_tokens, on) -> BudgetState: ...   # raises the two errors
 def record_spend(config: BudgetConfig, row: SpendRow) -> BudgetState: ...
-def budget_state(config: BudgetConfig) -> BudgetState: ...
+def budget_state(config: BudgetConfig, *, on: date | None = None) -> BudgetState: ...   # the window holding ``on`` (UTC today by default)
 def render_budget_line(state: BudgetState) -> str: ...    # format:budget-refusal-line
 
 # src/repoach/llm_proxy/routing/budget_gate.py
@@ -266,7 +305,7 @@ def skip_for_budget(candidate: ModelRef, config: BudgetConfig, request) -> str |
 # src/repoach/cli/budget_cmds.py: `repoach budget [--json]`
 ```
 
-Inputs: `REPOACH_BUDGET_USD`, `REPOACH_BUDGET_SINCE`, `REPOACH_BUDGET_WARN_RATIO`, `REPOACH_BUDGET_ON_EXHAUSTED`, `REPOACH_ANTHROPIC_WORKSPACE_ID`, `[budget]` in `repoach.toml`.
+Inputs: `REPOACH_BUDGET_USD`, `REPOACH_BUDGET_PERIOD`, `REPOACH_BUDGET_SINCE`, `REPOACH_BUDGET_WARN_RATIO`, `REPOACH_BUDGET_ON_EXHAUSTED`, `REPOACH_ANTHROPIC_WORKSPACE_ID`, `[budget]` in `repoach.toml`.
 
 Outputs: table `anthropic_spend`; review JSON keys `cost.review_usd`, `cost.budget` (`BudgetState`), `provider.served_by`, `provider.refusal`; log events `budget_refused`, `budget_warn`, `budget_recorded`.
 
@@ -309,6 +348,16 @@ estimated call by call, each admitted, each recorded from the real
 | `::test_workspace_header_travels_when_the_id_is_set` | the fake transport sees `anthropic-workspace-id` | send it only on the first call |
 | `tests/integration/test_budget_exhausted_names_the_refusal.py::test_review_pr_completes_on_the_subscription_and_names_it_in_json_and_comment` | end to end on fakes, default setting: the review completes, `provider.refusal == budget_exhausted`, `provider.served_by == claude_code/…`, archive comment matches `^budget exhausted: \d+\.\d\d of \d+\.\d\d USD since \d{4}-\d{2}-\d{2}; reviewed on the subscription` | complete without the line |
 | `::test_review_pr_ends_error_under_refuse` | `on_exhausted=refuse` → `final_verdict == ERROR`, same figures, `next hop not taken` | approve |
+| `tests/unit/test_budget_window.py::test_month_rollover_resets_the_window` | D9: November's spend refuses a call at 2026-11-30T23:59Z; the same call at 2026-12-01T00:00Z is admitted against 0.00, on one cached configuration | compute the window once at load |
+| `::test_december_to_january_rolls_the_year` | D9: 2026-12-31 counts December, 2027-01-01 starts `2027-01-01..2027-01-31` | keep the year of the configuration day |
+| `::test_period_defaults_to_monthly_without_since` | D9 default, the window of the current UTC month | default to `since` today |
+| `::test_period_defaults_to_since_when_since_is_set` | D9 default: an existing `REPOACH_BUDGET_SINCE` keeps 0.4's window and text | default to `monthly` always |
+| `::test_monthly_with_an_explicit_since_is_refused_by_name` | D9: `ProviderConfigError` naming both settings, from env and from `repoach.toml` | silently pick either |
+| `::test_since_period_without_a_since_is_refused_by_name` | D9: `period=since` alone is refused by name | fall back to the first recorded day |
+| `::test_refusal_and_budget_line_name_the_monthly_window` | D7: `window 2026-12-01..2026-12-31 (monthly)` in the refusal and the line | print `since` |
+| `::test_repoach_budget_and_doctor_name_the_window` | D7: `repoach budget --json` (`period`, `until`, line) and `doctor`'s `budget=` line | drop the window from the CLI |
+| `tests/unit/test_budget_gate_dispatch.py::test_a_messages_client_reads_the_monthly_window_in_the_headers` | D7: `x-repoach-budget` names the window | header without the window |
+| `tests/unit/test_ci_review.py::TestInProcessProviders::test_a_metered_job_with_a_conflicting_period_is_refused_before_it_runs` | D9: `config_error` with the sentence, nothing started | run the job |
 
 ## Success conditions
 
@@ -345,9 +394,10 @@ flowchart TD
 - [ ] AC3: `pytest -q tests/integration/test_budget_exhausted_names_the_refusal.py` → green: `ERROR` with the line in JSON and archive comment.
 - [ ] AC4: `repoach arch check --base origin/develop` → `edge-honesty: ok`.
 - [ ] AC5: `docs/merge_gate.md` gains a `budget exhausted` row in its refusal table and `README.md:51` names the budget variables next to the key.
+- [ ] AC6 (2026-12-01): `pytest -q tests/unit/test_budget_window.py tests/unit/test_budget_gate_dispatch.py::test_a_messages_client_reads_the_monthly_window_in_the_headers "tests/unit/test_ci_review.py::TestInProcessProviders::test_a_metered_job_with_a_conflicting_period_is_refused_before_it_runs"` → green: month and year rollover, both default resolutions, both named refusals, the window in the refusal, the line, `repoach budget`, `doctor` and the headers. Today (0.4 tree): `test_month_rollover_resets_the_window` fails, since the window is `since` the first recorded day and never resets. `src/repoach/project/repoach.toml.template`, `repoach.toml`, the README budget rows, `ci_entry/variables.py` and the CI refusal sentence of `ci_entry/advisory.py` name `REPOACH_BUDGET_PERIOD`.
 
 ## Open Questions
 - None. Decided by the owner on 2026-11-15:
   - Q1 (user-level keys): accepted with `REPOACH_ANTHROPIC_WORKSPACE_ID`, the header sent on every call; refused by name without it (D6).
   - Q2 (`on_exhausted` default): `next_hop` — « de toute façon on a le plan en fallback »; the fallback to the `claude_code` tail is named in the log and in the review output, never silent, and the total keeps counting (D3). The recommendation (`refuse`) was not taken; `refuse` stays as the explicit setting.
-  - Q3 (budget figure): `REPOACH_BUDGET_USD=108` once, `REPOACH_BUDGET_SINCE=` the top-up day, reset by hand at the next top-up.
+  - Q3 (budget figure): `REPOACH_BUDGET_USD=108` once, `REPOACH_BUDGET_SINCE=` the top-up day, reset by hand at the next top-up. Superseded on 2026-12-01 (D9): 100 EUR per calendar month, `REPOACH_BUDGET_SINCE` unset so the period is `monthly`.
