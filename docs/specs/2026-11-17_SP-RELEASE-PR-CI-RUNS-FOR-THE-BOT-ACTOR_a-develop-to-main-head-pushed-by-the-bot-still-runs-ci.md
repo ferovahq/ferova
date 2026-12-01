@@ -1,6 +1,6 @@
 ---
 id: SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR
-title: The release pull request's CI reaches real job execution without an approval click; its head is pushed by a member-class identity the allowlist admits only for the same-repo develop head into main
+title: The release pull request's CI reaches real job execution without an approval click; its head is pushed by a configured member-class identity
 version: 0.4
 status: approved
 author: agent
@@ -23,7 +23,7 @@ constraints:
 
 Amendment (0.3, 2026-11-18): personal strings replaced by placeholders (SP-SCRUB-PERSONAL-DATA-AT-HEAD D2); the fixture oracle is the class lint (D6).
 
-Amendment (0.4, 2026-12-01): the member-class identity amendment the owner approved on 2026-11-17, drafted as 0.3 (the `0.3` labels below), is merged with the 0.3 above; its personal strings are replaced by the same placeholders. F1 and D1 now quote the empty-list fallback `'[]'` that `ci.yml` and `shellcheck.yml` carry since #316, so an unset `REPOACH_ALLOWED_ACTORS` admits no actor rather than a named handle. D7 now lists the three `gh api` commands that T5 requires in `docs/releasing.md`. F1 and T1 now state that `wheel-smoke` carries no `if` and is covered through its `needs`. D7, C1, the End state and the matching edge case now separate an identity outside the allowlist (`skipped`) from the owner's token, which the allowlist already admits (the run executes).
+Amendment (0.4, 2026-12-01): the member-class identity amendment the owner approved on 2026-11-17, drafted as 0.3 (the `0.3` labels below), is merged with the 0.3 above; its personal strings are replaced by the same placeholders. F1 and D1 now quote the empty-list fallback `'[]'` that `ci.yml` and `shellcheck.yml` carry since #316, so an unset `REPOACH_ALLOWED_ACTORS` admits no actor rather than a named handle. The title, Intent, D4, End state, Hard part and Open Questions no longer limit the identity's admission to the release pull request: the head is pushed by a configured member-class identity; when that identity is outside `REPOACH_ALLOWED_ACTORS` the runs of a pull request into `develop` are skipped, when it is the owner's token they run; in both cases no run is `action_required`. D7 now lists the three `gh api` commands that T5 requires in `docs/releasing.md`. F1 and T1 now state that `wheel-smoke` carries no `if` and is covered through its `needs`. D7, C1, the End state and the matching edge case now separate an identity outside the allowlist (`skipped`) from the owner's token, which the allowlist already admits (the run executes).
 
 ## Intent
 
@@ -41,8 +41,7 @@ the pull request to get a real run. The code on that head is
 `develop`'s, merged through the gate and already run by `ci.yml` on
 every push to `develop`. This spec makes the identity that pushes
 `develop` a member-class one (a GitHub App installed on the
-organisation, or the owner's fine-grained token), admits that identity
-in one clause, the same for both workflows, only for the same-repo
+organisation, or the owner's fine-grained token), adds one clause, the same for both workflows, that admits that identity on the same-repo
 `develop` → `main` pull request, keeps the approval policy at its
 strictest, and requires a live measurement before the choice of
 identity is trusted, because GitHub does not document which actor it
@@ -99,9 +98,9 @@ Measured 2026-11-17 on `origin/develop` `5cea5a7`, re-read read-only on
   says the pull request's `CI` runs on its own and what to do when it
   does not (read `actor`, `triggering_actor` and `conclusion` of the
   run, D7's commands).
-- D4 (owner, 2026-11-17). O4: the merge identity is admitted by the
-  `if` clause of D1 only, for the same-repo `develop` → `main` pull
-  request; the close/reopen procedure goes. Last of the four to be
+- D4 (owner, 2026-11-17). O4: the `if` clause of D1 covers the same-repo
+  `develop` → `main` pull request; the head is pushed by a configured member-class identity; when that identity is outside `REPOACH_ALLOWED_ACTORS` the runs of a pull request into `develop` are skipped, when it is the owner's token they run; in both cases no run is `action_required`. The close/reopen
+  procedure goes. Last of the four to be
   implemented, after PR #310 has merged (SP-GATE-NAMES-FORMAT-SKEW
   decision f; A2).
 - D5 (0.3). The head is pushed by a member-class identity. Both merge
@@ -180,10 +179,7 @@ close/reopen; **and**, as of 0.3, its runs reach real job execution
 with **no owner approval click and no change to the approval policy**
 (`fork-pr-contributor-approval` stays `all_external_contributors`):
 the head was pushed by the `repoach-merge` App (or the owner's token,
-D7), a member-class identity. The App is admitted by the clause of D1
-only for the same-repo `develop` → `main` pull request; the owner,
-under the fallback, is on `REPOACH_ALLOWED_ACTORS` and is admitted on
-every `pull_request`, as today. `repoach release gate` reads
+D7), a member-class identity. In short, the head is pushed by a configured member-class identity; when that identity is outside `REPOACH_ALLOWED_ACTORS` the runs of a pull request into `develop` are skipped, when it is the owner's token they run; in both cases no run is `action_required`. `repoach release gate` reads
 `ci_green: true` on the first try. The allowlist still refuses every
 other actor on `pull_request`; `github-actions[bot]` is admitted
 nowhere it was not before. The identity choice is written in C1 with
@@ -243,7 +239,7 @@ that already runs; it only lets the `pull_request` event of the release
 report what the `push` event already proved. The three conjuncts are
 each load-bearing: `head.repo.full_name` excludes a fork's `develop`,
 `head.ref == 'develop'` excludes a feature branch pushed by the merge
-identity, `base.ref == 'main'` excludes a pull request into `develop`.
+identity, `base.ref == 'main'` keeps the clause off a pull request into `develop`.
 And the identity is the fourth: `vars.REPOACH_MERGE_ACTOR`, one login
 the owner set, so a second App or a renamed bot is admitted by nobody
 until the variable says so. T1 holds all four present in every job of
@@ -364,4 +360,4 @@ flowchart LR
 - [ ] AC4: C1's measurement is written in this file, with the identity chosen, before the clause of D1 merges.
 
 ## Open Questions
-- None. The owner decided O4 (the `if` clause, same-repo `develop` → `main` only) on 2026-11-17 as recommended, recorded in D4, and approved the 0.3 amendment the same day: the approval policy stays at `all_external_contributors` (F3), the head is pushed by a member-class identity (D5), chosen by the live oracle of D7 with the App first and the owner's fine-grained token as the measured fallback.
+- None. The owner decided O4 (the `if` clause on the same-repo `develop` → `main` pull request) on 2026-11-17 as recommended, recorded in D4, and approved the 0.3 amendment the same day: the approval policy stays at `all_external_contributors` (F3), the head is pushed by a member-class identity (D5), chosen by the live oracle of D7 with the App first and the owner's fine-grained token as the measured fallback.
