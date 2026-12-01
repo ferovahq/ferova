@@ -1,7 +1,7 @@
 ---
 id: SP-ANTHROPIC-BUDGET-GUARD
 title: Every metered Anthropic call is priced, summed against a configured budget, and refused by name when the budget is reached
-version: 0.8
+version: 0.9
 status: approved
 author: agent
 created: 2026-11-15
@@ -21,6 +21,24 @@ constraints:
 ---
 
 # Every metered Anthropic call is priced, summed against a budget, and refused by name when the budget is reached
+
+## Amendment (0.9, 2026-12-01): the shipped estimator, one billing rule for a failed call
+
+Review of PR #339 (orchestrator decision 2026-12-01: amend to shipped
+behaviour). D2 and G8 now describe the estimator that ships,
+`request_prompt_tokens` over `ceil(chars / 3.2)` named by
+`ESTIMATOR_NAME`, with no `count_tokens` round-trip and no `cl100k_base`
+rule: the guard needs an upper bound and `cl100k_base` counts lower on
+every fixture. D11 states one billing rule for a sent call that failed,
+served by one predicate (`failed_call_is_billed`) and one recorder
+(`record_upper_bound`) in `providers/budget.py` on both routes. It fixes
+a measured defect: at `1081cd2` the gateway booked an upstream 400, 401,
+429 or 500 reported in-band (`anthropic_messages.py:341-371` emits an
+`error` event carrying `status_code` and never raises) at the full upper
+bound, and the direct route billed an in-band 402, 409 or 413 because
+the bare `GatewayError` it became carried no status. The hard part, NG6,
+the Interface, the failure scenarios, the Tests table and AC9 carry it.
+The 0.8 note below stays as history.
 
 ## Amendment (0.8, 2026-12-01): the Interface records the shipped signatures
 
@@ -77,7 +95,9 @@ D2 now names `estimate_prompt_tokens` and `ESTIMATOR_NAME` in
 `src/repoach/providers/budget.py` as repoach's only prompt-token
 estimator: SP-REVIEW-TOKEN-ESTIMATE (its amendment 0.2) aggregates it per
 role and the refuter's evidence sizing re-exports its name. G8 and the
-Interface carry the rule; nothing else of 0.2 changes.
+Interface carry the rule; nothing else of 0.2 changes. Amendment 0.9
+withdraws the import claim: SP-REVIEW-TOKEN-ESTIMATE is a draft and
+`refuter_evidence` keeps its own rule until it lands.
 
 ## Intent
 
@@ -142,16 +162,19 @@ configured in USD.
   one total, because one key is used by one of them at a time (A2).
 - D2. A call is judged before dispatch, not after. The estimate is the
   prompt's token count times the model's input price plus
-  `max_tokens` times its output price, an upper bound; the prompt count
-  is the request's own `count_tokens` answer when the route offers it,
-  else `estimate_prompt_tokens(text)`: the `tiktoken` `cl100k_base`
-  count the gateway already uses for a request
-  (`src/repoach/llm_proxy/core/anthropic/tokens.py`), else
-  `ceil(len / 3.2)`, the rule named by `ESTIMATOR_NAME`. This function is
-  **the one prompt-token estimator of repoach** (amendment 2026-11-16):
-  SP-REVIEW-TOKEN-ESTIMATE aggregates it per role and the refuter's
-  evidence sizing re-exports its name; no other module defines a rule.
-  When
+  `max_tokens` times its output price, an upper bound. The prompt count
+  is `request_prompt_tokens(request)` (amendment 0.9): `ceil(chars /
+  3.2)` over the JSON of the request's `system`, `messages` and `tools`,
+  the rule named by `ESTIMATOR_NAME` and computed by
+  `estimate_prompt_tokens`. One helper serves both routes; there is no
+  `count_tokens` round-trip and no `cl100k_base` count, because the guard
+  needs an upper bound and `cl100k_base` counts lower on every fixture
+  (characters, `cl100k_base`, `ceil(chars / 3.2)`): `providers/budget.py`
+  31 319, 7 830, 9 788; `llm_proxy/api/services.py` 60 185, 12 030,
+  18 808; `tests/provider_fakes.py` 12 643, 2 969, 3 951; `chains.env`
+  7 352, 2 224, 2 298; `prompts/review/architect_0.5.1.md` 9 068, 2 227,
+  2 834. `estimate_prompt_tokens` is **the one prompt-token estimator of
+  repoach**; no other module defines a budget rule. When
   `spent_usd + estimate_usd > budget_usd` the call is refused with
   reason `budget_exhausted`; the gateway's pre-dispatch check skips
   every `anthropic/*` candidate for that reason (F9's mechanism), and
@@ -242,6 +265,20 @@ configured in USD.
   therefore changes neither the CI verdict nor the budget the review's
   calls are admitted against. The variable only narrows what is read:
   setting it by hand outside CI is allowed and means the same.
+- D11 (amendment 0.9, orchestrator decision 2026-12-01). A sent call
+  that failed is not recorded only when the upstream answered a 4xx
+  status before any token was reported, whether the transport raised it
+  or reported it in-band (an SSE `error` event carrying `status_code`);
+  its hold is released. Every other failure is recorded at the upper
+  bound: a 5xx, a timeout, a dropped connection, a cancel, an interrupt,
+  a reply past its cap (`output_cap_exceeded`, whatever its status), and
+  a 4xx after the stream reported tokens. The upper-bound row takes the
+  reported prompt count, else the estimate of D2; an output of
+  `max(reported output, max_tokens)`; and a `price_source` ending
+  `upper bound, call incomplete`. One predicate, `failed_call_is_billed`,
+  and one recorder, `record_upper_bound`, both in `providers/budget.py`,
+  serve the gateway's chain walk, its budget retry and the direct route;
+  the dispatch layer (`llm_proxy/api/services.py`) holds no billing rule.
 
 ## End state
 
@@ -268,11 +305,11 @@ chain of events this family exists to end.
 ## Hard part
 
 The estimate before dispatch has to be an upper bound without a second
-round-trip on every call. `count_tokens` is free of charge but costs
-latency; the `len / 3.2` fallback over-counts code by about 20 % (the
-Opus 4.7 tokenizer family, measured on the Yoob diff prompts in the
-test fixture) and never under-counts on the fixtures, which is the
-property the guard needs. The second hard part is the two homes of the
+round-trip on every call. What is pinned is that `ceil(chars / 3.2)`
+is at least the `cl100k_base` count on five repository files of the
+shapes a review sends (D2), and the real usage is recorded after each
+call, so an estimate below the real count lets the total overshoot the
+budget by at most one call. The second hard part is the two homes of the
 table (D1): the module must be identical for both routes and the tests
 must prove that a budget reached through the gateway refuses a direct
 call too when both read the same database file.
@@ -286,7 +323,7 @@ call too when both read the same database file.
 - G5: `repoach budget`, `/health` and `chain-status` print the budget line of D7; the review report prints the review's cost and the running total.
 - G6: a user-level key is refused by name unless `REPOACH_ANTHROPIC_WORKSPACE_ID` is set, in which case the header travels on every call; no log or error carries a key character.
 - G7: a budget of 0 refuses every metered call; `repoach doctor` names the setting.
-- G8 (2026-11-16): `estimate_prompt_tokens` and `ESTIMATOR_NAME` are the one estimator and its name; `grep -rn "utf8_bytes / 3\|/ 3.2\|cl100k" src/repoach` finds the rule in `providers/budget.py` (and the gateway's `tokens.py` it wraps) only; SP-REVIEW-TOKEN-ESTIMATE and `refuter_evidence` import them.
+- G8 (2026-11-16, amended 0.9): `estimate_prompt_tokens`, `request_prompt_tokens` and `ESTIMATOR_NAME` live in `providers/budget.py`; `grep -rn "/ 3.2" src/repoach --include=*.py` finds that file only (pinned by `test_the_estimator_rule_has_one_home`). `review/refuter_evidence.py` keeps its own `ceil(utf8_bytes / 3)` until SP-REVIEW-TOKEN-ESTIMATE lands; the gateway's `cl100k_base` count (`llm_proxy/core/anthropic/tokens.py`) serves its own logging and is never a budget rule.
 - G9 (2026-12-01): under `monthly` a call on 2026-11-30 (UTC) is judged against November's spend and a call on 2026-12-01 against December's alone, and 2026-12-31 → 2027-01-01 likewise; the period resolves as D9 says, a conflicting setting is refused by name, and the refusal, `repoach budget`, `doctor`, `/health` and the `/v1/messages` headers name the window.
 
 ## Non-Goals
@@ -296,6 +333,7 @@ call too when both read the same database file.
 - NG3: no reading of the Anthropic console's balance: the budget is the owner's number, the spend is what repoach sent.
 - NG4: no budget for subscription or self-hosted providers (`claude_code`, `ollama`), which the price table already treats as unpriced by design.
 - NG5 (2026-12-01): no currency conversion; the owner's 100 EUR is set as a USD amount in `REPOACH_BUDGET_USD`.
+- NG6 (0.9): no calibration of the 3.2 characters per token against the vendor's own tokenizer; a follow-up.
 
 ## Assumptions
 
@@ -336,7 +374,17 @@ class UnpricedModelError(BudgetRefusedError): ...      # unpriced_model
 class BudgetLedgerUnwritableError(BudgetRefusedError): ...  # budget_ledger_unwritable
 
 def load_budget_config(root: Path, default_db_path: Path) -> BudgetConfig: ...
+ESTIMATOR_NAME = "ceil(chars / 3.2)"              # 0.9, D2: the rule's name
+UPPER_BOUND_NOTE = "upper bound, call incomplete"  # 0.9, D11: the end of an upper-bound row's price_source
 def estimate_prompt_tokens(text_length: int) -> int: ...   # ceil(text_length / 3.2)
+def request_prompt_tokens(request: Any) -> int: ...        # 0.9, D2: estimate over the JSON of system, messages, tools
+def request_max_tokens(request: Any, *, default: int) -> int: ...   # 0.9: the request's max_tokens, else default
+def failed_call_is_billed(status: int | None, *, output_cap_exceeded: bool = False) -> bool: ...   # 0.9, D11
+def record_upper_bound(
+    config: BudgetConfig, *, host: str, model: str, prompt_tokens: int, max_tokens: int, on: date,
+    run_id: str | None, reported_input: int = 0, reported_output: int = 0,
+    cache_read_tokens: int = 0, cache_write_tokens: int = 0,
+) -> tuple[SpendRow, BudgetState]: ...   # 0.9, D11; raises UnpricedModelError, BudgetLedgerUnwritableError
 def estimate_call_usd(*, host, model, prompt_tokens: int, max_tokens: int, on: date) -> Decimal: ...
 def admit(config: BudgetConfig, *, host, model, prompt_tokens, max_tokens, on) -> BudgetState: ...   # raises the three refusal errors
 def reserve(config: BudgetConfig, *, host, model, prompt_tokens, max_tokens, on) -> Reservation: ...   # admit + hold until release()
@@ -353,7 +401,19 @@ def skip_for_budget(
 # (None, None): unmetered; (None, reservation): admitted; (skip, None): skip.reason is
 # budget_exhausted | unpriced_model | budget_ledger_unwritable
 
-# src/repoach/providers/direct.py (changed): reserve() before every anthropic call; record_spend() after, at the upper bound when a sent call failed; release()
+# src/repoach/llm_proxy/api/services.py (changed, 0.9): the MeteredCall Protocol the dispatch guard returns
+class MeteredCall(Protocol):
+    def feed(self, chunk: str | bytes) -> None: ...
+    def finish(self) -> str | None: ...
+    def fail(self, status: int | None, *, output_cap_exceeded: bool = False) -> str | None: ...   # D11
+
+# src/repoach/providers/errors.py (changed, 0.9)
+class GatewayError(Exception):
+    status: int | None = None   # the upstream HTTP status behind the error, None when no answer came
+
+# src/repoach/providers/direct.py (changed): reserve() before every anthropic call with request_prompt_tokens()
+# and request_max_tokens(); record_spend() after; on a failure, record_upper_bound() when
+# failed_call_is_billed(error.status, output_cap_exceeded=...) (D11); release() on every exit
 # src/repoach/providers/select.py (changed): calls key_kind() and require_usable_key(); sends the workspace header
 # src/repoach/cli/budget_cmds.py: `repoach budget [--json]`
 ```
@@ -384,13 +444,17 @@ estimated call by call, each admitted, each recorded from the real
 ### Failure scenarios
 - the spend table is unwritable → the call is refused (`budget_ledger_unwritable`): a guard that cannot count does not admit.
 - the API answers 400 `must include the anthropic-workspace-id header` although the key was classified `workspace` → `ProviderRequestError` with the API's sentence and the hint to set the id; no retry.
+- (0.9, D11) the upstream answers a 4xx (400, 401, 402, 404, 409, 413, 429…) before any token, raised or reported in-band → no row, the hold released, on the gateway walk, its budget retry and the direct route alike.
+- (0.9, D11) the upstream answers a 5xx (500, 529…), the call times out, the connection drops, the walk is cancelled or the caller interrupted → one row at the upper bound, `price_source` ending `upper bound, call incomplete`, the hold released.
+- (0.9, D11) the reply outgrows its cap (`output_cap_exceeded`) → one upper-bound row, whatever status it carried.
+- (0.9, D11) the stream reported tokens (`message_start` with `input_tokens`) and then a 4xx → one upper-bound row whose input is the reported count.
 
 ## Tests
 
 | Test | What it pins | Mutation that must turn it red |
 |---|---|---|
 | `tests/unit/test_budget_guard.py::test_call_over_budget_is_refused_before_dispatch_with_the_figures` | a fake transport records zero requests; the error message holds spent, budget, since | admit when `spent + estimate == budget + 0.01` |
-| `::test_estimate_is_an_upper_bound_on_the_fixture_prompts` | `len/3.2` ≥ the recorded `input_tokens` on the five fixture prompts | change 3.2 to 4 |
+| `::test_estimate_is_an_upper_bound_on_the_fixture_prompts` | `ceil(chars / 3.2)` ≥ the `cl100k_base` count (the oracle) on five repository files: `providers/budget.py`, `llm_proxy/api/services.py`, `tests/provider_fakes.py`, `chains.env`, `prompts/review/architect_0.5.1.md` | change 3.2 to 4 |
 | `::test_real_usage_is_recorded_not_the_estimate` | the row carries the response `usage` | record the estimate |
 | `::test_budget_zero_refuses_every_metered_call` | D4 | default 1 |
 | `::test_warn_once_at_ratio` | one `budget_warn` event per process | warn per call |
@@ -416,8 +480,18 @@ estimated call by call, each admitted, each recorded from the real
 | `tests/unit/test_ci_review.py::TestInProcessProviders::test_the_checkout_budget_section_never_changes_the_ci_verdict` | D10: a checkout `repoach.toml` with a higher `usd`, another `period` or `on_exhausted = "refuse"` leaves the preflight verdict as the environment alone gives it, and every child started carries `REPOACH_BUDGET_ENV_ONLY=1` | read `[budget]` from the checkout when `REPOACH_BUDGET_USD` is unset |
 | `tests/unit/test_budget_window.py::test_env_only_ignores_the_checkout_budget_section` | D10: under `REPOACH_BUDGET_ENV_ONLY=1` `load_budget_config` takes `usd`, `period` and `on_exhausted` from the environment and the defaults, never from `repoach.toml` | read the file whatever the variable |
 | `tests/unit/test_budget_gate_dispatch.py::test_a_turn_with_a_billed_failover_and_a_refused_hop_sums_the_cost_and_keeps_the_latest_budget` | D7: one `/v1/agent` turn with a billed failover, a refused hop and a served metered hop reports the summed `cost_usd`, the refusal and the latest `budget` | keep one event's cost, the first `budget`, or the last event alone |
-| `tests/unit/test_budget_guard.py::test_direct_failed_call_billing_by_status` | a direct call refused with 401 records no row; a 500, a timeout or an interrupt records the upper bound; every case releases the hold | bill every failure, bill none, or skip the release |
+| `tests/unit/test_budget_guard.py::test_direct_failed_call_billing_by_status` | a direct call refused with 401 or 402 records no row; a 500, a timeout or an interrupt records the upper bound; every case releases the hold | bill every failure, bill none, bill a 4xx that is not 401/403/400/404/422 (the 402 case), or skip the release |
 | `tests/unit/test_ci_review.py::TestInProcessProviders::test_gateway_env_forwards_budget_vars_and_env_only` | D10: `gateway_env` forwards every `BUDGET_VARS` value stripped, drops blank ones and forces `REPOACH_BUDGET_ENV_ONLY=1` | copy blank values, or keep the job's own `REPOACH_BUDGET_ENV_ONLY` |
+| `tests/unit/test_budget_guard.py::test_request_prompt_tokens_counts_system_messages_and_tools` | D2 (0.9): adding a system, a message or a tool raises the estimate; the estimate is ≥ the gateway's `get_token_count` on a request built from a fixture file | drop `tools` (or `system`) from the counted parts |
+| `tests/unit/test_budget_guard.py::test_request_max_tokens_falls_back_to_the_default` | the request's `max_tokens`, else the default when it is None or absent | return the default always |
+| `tests/unit/test_budget_guard.py::test_estimator_name_states_the_shipped_rule` | `ESTIMATOR_NAME == "ceil(chars / 3.2)"`; 0 → 0, 32 → 10, 33 → 11, -5 → 0 | round down, or change 3.2 |
+| `tests/unit/test_budget_guard.py::test_the_estimator_rule_has_one_home` | G8: `"/ 3.2"` appears in `providers/budget.py` alone across `src/repoach/**/*.py` | a second copy of the rule in `budget_gate.py` |
+| `tests/unit/test_budget_guard.py::test_record_upper_bound_takes_the_reported_counts_over_the_bound` | D11: a reported prompt count replaces the estimate, a reported output above `max_tokens` is kept, `price_source` ends `upper bound, call incomplete` | always take the estimate, or cap the output at `max_tokens` |
+| `tests/unit/test_budget_guard.py::test_failed_call_is_billed_by_status` | D11: None → billed; 400, 401, 404, 429, 499 → not; 500, 529 → billed; 422 with `output_cap_exceeded` → billed | bill every 4xx, or ignore `output_cap_exceeded` |
+| `tests/unit/test_budget_gate_dispatch.py::test_upstream_4xx_releases_hold_but_5xx_and_output_cap_record_upper_bound` | D11 on the walk: in-band 400/401/404/429 and a raised 400 → no row; in-band 500/529, a raised 503 and a reply past its cap → one upper-bound row; tokens then an in-band 400 → a row with the reported input; every case releases the hold | book an in-band 4xx at the upper bound (the `1081cd2` defect), or skip the release |
+| `tests/unit/test_budget_gate_dispatch.py::test_a_refused_status_from_the_real_transport_books_nothing` | D11 through the real `AnthropicMessagesTransport` against a loopback server answering 400: no row, the hold released | settle a peek with an upstream status through `finish` |
+| `tests/unit/test_budget_gate_dispatch.py::test_a_refused_budget_retry_books_only_the_first_call` | D11 on the budget retry: an empty billed first call, then a retry refused in-band with a 4xx: one row (the first call), no hold left | settle the retry's peek through `finish` |
+| `tests/unit/test_budget_gate_dispatch.py::test_the_budget_retry_reuses_the_provider_the_walk_resolved` | the retry dispatches on the provider the walk resolved: the provider getter is called once for the hop | resolve the provider again in the retry |
 
 ## Success conditions
 
@@ -457,6 +531,7 @@ flowchart TD
 - [ ] AC6 (2026-12-01): `pytest -q tests/unit/test_budget_window.py tests/unit/test_budget_gate_dispatch.py::test_a_messages_client_reads_the_monthly_window_in_the_headers "tests/unit/test_ci_review.py::TestInProcessProviders::test_a_metered_job_with_a_conflicting_period_is_refused_before_it_runs"` → green: month and year rollover, both default resolutions, both named refusals, the window in the refusal, the line, `repoach budget`, `doctor` and the headers. Today (0.4 tree): `test_month_rollover_resets_the_window` fails, since the window is `since` the first recorded day and never resets. `src/repoach/project/repoach.toml.template`, `repoach.toml`, the README budget rows, `ci_entry/variables.py` and the CI refusal sentence of `ci_entry/advisory.py` name `REPOACH_BUDGET_PERIOD`.
 - [ ] AC7 (0.7): `pytest -q "tests/unit/test_ci_review.py::TestInProcessProviders::test_the_checkout_budget_section_never_changes_the_ci_verdict" tests/unit/test_budget_window.py::test_env_only_ignores_the_checkout_budget_section` → green: the D10 rows of the Tests table. Today (0.6 tree, `ec8000c`): the first fails, since a checkout `[budget] usd = "500"` turns the `config_error` of an unset `REPOACH_BUDGET_USD` into a review (`advisory.py:726-731`).
 - [ ] AC8 (0.8): `pytest -q tests/unit/test_budget_gate_dispatch.py::test_a_turn_with_a_billed_failover_and_a_refused_hop_sums_the_cost_and_keeps_the_latest_budget tests/unit/test_budget_guard.py::test_direct_failed_call_billing_by_status tests/unit/test_budget_guard.py::test_a_direct_call_that_fails_after_it_was_sent_is_recorded_at_its_upper_bound tests/unit/test_budget_guard.py::test_a_direct_call_the_upstream_refused_is_not_recorded "tests/unit/test_ci_review.py::TestInProcessProviders::test_gateway_env_forwards_budget_vars_and_env_only"` → green. These characterise shipped behaviour: each is red under the mutation its Tests row names.
+- [ ] AC9 (0.9): `pytest -q tests/unit/test_budget_guard.py::test_request_prompt_tokens_counts_system_messages_and_tools tests/unit/test_budget_guard.py::test_request_max_tokens_falls_back_to_the_default tests/unit/test_budget_guard.py::test_estimator_name_states_the_shipped_rule tests/unit/test_budget_guard.py::test_the_estimator_rule_has_one_home tests/unit/test_budget_guard.py::test_record_upper_bound_takes_the_reported_counts_over_the_bound tests/unit/test_budget_guard.py::test_failed_call_is_billed_by_status tests/unit/test_budget_guard.py::test_direct_failed_call_billing_by_status tests/unit/test_budget_gate_dispatch.py::test_upstream_4xx_releases_hold_but_5xx_and_output_cap_record_upper_bound tests/unit/test_budget_gate_dispatch.py::test_a_refused_status_from_the_real_transport_books_nothing tests/unit/test_budget_gate_dispatch.py::test_a_refused_budget_retry_books_only_the_first_call tests/unit/test_budget_gate_dispatch.py::test_the_budget_retry_reuses_the_provider_the_walk_resolved` → green. Today (`1081cd2`): the in-band 400 case of the walk books an upper-bound row and the 402 case of the direct route books one too; `grep -rn "/ 3.2" src/repoach --include=*.py` also finds `llm_proxy/routing/budget_gate.py`.
 
 ## Open Questions
 - None. Decided by the owner on 2026-11-15:
