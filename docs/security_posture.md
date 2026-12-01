@@ -116,8 +116,10 @@ still answers 404):
 
 A direct push, a force-push or a deletion of either branch is refused by the
 forge, whatever the client does; `--no-verify` no longer reaches a protected
-branch. `main` has no required status check: a release pull request carries a
-`develop` head that already passed the required checks. The client-side hooks
+branch. The `main` ruleset enforces no status check: by convention a release
+pull request comes from `develop`, whose ruleset requires the checks above on
+the pull requests that land there, but nothing on `main` re-checks the head it
+merges. The client-side hooks
 stay as the fast first refusal.
 
 ## Scope notes
