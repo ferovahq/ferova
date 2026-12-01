@@ -48,7 +48,13 @@ from pydantic import BaseModel, ConfigDict
 
 from ..core.logging import get_logger
 from ..forge import ForgeError, WriteRefusal
-from ..project.config import ConfigError, ForgeName, load_project_config
+from ..project.config import (
+    BudgetSection,
+    ConfigError,
+    ForgeName,
+    budget_period_problem,
+    load_project_config,
+)
 from ..providers.errors import NO_PROVIDER_MESSAGE
 from ..providers.select import PRESETS, provider_credential_names, provider_needs_key
 from .context import (
@@ -61,6 +67,8 @@ from .context import (
 )
 from .gateway import GatewayHandle, GatewayStartError
 from .variables import (
+    BUDGET_PERIOD_VAR,
+    BUDGET_SINCE_VAR,
     BUDGET_USD_VAR,
     DIRECT_KEY_VARS,
     FORCE_VAR,
@@ -685,34 +693,42 @@ METERED_MODES: tuple[PlannedProviderMode, ...] = ("direct", "anthropic")
 
 BUDGET_UNSET_MESSAGE = (
     "REPOACH_BUDGET_USD unset for an anthropic chain: the metered budget defaults to 0 and "
-    "refuses every call, so the review would end ERROR -- set REPOACH_BUDGET_USD (USD) and "
-    "REPOACH_BUDGET_SINCE (YYYY-MM-DD) in the job"
+    "refuses every call, so the review would end ERROR -- set REPOACH_BUDGET_USD (USD) in the "
+    "job; the window is the calendar month (REPOACH_BUDGET_PERIOD=monthly) unless "
+    "REPOACH_BUDGET_SINCE (YYYY-MM-DD) is set"
 )
 
 
 def metered_budget_problem(plan: CiReviewPlan, env: Mapping[str, str]) -> str | None:
-    """Refuse, before anything runs, a metered job whose budget is unset or zero.
+    """Refuse, before anything runs, a metered job whose budget is unset, zero or windowless.
 
     The ``direct`` mode's loopback gateway and the ``anthropic`` mode's
     in-process provider admit every call against the budget; with none
     set every call is refused and the review ends ``ERROR`` after the job
     has spent its time. ``REPOACH_BUDGET_USD`` counts in both modes; the
-    ``anthropic`` mode also reads ``[budget].usd`` from the checkout's
+    ``anthropic`` mode also reads ``[budget]`` from the checkout's
     ``repoach.toml`` (the gateway runs from a temporary directory and
-    reads none).
+    reads none). A ``REPOACH_BUDGET_PERIOD`` and ``REPOACH_BUDGET_SINCE``
+    pair the guard refuses (``monthly`` with a first day, ``since``
+    without one; SP-ANTHROPIC-BUDGET-GUARD D9) is refused here too.
 
     Returns:
-        :data:`BUDGET_UNSET_MESSAGE` (or the invalid value named), None
-        when the budget is above zero or the mode is not metered.
+        :data:`BUDGET_UNSET_MESSAGE` (or the invalid value named), the
+        window refusal of :func:`~repoach.project.config.budget_period_problem`,
+        None when the budget is above zero with a window or the mode is
+        not metered.
     """
     if plan.provider_mode not in METERED_MODES:
         return None
-    raw = env_value(env, BUDGET_USD_VAR)
-    if raw is None and plan.provider_mode == "anthropic":
+    section: BudgetSection | None = None
+    if plan.provider_mode == "anthropic":
         try:
-            raw = load_project_config(Path.cwd()).budget.usd
+            section = load_project_config(Path.cwd()).budget
         except ConfigError as exc:
             return f"{BUDGET_UNSET_MESSAGE} ({exc})"
+    raw = env_value(env, BUDGET_USD_VAR)
+    if raw is None and section is not None:
+        raw = section.usd
     if raw is None:
         return BUDGET_UNSET_MESSAGE
     try:
@@ -721,7 +737,12 @@ def metered_budget_problem(plan: CiReviewPlan, env: Mapping[str, str]) -> str | 
         return f"{BUDGET_USD_VAR}={raw!r} is not an amount in USD -- {BUDGET_UNSET_MESSAGE}"
     if not amount.is_finite() or amount <= 0:
         return BUDGET_UNSET_MESSAGE
-    return None
+    period = env_value(env, BUDGET_PERIOD_VAR)
+    since = env_value(env, BUDGET_SINCE_VAR)
+    if section is not None:
+        period = period if period is not None else section.period
+        since = since if since is not None else section.since
+    return budget_period_problem(period.strip().lower() if period else None, since)
 
 
 def run_ci_review(

@@ -309,8 +309,10 @@ def test_a_call_recorded_and_released_during_a_judgement_is_still_counted(
         _spend(config, "0.60")
         in_flight.release()
 
-    def state_while_another_call_finishes(cfg: BudgetConfig) -> BudgetState:
-        stale = real_state(cfg)
+    def state_while_another_call_finishes(
+        cfg: BudgetConfig, *, on: date | None = None
+    ) -> BudgetState:
+        stale = real_state(cfg, on=on)
         if threading.get_ident() == judging and not raced.is_set():
             raced.set()
             other = threading.Thread(target=record_and_release)

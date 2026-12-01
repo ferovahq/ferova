@@ -23,6 +23,10 @@ The budget is configuration read once per process (D4,
 :func:`load_budget_config`): ``[budget]`` in ``repoach.toml`` or the
 ``REPOACH_BUDGET_*`` variables.  A budget of 0, the default, refuses
 every metered call: the owner states a budget before the key spends.
+The spend window is not cached with it (D9, :func:`budget_window`): a
+``monthly`` window is the calendar month of each call's UTC day, so a
+process that runs across 00:00 UTC on the 1st judges the next call
+against the new month alone.
 
 No key value, prefix included, ever reaches a log or an error
 (:func:`key_kind` names the kind, never the characters, D6).
@@ -30,6 +34,7 @@ No key value, prefix included, ever reaches a log or an error
 
 from __future__ import annotations
 
+import calendar
 import math
 import threading
 from datetime import UTC, date, datetime
@@ -38,7 +43,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 from sqlalchemy import (
     Column,
     Date,
@@ -59,7 +64,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from ..core.config import configured_env_value
 from ..core.logging import get_logger
 from ..core.sqlite_schema_init import ensure_schema_created
-from ..project.config import BudgetOnExhausted, ConfigError
+from ..project.config import (
+    BudgetOnExhausted,
+    BudgetPeriod,
+    ConfigError,
+    budget_period_problem,
+    resolve_budget_period,
+)
 from ..project.resolve import resolve_project_config
 from .errors import GatewayError, ProviderConfigError
 from .prices import price_call, price_row
@@ -134,7 +145,10 @@ class BudgetConfig(BaseModel):
 
     Attributes:
         budget_usd: The budget in USD; 0 refuses every metered call.
-        since: The first day counted.
+        period: The spend window (D9): ``monthly``, the calendar month of
+            the call's UTC day, or ``since``, every day from ``since``.
+            Unset, it is ``since`` when ``since`` is given, else ``monthly``.
+        since: The first day counted under ``since``; None under ``monthly``.
         warn_ratio: The share of the budget past which lines say ``WARN``.
         on_exhausted: ``next_hop`` (a refused hop falls to the next one,
             named) or ``refuse`` (the chain ends there).
@@ -144,10 +158,25 @@ class BudgetConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     budget_usd: Decimal = Decimal(0)
-    since: date
+    period: BudgetPeriod
+    since: date | None = None
     warn_ratio: float = DEFAULT_WARN_RATIO
     on_exhausted: BudgetOnExhausted = "next_hop"
     db_path: Path
+
+    @model_validator(mode="before")
+    @classmethod
+    def _resolve_period(cls, data: Any) -> Any:
+        """Resolve an unset period from ``since`` and refuse a pair D9 refuses.
+
+        Raises:
+            ValueError: ``monthly`` with a ``since``, or ``since`` without one.
+        """
+        if not isinstance(data, dict):
+            return data
+        since = data.get("since")
+        since_text = since.isoformat() if isinstance(since, date) else since
+        return {**data, "period": resolve_budget_period(data.get("period"), since_text)}
 
 
 class SpendRow(BaseModel):
@@ -184,10 +213,12 @@ class BudgetState(BaseModel):
     """The running total against the budget.
 
     Attributes:
-        spent_usd: Sum of ``anthropic_spend.cost_usd`` since ``since``.
+        spent_usd: Sum of ``anthropic_spend.cost_usd`` over the window.
         budget_usd: The budget.
-        since: The first day counted.
+        since: The window's first day.
         ratio: ``spent / budget``; 1.0 when the budget is 0.
+        period: The window's period (D9).
+        until: The window's last day under ``monthly``; None under ``since``.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -196,6 +227,8 @@ class BudgetState(BaseModel):
     budget_usd: Decimal
     since: date
     ratio: float
+    period: BudgetPeriod = "since"
+    until: date | None = None
 
 
 class BudgetRefusedError(GatewayError):
@@ -272,17 +305,30 @@ def _engine(db_path: Path) -> Any:
     return engine
 
 
-def _first_day(db_path: Path) -> date | None:
-    """The day of the first recorded call, None when the table is empty or unreadable."""
-    if not db_path.exists():
-        return None
-    try:
-        with _engine(db_path).connect() as conn:
-            first = conn.execute(select(func.min(anthropic_spend.c.day))).scalar()
-    except (OSError, SQLAlchemyError) as exc:
-        _log.warning("budget_first_day_unreadable", db_path=str(db_path), exc=type(exc).__name__)
-        return None
-    return first if isinstance(first, date) else None
+def budget_window(config: BudgetConfig, on: date) -> tuple[date, date | None]:
+    """Return the first and last day of the window holding ``on`` (D9).
+
+    Args:
+        config: The budget.
+        on: The UTC day of the call or the read.
+
+    Returns:
+        ``(1st, last day)`` of ``on``'s calendar month under ``monthly``;
+        ``(since, None)`` under ``since``.
+    """
+    if config.period == "monthly":
+        last = calendar.monthrange(on.year, on.month)[1]
+        return on.replace(day=1), on.replace(day=last)
+    if config.since is None:
+        raise ProviderConfigError(str(budget_period_problem("since", None)))
+    return config.since, None
+
+
+def window_label(state: BudgetState) -> str:
+    """``window 2026-12-01..2026-12-31 (monthly)``, or ``since 2026-11-15`` under ``since`` (D7)."""
+    if state.period == "monthly" and state.until is not None:
+        return f"window {state.since.isoformat()}..{state.until.isoformat()} (monthly)"
+    return f"since {state.since.isoformat()}"
 
 
 @lru_cache(maxsize=8)
@@ -295,26 +341,28 @@ def load_budget_config(root: Path, default_db_path: Path) -> BudgetConfig:
             is unset (the gateway's state database, or the review ledger).
 
     Returns:
-        The configuration; ``since`` defaults to the day of the first
-        recorded call, else today.
+        The configuration; its period resolved as D9 says (``since`` when
+        a first day is set and no period is, else ``monthly``).
 
     Raises:
         ProviderConfigError: ``repoach.toml`` or a ``REPOACH_BUDGET_*``
-            value is invalid.
+            value is invalid, or the period and ``since`` conflict
+            (:func:`~repoach.project.config.budget_period_problem`).
     """
     try:
         section = resolve_project_config(root).config.budget
     except ConfigError as exc:
         raise ProviderConfigError(f"budget configuration invalid: {exc}") from exc
+    try:
+        period = resolve_budget_period(section.period, section.since)
+    except ValueError as exc:
+        raise ProviderConfigError(f"budget configuration invalid: {exc}") from exc
     pinned = configured_env_value((BUDGET_DB_PATH_VAR,), root)
     db_path = Path(pinned).expanduser() if pinned else default_db_path
-    if section.since is not None:
-        since = date.fromisoformat(section.since)
-    else:
-        since = _first_day(db_path) or datetime.now(UTC).date()
     return BudgetConfig(
         budget_usd=Decimal(section.usd),
-        since=since,
+        period=period,
+        since=date.fromisoformat(section.since) if section.since is not None else None,
         warn_ratio=float(section.warn_ratio),
         on_exhausted=section.on_exhausted,
         db_path=db_path,
@@ -355,23 +403,41 @@ def estimate_call_usd(
     ) / Decimal(1_000_000)
 
 
-def budget_state(config: BudgetConfig) -> BudgetState:
-    """Return the running total since ``config.since``.
+def budget_state(config: BudgetConfig, *, on: date | None = None) -> BudgetState:
+    """Return the running total over the window holding ``on`` (:func:`budget_window`).
 
     A database that does not exist yet holds no spend; it is not created
     by a read, so ``repoach doctor`` and ``/health`` leave no file behind.
 
+    Args:
+        config: The budget.
+        on: The UTC day whose window is summed; today (UTC) when None.
+
     Raises:
         BudgetLedgerUnwritableError: The table cannot be read.
     """
+    first, last = budget_window(config, on or datetime.now(UTC).date())
     if not config.db_path.exists():
         spent: object = 0
     else:
-        spent = _sum_since(config)
+        spent = _sum_window(config, first, last)
     spent_usd = Decimal(str(spent or 0))
     budget = config.budget_usd
     ratio = float(spent_usd / budget) if budget > 0 else 1.0
-    return BudgetState(spent_usd=spent_usd, budget_usd=budget, since=config.since, ratio=ratio)
+    return BudgetState(
+        spent_usd=spent_usd,
+        budget_usd=budget,
+        since=first,
+        ratio=ratio,
+        period=config.period,
+        until=last,
+    )
+
+
+def _in_window(first: date, last: date | None) -> Any:
+    """The ``anthropic_spend.day`` clause of a window."""
+    clause = anthropic_spend.c.day >= first
+    return clause if last is None else clause & (anthropic_spend.c.day <= last)
 
 
 def _require_writable(config: BudgetConfig) -> None:
@@ -389,8 +455,8 @@ def _require_writable(config: BudgetConfig) -> None:
         ) from exc
 
 
-def _sum_since(config: BudgetConfig) -> object:
-    """Sum ``cost_usd`` since ``config.since`` in an existing database.
+def _sum_window(config: BudgetConfig, first: date, last: date | None) -> object:
+    """Sum ``cost_usd`` over the days ``first`` to ``last`` (open when None) in an existing database.
 
     Raises:
         BudgetLedgerUnwritableError: The table cannot be read.
@@ -399,7 +465,7 @@ def _sum_since(config: BudgetConfig) -> object:
         with _engine(config.db_path).connect() as conn:
             return conn.execute(
                 select(func.coalesce(func.sum(anthropic_spend.c.cost_usd), 0)).where(
-                    anthropic_spend.c.day >= config.since
+                    _in_window(first, last)
                 )
             ).scalar()
     except (OSError, SQLAlchemyError) as exc:
@@ -410,11 +476,15 @@ def _sum_since(config: BudgetConfig) -> object:
 
 
 def exhausted_sentence(state: BudgetState) -> str:
-    """``budget exhausted: <spent> of <budget> USD since <date>`` (format:budget-refusal-line)."""
-    return (
-        f"budget exhausted: {_usd(state.spent_usd)} of {_usd(state.budget_usd)} USD "
-        f"since {state.since.isoformat()}"
-    )
+    """``budget exhausted: <spent> of <budget> USD since <date>`` (format:budget-refusal-line).
+
+    Under ``monthly`` the window replaces ``since``: ``budget exhausted:
+    <spent> of <budget> USD, window 2026-12-01..2026-12-31 (monthly)``.
+    """
+    head = f"budget exhausted: {_usd(state.spent_usd)} of {_usd(state.budget_usd)} USD"
+    if state.period == "monthly":
+        return f"{head}, {window_label(state)}"
+    return f"{head} {window_label(state)}"
 
 
 def refusal_head(error: BudgetRefusedError) -> str:
@@ -498,7 +568,7 @@ def _judge(
         raise
     with _PENDING_LOCK:
         try:
-            state = budget_state(config)
+            state = budget_state(config, on=on)
         except BudgetRefusedError as exc:
             _log.warning("budget_refused", reason=exc.reason, model=model, message=str(exc)[:300])
             raise
@@ -518,7 +588,7 @@ def _judge(
             spent_usd=_usd(state.spent_usd),
             held_usd=_usd(held),
             budget_usd=_usd(state.budget_usd),
-            since=state.since.isoformat(),
+            window=window_label(state),
             estimate_usd=_usd(estimate),
         )
         raise BudgetExhaustedError(message, state=state)
@@ -542,7 +612,7 @@ def admit(
         model: The model id as sent.
         prompt_tokens: The prompt's token count (or its estimate).
         max_tokens: The request's output cap.
-        on: The day of the call.
+        on: The UTC day of the call; it picks the window (D9).
 
     Returns:
         The running total before the call, when it is admitted.
@@ -665,7 +735,7 @@ def record_spend(config: BudgetConfig, row: SpendRow) -> BudgetState:
         raise BudgetLedgerUnwritableError(
             f"budget ledger unwritable at {config.db_path}: {type(exc).__name__}"
         ) from exc
-    state = budget_state(config)
+    state = budget_state(config, on=row.day)
     _log.info(
         "budget_recorded",
         model=row.model,
@@ -680,48 +750,68 @@ def record_spend(config: BudgetConfig, row: SpendRow) -> BudgetState:
 
 
 def render_budget_line(state: BudgetState, *, warn_ratio: float = DEFAULT_WARN_RATIO) -> str:
-    """``spent 41.20 / 108.00 USD, 38 %, since 2026-11-15``, prefixed ``WARN`` past ``warn_ratio``."""
+    """``spent 41.20 / 108.00 USD, 38 %, since 2026-11-15``, prefixed ``WARN`` past ``warn_ratio``.
+
+    Under ``monthly`` the window replaces ``since``: ``…, 38 %, window
+    2026-12-01..2026-12-31 (monthly)`` (D7).
+    """
     percent = int(Decimal(str(state.ratio * 100)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
     line = (
         f"spent {_usd(state.spent_usd)} / {_usd(state.budget_usd)} USD, {percent} %, "
-        f"since {state.since.isoformat()}"
+        f"{window_label(state)}"
     )
     return f"WARN {line}" if state.ratio >= warn_ratio else line
 
 
 def state_json(state: BudgetState) -> dict[str, object]:
-    """The ``BudgetState`` as JSON: amounts as two-decimal strings, the date in ISO form."""
+    """The ``BudgetState`` as JSON: amounts as two-decimal strings, the dates in ISO form."""
     return {
         "spent_usd": _usd(state.spent_usd),
         "budget_usd": _usd(state.budget_usd),
         "since": state.since.isoformat(),
         "ratio": round(state.ratio, 4),
+        "period": state.period,
+        "until": state.until.isoformat() if state.until is not None else None,
     }
 
 
 def state_from_json(data: dict[str, Any]) -> BudgetState:
-    """Read back :func:`state_json` (the gateway sends it to the review process)."""
+    """Read back :func:`state_json` (the gateway sends it to the review process).
+
+    A document without ``period`` (a gateway older than D9) reads as ``since``.
+    """
+    until = data.get("until")
     return BudgetState(
         spent_usd=Decimal(str(data["spent_usd"])),
         budget_usd=Decimal(str(data["budget_usd"])),
         since=date.fromisoformat(str(data["since"])),
         ratio=float(data["ratio"]),
+        period=data.get("period") or "since",
+        until=date.fromisoformat(str(until)) if until else None,
     )
 
 
-def recent_spend(config: BudgetConfig, *, limit: int = 10) -> list[SpendRow]:
-    """Return the last ``limit`` metered calls since ``config.since``, newest first.
+def recent_spend(
+    config: BudgetConfig, *, limit: int = 10, on: date | None = None
+) -> list[SpendRow]:
+    """Return the last ``limit`` metered calls of the window holding ``on``, newest first.
+
+    Args:
+        config: The budget.
+        limit: The number of calls returned at most.
+        on: The UTC day whose window is read; today (UTC) when None.
 
     Raises:
         BudgetLedgerUnwritableError: The table cannot be read.
     """
     if not config.db_path.exists():
         return []
+    first, last = budget_window(config, on or datetime.now(UTC).date())
     try:
         with _engine(config.db_path).connect() as conn:
             rows = conn.execute(
                 select(anthropic_spend)
-                .where(anthropic_spend.c.day >= config.since)
+                .where(_in_window(first, last))
                 .order_by(anthropic_spend.c.id.desc())
                 .limit(limit)
             ).mappings()

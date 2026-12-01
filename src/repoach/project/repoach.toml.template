@@ -69,11 +69,15 @@ schema = 1
 [budget]
 # The metered Anthropic spend (the anthropic kind, the gateway's anthropic/
 # hops): every call is priced before it is sent and refused by name past the
-# budget. REPOACH_BUDGET_USD, REPOACH_BUDGET_SINCE, REPOACH_BUDGET_WARN_RATIO
-# and REPOACH_BUDGET_ON_EXHAUSTED override these. Budget in USD; 0 refuses
-# every metered call.
+# budget. REPOACH_BUDGET_USD, REPOACH_BUDGET_PERIOD, REPOACH_BUDGET_SINCE,
+# REPOACH_BUDGET_WARN_RATIO and REPOACH_BUDGET_ON_EXHAUSTED override these.
+# Budget in USD; 0 refuses every metered call.
 # usd = 0
-# First day counted (YYYY-MM-DD); unset means the day of the first metered call.
+# The spend window. monthly: from 00:00 UTC on the 1st of the current month,
+# reset each month; since: every day from `since`. Unset: since when `since`
+# is set, else monthly. monthly beside `since` is refused by name.
+# period = "monthly"
+# First day counted under period = "since" (YYYY-MM-DD).
 # since = 2026-11-15
 # Share of the budget past which the budget line says WARN.
 # warn_ratio = 0.8

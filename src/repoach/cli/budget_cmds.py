@@ -3,7 +3,8 @@
 Reads ``anthropic_spend`` where the key spends: the database the gateway
 and the CLI share (``REPOACH_DB_PATH`` or the per-project default), or
 the file ``REPOACH_BUDGET_DB_PATH`` pins.  Prints the budget line
-(``spent 41.20 / 108.00 USD, 38 %, since 2026-11-15``), what
+(``spent 41.20 / 108.00 USD, 38 %, window 2026-12-01..2026-12-31
+(monthly)``, or ``since 2026-11-15`` under the ``since`` period), what
 ``[budget].on_exhausted`` does, the day's total and the last ten calls.
 """
 
@@ -37,17 +38,21 @@ _CENT = Decimal("0.01")
 def budget(
     as_json: bool = typer.Option(False, "--json", help="Print the budget as one JSON document."),
 ) -> None:
-    """Print the metered spend since the budget's first day, the day's total and the last calls.
+    """Print the metered spend of the budget's window, the day's total and the last calls.
+
+    The ``budget:`` line names the window (``window 2026-12-01..2026-12-31
+    (monthly)``, or ``since <date>``); ``--json`` carries ``period``,
+    ``since`` and ``until``.
 
     Exit codes: 0 printed, 2 the budget configuration or its table
     cannot be read.
     """
     try:
         config = load_budget_config(project_root(), Path(get_settings().db_path))
-        state = budget_state(config)
         today = datetime.now(UTC).date()
+        state = budget_state(config, on=today)
         today_usd = day_spend(config, today)
-        rows = recent_spend(config, limit=RECENT_CALLS)
+        rows = recent_spend(config, limit=RECENT_CALLS, on=today)
     except (BudgetRefusedError, ProviderConfigError) as exc:
         typer.echo(f"repoach: {exc}", err=True)
         raise typer.Exit(code=2) from exc

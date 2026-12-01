@@ -9,10 +9,11 @@ a review.  No network, no key, no spend.
 from __future__ import annotations
 
 import asyncio
+import calendar
 import json
 import re
 from collections.abc import AsyncIterator, Iterator
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -500,6 +501,26 @@ def test_a_messages_client_reads_the_budget_line_when_the_hop_is_admitted(
     assert response.headers["x-repoach-budget"].startswith("spent 0.00 / 100.00 USD")
     assert "x-repoach-budget-refusal" not in response.headers
     assert "metered answer" in response.text
+
+
+def test_a_messages_client_reads_the_monthly_window_in_the_headers(
+    gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("REPOACH_BUDGET_SINCE")
+    monkeypatch.setenv("REPOACH_BUDGET_USD", "100")
+    today = datetime.now(UTC).date()
+    last = calendar.monthrange(today.year, today.month)[1]
+    window = f"window {today.replace(day=1).isoformat()}..{today.replace(day=last).isoformat()}"
+    admitted = _messages(gateway)
+    assert (
+        admitted.headers["x-repoach-budget"] == f"spent 0.00 / 100.00 USD, 0 %, {window} (monthly)"
+    )
+    reset_budget_process_state()
+    monkeypatch.setenv("REPOACH_BUDGET_USD", "0.001")
+    refused = _messages(gateway)
+    assert refused.headers["x-repoach-budget-note"].startswith(
+        f"budget exhausted: 0.01 of 0.00 USD, {window} (monthly); next hop: claude_code/opus"
+    )
 
 
 def test_refuse_names_the_end_of_the_chain_in_the_headers(

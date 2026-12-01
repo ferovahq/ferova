@@ -53,6 +53,7 @@ ENV_NAMES: dict[str, tuple[str, ...]] = {
     "provider.base_url": ("REPOACH_OPENAI_BASE_URL",),
     "provider.transport_retry_window_s": ("REPOACH_TRANSPORT_RETRY_WINDOW_S",),
     "budget.usd": ("REPOACH_BUDGET_USD",),
+    "budget.period": ("REPOACH_BUDGET_PERIOD",),
     "budget.since": ("REPOACH_BUDGET_SINCE",),
     "budget.warn_ratio": ("REPOACH_BUDGET_WARN_RATIO",),
     "budget.on_exhausted": ("REPOACH_BUDGET_ON_EXHAUSTED",),

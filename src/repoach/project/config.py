@@ -345,6 +345,55 @@ class ProviderSection(_Section):
 BudgetOnExhausted = Literal["next_hop", "refuse"]
 """What a chain does when its metered hop is refused (SP-ANTHROPIC-BUDGET-GUARD D3)."""
 
+BudgetPeriod = Literal["monthly", "since"]
+"""The spend window: the calendar month (UTC), or every day from ``since`` (SP-ANTHROPIC-BUDGET-GUARD D9)."""
+
+BUDGET_PERIOD_VAR = "REPOACH_BUDGET_PERIOD"
+BUDGET_SINCE_VAR = "REPOACH_BUDGET_SINCE"
+
+
+def budget_period_problem(period: str | None, since: str | None) -> str | None:
+    """Name a window setting the guard refuses, None when the pair resolves (D9).
+
+    ``monthly`` starts on the 1st of each month, so an explicit first day
+    beside it is ambiguous; ``since`` has no window without its first
+    day.  Neither is resolved by picking one: the caller refuses with the
+    sentence.
+
+    Args:
+        period: ``[budget].period`` as resolved (env first), None when unset.
+        since: ``[budget].since`` as resolved (env first), None when unset.
+
+    Returns:
+        The refusal sentence, or None.
+    """
+    if period == "monthly" and since is not None:
+        return (
+            f"budget period conflict: {BUDGET_PERIOD_VAR}=monthly with "
+            f"{BUDGET_SINCE_VAR}={since} -- the monthly window starts on the 1st of each "
+            f"month; unset {BUDGET_SINCE_VAR} ([budget].since) or set {BUDGET_PERIOD_VAR}=since"
+        )
+    if period == "since" and since is None:
+        return (
+            f"budget period since needs a first day: set {BUDGET_SINCE_VAR} "
+            f"([budget].since, YYYY-MM-DD) or {BUDGET_PERIOD_VAR}=monthly"
+        )
+    return None
+
+
+def resolve_budget_period(period: str | None, since: str | None) -> BudgetPeriod:
+    """Return the window period: the one set, else ``since`` when a first day is set, else ``monthly`` (D9).
+
+    Raises:
+        ValueError: :func:`budget_period_problem` names the pair.
+    """
+    problem = budget_period_problem(period, since)
+    if problem is not None:
+        raise ValueError(problem)
+    if period == "monthly" or period == "since":
+        return period
+    return "since" if since is not None else "monthly"
+
 
 class BudgetSection(_Section):
     """``[budget]``: the metered Anthropic spend the guard admits (SP-ANTHROPIC-BUDGET-GUARD D4).
@@ -353,8 +402,10 @@ class BudgetSection(_Section):
     variable gives, normalised, so ``repoach doctor`` prints it as
     written; :func:`repoach.providers.budget.load_budget_config` turns it
     into numbers and a date.  ``usd`` is the budget in USD (``0``, the
-    default, refuses every metered call); ``since`` the first day counted
-    (ISO date; unset means the day of the first recorded call);
+    default, refuses every metered call); ``period`` the spend window,
+    ``monthly`` (the calendar month, UTC) or ``since`` (unset: ``since``
+    when ``since`` is set, else ``monthly``; D9); ``since`` the first day
+    counted under ``since`` (ISO date; refused beside ``monthly``);
     ``warn_ratio`` the share of the budget past which every budget line
     is prefixed ``WARN``; ``on_exhausted`` whether a refused metered hop
     falls to the next hop of its chain (``next_hop``, the owner's
@@ -362,9 +413,21 @@ class BudgetSection(_Section):
     """
 
     usd: str = "0"
+    period: BudgetPeriod | None = None
     since: str | None = None
     warn_ratio: str = "0.8"
     on_exhausted: BudgetOnExhausted = "next_hop"
+
+    @field_validator("period", mode="before")
+    @classmethod
+    def _period_is_a_name(cls, value: object) -> object:
+        """Read an empty value as unset and a name case-insensitively."""
+        if value is None:
+            return None
+        if isinstance(value, str):
+            name = value.strip().lower()
+            return name or None
+        return value
 
     @field_validator("usd", mode="before")
     @classmethod

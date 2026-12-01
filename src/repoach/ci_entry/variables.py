@@ -22,19 +22,24 @@ GATEWAY_TOKEN_VAR = "REPOACH_ANTHROPIC_AUTH_TOKEN"
 """Gateway mode: the gateway's shared secret."""
 
 DIRECT_KEY_VARS: tuple[str, ...] = ("REPOACH_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY")
+"""The Anthropic key: read in-process in ``anthropic`` mode, else handed to a loopback gateway."""
 
 BUDGET_USD_VAR = "REPOACH_BUDGET_USD"
 
+BUDGET_PERIOD_VAR = "REPOACH_BUDGET_PERIOD"
+
+BUDGET_SINCE_VAR = "REPOACH_BUDGET_SINCE"
+
 BUDGET_VARS: tuple[str, ...] = (
     BUDGET_USD_VAR,
-    "REPOACH_BUDGET_SINCE",
+    BUDGET_PERIOD_VAR,
+    BUDGET_SINCE_VAR,
     "REPOACH_BUDGET_WARN_RATIO",
     "REPOACH_BUDGET_ON_EXHAUSTED",
     "REPOACH_BUDGET_DB_PATH",
     "REPOACH_ANTHROPIC_WORKSPACE_ID",
 )
 """The metered-budget settings (SP-ANTHROPIC-BUDGET-GUARD) a loopback gateway receives with the key."""
-"""The Anthropic key: read in-process in ``anthropic`` mode, else handed to a loopback gateway."""
 
 PROVIDER_VAR = "REPOACH_PROVIDER"
 """A provider kind or preset (``claude_code``, ``anthropic``, ``ollama``, ``gemini``…): the review calls the model itself (SP-UNIVERSAL-PROVIDERS)."""

@@ -56,9 +56,11 @@ kind = "gateway"
 # REPOACH_BUDGET_* variables outrank it; a budget of 0 refuses every
 # metered call.
 # [budget]
-# Budget in USD, counted once from `since` (100 EUR of credits, 2026-11-15).
+# Budget in USD per calendar month (100 EUR a month, owner decision
+# 2026-12-01); the window resets at 00:00 UTC on the 1st. Set `since`
+# (and period = "since") instead for one budget counted from a fixed day.
 # usd = 108
-# since = 2026-11-15
+# period = "monthly"
 # Share of the budget past which the budget line says WARN.
 # warn_ratio = 0.8
 # next_hop: a refused metered hop falls to the chain's next hop, named;

@@ -93,13 +93,14 @@ from ..review.merge_wait import (
 )
 
 DOCTOR_BINARIES: tuple[str, ...] = ("git", "gh", "glab", "claude")
+"""External executables whose presence ``doctor`` reports."""
 
 _NONE_NOTES: dict[str, str] = {
     "auto_merge.required_checks": "not declared: the CI workflow's job names",
-    "budget.since": "not declared: the day of the first metered call",
+    "budget.period": "not declared: since when budget.since is set, else monthly",
+    "budget.since": "not declared: the window is the calendar month (UTC)",
 }
 """What an undeclared key means, when it is not an undeclared command."""
-"""External executables whose presence ``doctor`` reports."""
 
 GATEWAY_SECRET_NAME = "REPOACH_ANTHROPIC_AUTH_TOKEN"
 GATEWAY_URL_NAME = "REPOACH_LLM_PROXY_BASE_URL"

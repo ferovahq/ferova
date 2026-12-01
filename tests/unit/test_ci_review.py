@@ -688,6 +688,29 @@ class TestInProcessProviders:
         assert "REPOACH_BUDGET_USD unset for an anthropic chain" in report.reason
         assert fake.review_envs == [] and fake.gateway_envs == []
 
+    @pytest.mark.parametrize("provider", [None, "anthropic"])
+    def test_a_metered_job_with_a_conflicting_period_is_refused_before_it_runs(
+        self, provider: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """SP-ANTHROPIC-BUDGET-GUARD D9: monthly beside an explicit first day is refused by name."""
+        monkeypatch.chdir(tmp_path)
+        env = {
+            **GITLAB_ENV,
+            "REPOACH_ANTHROPIC_API_KEY": "sk-ant-secret",
+            "REPOACH_BUDGET_USD": "108",
+            "REPOACH_BUDGET_PERIOD": "monthly",
+            "REPOACH_BUDGET_SINCE": "2026-11-15",
+        }
+        if provider is not None:
+            env["REPOACH_PROVIDER"] = provider
+        fake = FakeRun()
+        report = _run(env, fake)
+        assert report.outcome == Outcome.CONFIG_ERROR
+        assert "budget period conflict" in report.reason
+        assert fake.review_envs == [] and fake.gateway_envs == []
+        del env["REPOACH_BUDGET_PERIOD"]
+        assert _run(env, FakeRun()).outcome == Outcome.REVIEWED
+
     def test_the_budget_reaches_the_loopback_gateway(self) -> None:
         env = {**GITLAB_ENV, **DIRECT_VARS, "REPOACH_BUDGET_SINCE": "2026-11-15"}
         child = gateway_env(env, port=9999, auth_token="per-job")
