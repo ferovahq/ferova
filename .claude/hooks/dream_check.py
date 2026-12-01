@@ -69,11 +69,14 @@ def main():
 
     Resolves the project's memory + sessions dirs, applies the
     24h-and-5-sessions threshold, and prints :data:`DREAM_REMINDER`
-    when both hold. Returns silently (no output) otherwise, and never
+    when both hold and the global ``/dream`` command is installed.
+    Returns silently (no output) otherwise, and never
     raises — a SessionStart hook must not block session start.
     """
     memory_dir, sessions_dir = _resolve_paths()
     if not memory_dir or not sessions_dir:
+        return
+    if not (Path.home() / ".claude" / "commands" / "dream.md").is_file():
         return
 
     state_path = memory_dir / ".dream_state.json"

@@ -57,8 +57,14 @@ def test_reminder_points_at_the_global_dream_procedure() -> None:
     assert not _PROJECT_COMMAND.exists()
 
 
-def _run_main(home: Path, *, sessions: int, state: str | None) -> subprocess.CompletedProcess[str]:
+def _run_main(
+    home: Path, *, sessions: int, state: str | None, command: bool = True
+) -> subprocess.CompletedProcess[str]:
     """Run the hook subprocess against a fabricated HOME + project slug."""
+    if command:
+        commands = home / ".claude" / "commands"
+        commands.mkdir(parents=True)
+        (commands / "dream.md").write_text("# dream\n", encoding="utf-8")
     memory = home / ".claude" / "projects" / "-fake-proj" / "memory"
     memory.mkdir(parents=True)
     if state is not None:
@@ -81,6 +87,13 @@ def test_main_emits_reminder_when_due(tmp_path: Path) -> None:
     assert result.returncode == 0
     assert "[dream-mode]" in result.stdout
     assert "/dream" in result.stdout
+
+
+def test_main_stays_silent_without_the_global_dream_command(tmp_path: Path) -> None:
+    """A clone whose HOME lacks ~/.claude/commands/dream.md gets no dangling reminder."""
+    result = _run_main(tmp_path, sessions=6, state=None, command=False)
+    assert result.returncode == 0
+    assert result.stdout == ""
 
 
 def test_main_stays_silent_after_a_recent_dream(tmp_path: Path) -> None:
