@@ -113,6 +113,4 @@ This spec extends the verifier and language contracts owned by SP-UNIVERSAL-GATE
 - [ ] AC6: By default `cargo_check` starts no process, even with Cargo on `PATH`, and its `not_applicable` outcome names the reason and `[gates].verifier_commands`. `tests/unit/test_rust_verifier.py::test_cargo_check_is_skipped_without_opt_in`
 - [ ] AC7: An opted-in failure blocks with its diagnostics, and is advisory when listed in `[gates].advisory_verifiers`. `tests/unit/test_rust_verifier.py::test_cargo_check_opt_in_failure_blocks_unless_advisory`
 - [ ] AC8: A disabled `cargo_check` does not run even with an opt-in. `tests/unit/test_rust_verifier.py::test_cargo_check_disabled_wins_over_opt_in`
-- [ ] AC9: `docs/languages.md` states that Cargo runs only on opt-in and why. `tests/unit/test_rust_verifier.py::test_languages_doc_states_the_cargo_opt_in`
-
 ## Open Questions

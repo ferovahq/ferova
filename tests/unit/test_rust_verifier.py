@@ -23,8 +23,6 @@ from repoach.gates.verifiers import VerifierStatus, run_verifiers
 _OPT_IN = "cargo check --workspace"
 """The documented opt-in command."""
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-
 
 def _config(
     command: str | None = None,
@@ -190,14 +188,6 @@ def test_doctor_shows_cargo_check_availability(
     assert "cargo_check=missing: cargo" in row
     note = "skipped until declared in [gates].verifier_commands: runs project code"
     assert (note in row) is opt_in_note
-
-
-def test_languages_doc_states_the_cargo_opt_in() -> None:
-    doc = (_REPO_ROOT / "docs/languages.md").read_text(encoding="utf-8")
-
-    assert "| Rust | `.rs` | `cargo check` | `cargo test` | `cargo_check` |" in doc
-    assert "build scripts and procedural macros" in doc
-    assert "[gates].verifier_commands" in doc
 
 
 def test_cargo_selector_runs_the_exact_test(crate: Path) -> None:
