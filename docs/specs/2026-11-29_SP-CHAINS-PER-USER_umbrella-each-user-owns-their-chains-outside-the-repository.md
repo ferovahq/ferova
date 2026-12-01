@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-PER-USER
 title: Umbrella — each user owns their capability chains in a file outside the repository
-version: "0.22"
+version: "0.23"
 status: proposed
 author: jfaye
 created: 2026-11-29
@@ -25,6 +25,9 @@ constraints: {}
 ---
 
 # Umbrella — each user owns their capability chains in a file outside the repository
+
+Amendment (0.23, 2026-12-01, review findings): the S3c bullet of the
+delivery slices says it follows S3b.
 
 Amendment (0.22, 2026-12-01, review findings): S3c depends on S3b, its
 previous slice in the delivery order.
@@ -1003,8 +1006,9 @@ carries exactly the selectors of the slice it implements.
 - S3c — the legacy path (D7) and the `doctor` lines (D8):
   `legacy_chains_file`, the deprecation line, `migrate_chains` in
   `migrate-config`, tested while `chains.env` is still tracked, and
-  `doctor`. It follows S3d, whose `--role` it needs. Its PR body tells users to run
-  `repoach migrate-config` before pulling S4.
+  `doctor`. It follows S3b, the previous slice, and needs S3d's `--role`.
+  Its PR body tells users to run `repoach migrate-config` before pulling
+  S4.
 - S4 — `git rm chains.env`, `/chains.env` in `.gitignore`, the root
   `chains.env` entry out of `.github/affected-jobs.toml` (F12), Coder jail
   (D10), `test_routing_*` re-targets (over the template and the two CI
