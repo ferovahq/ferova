@@ -1,7 +1,7 @@
 ---
 id: SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR
 title: The release pull request's CI reaches real job execution without an approval click; its head is pushed by a configured member-class identity
-version: 0.4
+version: 0.5
 status: approved
 author: agent
 created: 2026-11-17
@@ -24,6 +24,8 @@ constraints:
 Amendment (0.3, 2026-11-18): personal strings replaced by placeholders (SP-SCRUB-PERSONAL-DATA-AT-HEAD D2); the fixture oracle is the class lint (D6).
 
 Amendment (0.4, 2026-12-01): the member-class identity amendment the owner approved on 2026-11-17, drafted as 0.3 (the `0.3` labels below), is merged with the 0.3 above; its personal strings are replaced by the same placeholders. F1 and D1 now quote the empty-list fallback `'[]'` that `ci.yml` and `shellcheck.yml` carry since #316, so an unset `REPOACH_ALLOWED_ACTORS` admits no actor rather than a named handle. The title, Intent, D4, End state, Hard part and Open Questions no longer limit the identity's admission to the release pull request: the head is pushed by a configured member-class identity; when that identity is outside `REPOACH_ALLOWED_ACTORS` the runs of a pull request into `develop` are skipped, when it is the owner's token they run; in both cases no run is `action_required`. D7 now lists the three `gh api` commands that T5 requires in `docs/releasing.md`. F1 and T1 now state that `wheel-smoke` carries no `if` and is covered through its `needs`. D7, C1, the End state and the matching edge case now separate an identity outside the allowlist (`skipped`) from the owner's token, which the allowlist already admits (the run executes).
+
+Amendment (0.5, 2026-12-01): the edge cases of a fork's `develop` and of an unset `REPOACH_MERGE_ACTOR`, and the failure scenario of renamed context fields, now say that the run is skipped only for an actor or merge identity outside the allowlist.
 
 ## Intent
 
@@ -309,15 +311,15 @@ run (the identity is member-class, measured by D7); `CI` and
 `ShellCheck` run, conclude on their own merits.
 
 ### Edge cases
-- a fork whose branch is named `develop` opens a pull request into `main` → `head.repo.full_name` differs → skipped, as today (and held for approval first, F3).
+- a fork whose branch is named `develop` opens a pull request into `main` → `head.repo.full_name` differs, so the clause admits nothing: for an actor outside the allowlist, skipped as today (and held for approval first, F3).
 - the coder bot pushes a feature branch → `github-actions[bot]`, admitted by nothing new → today's rule (`action_required`, released by the loop).
 - the merge identity pushes a feature branch (it never does; a misuse) → `head.ref != 'develop'`, so the clause admits nothing: `skipped` for an identity outside the allowlist; under the owner's token it runs, admitted by the allowlist.
 - the owner pushes `develop` by hand → admitted by the allowlist, as today.
-- `REPOACH_MERGE_ACTOR` unset → the clause admits nobody; the release pull request's runs are `skipped`, named red by the release gate (F9), never green.
+- `REPOACH_MERGE_ACTOR` unset → the clause admits nobody: for a merge identity outside the allowlist the release pull request's runs are `skipped`, named red by the release gate (F9), never green; under the owner's token they run, admitted by the allowlist.
 - the App token cannot be minted (secret rotated, App uninstalled) → the merge step fails before `gh pr merge`, a red `merge-on-ci` run naming the mint step; no merge happens under another identity.
 
 ### Failure scenarios
-- GitHub changes the context field names → the clause is false, the run is skipped, and SP-SKIPPED-REQUIRED-CHECK-IS-NOT-GREEN names it `required_check_failed: …=SKIPPED` on the release gate instead of reading it green; the fix is the clause, not the gate.
+- GitHub changes the context field names → the clause is false; for a merge identity outside the allowlist the run is skipped, and SP-SKIPPED-REQUIRED-CHECK-IS-NOT-GREEN names it `required_check_failed: …=SKIPPED` on the release gate instead of reading it green; the fix is the clause, not the gate. Under the owner's token the run still executes, admitted by the allowlist.
 - GitHub starts holding the App's runs (a policy change) → `action_required` on the release pull request, read by the release gate as not green; D7's commands say which field changed; the fallback order of D7 applies.
 
 ## Tests

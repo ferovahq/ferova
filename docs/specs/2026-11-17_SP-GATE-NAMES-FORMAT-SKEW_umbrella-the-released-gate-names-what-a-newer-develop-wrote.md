@@ -1,7 +1,7 @@
 ---
 id: SP-GATE-NAMES-FORMAT-SKEW
 title: Umbrella — the released merge gate names every value a newer develop wrote that it cannot read, and never reads a non-judgement as green
-version: 0.4
+version: 0.5
 status: approved
 author: agent
 created: 2026-11-17
@@ -24,6 +24,8 @@ constraints:
 Amendment (0.3, 2026-11-18): personal strings replaced by placeholders (SP-SCRUB-PERSONAL-DATA-AT-HEAD D2); the fixture oracle is the class lint (D6).
 
 Amendment (0.4, 2026-12-01): decision (h) and the amended child 4 row, approved by the owner on 2026-11-17 and drafted as 0.3, are merged with the 0.3 above. The End state and C4 now name the release head as pushed by the configured member-class identity (decision h, O4). In decision (h), "child 4 (its 0.3)" means the 2026-11-17 draft of that child, not the published 0.3 scrub. The `ci.yml` line references of F8 are marked as those of the measurement. Decisions (g) and (h), the child 4 row and O4 no longer limit the identity's admission to the release pull request: the head is pushed by a configured member-class identity; when that identity is outside `REPOACH_ALLOWED_ACTORS` the runs of a pull request into `develop` are skipped, when it is the owner's token they run; in both cases no run is `action_required`.
+
+Amendment (0.5, 2026-12-01): C2 accepts as merger the identity configured in `REPOACH_MERGE_ACTOR` (decision h) once child 4 has landed, and `app/github-actions` only for a merge made before that.
 
 ## Intent
 
@@ -251,7 +253,7 @@ flowchart LR
 ## Success conditions
 
 - C1 (external oracle: the forge): over the first twenty `merge-on-ci.yml` runs after 3 lands, `gh run list --workflow "Merge on CI (event-driven gate)" --json conclusion,databaseId` shows no `failure` whose `--log-failed` holds `Traceback`; the count and the run ids are written beside this line.
-- C2 (external oracle: `repoach review merge-attempts <n>`): the first pull request held by a skew after 2 lands shows one `SKIP_LEDGER_SKEW` or `SKIP_CONFIG_SKEW` attempt naming the value, the writer version and the reader version; the pull request merges after the release without an admin merge (`gh pr view <n> --json mergedBy` is `app/github-actions` or the owner through `gh pr merge`, never "admin").
+- C2 (external oracle: `repoach review merge-attempts <n>`): the first pull request held by a skew after 2 lands shows one `SKIP_LEDGER_SKEW` or `SKIP_CONFIG_SKEW` attempt naming the value, the writer version and the reader version; the pull request merges after the release without an admin merge (`gh pr view <n> --json mergedBy` is, once 4 has landed, the identity configured in `REPOACH_MERGE_ACTOR` (decision h: the `repoach-merge` App, shown as `app/repoach-merge`, or the owner's login under the owner's token), and `app/github-actions` for a merge made before 4 lands; or the owner through `gh pr merge`; never "admin").
 - C3 (external oracle: `gh api .../commits/<sha>/check-runs` and `repoach review gate <n>`): on a head whose `CI` run concluded `skipped` (a bot-actored push before 4 lands, or the fixture head `79b9321` replayed), the gate prints `required_check_failed: … =SKIPPED`, never `CI green at head`.
 - C4 (external oracle: `gh run list --commit <release head>`): the first release pull request after 4 lands has a `CI` run with conclusion `success` created by the `pull_request` event on its head pushed by the configured member-class identity, with no close/reopen in `gh pr view --json timelineItems` (or the issue events) of that pull request.
 
