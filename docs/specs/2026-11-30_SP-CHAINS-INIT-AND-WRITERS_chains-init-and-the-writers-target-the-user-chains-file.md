@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-INIT-AND-WRITERS
 title: chains-init composes a user's chains from a packaged template, and the writers rewrite only the user chains file
-version: "0.4"
+version: "0.5"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -18,6 +18,7 @@ depends_on:
   - SP-CHAINPILOT-APPLY-WRITE
   - SP-MFC-GENERATE
   - SP-PROXY-FIRST-BYTE-DEADLINE
+  - SP-CHAINS-SINGLE-SOURCE
 provides_to: []
 
 constraints: {}
@@ -26,6 +27,9 @@ constraints: {}
 # chains-init and the writers target the user's own chains file
 
 ## Intent
+
+Amended (0.5, 2026-12-01, review findings): `depends_on` names the
+owner of `chains.env`.
 
 Amended (0.4, 2026-12-01, review findings): every cited name is declared.
 
@@ -166,6 +170,7 @@ Modules and owners:
 | `is_tracked`, `NotARepositoryError` | `src/repoach/core/paths.py` | SP-UNIVERSAL-INSTALL |
 | `chains-init` (new, beside the other chain commands), `autopilot`, `regenerate-chains` | `src/repoach/cli/main.py` | unowned |
 | the template | `src/repoach/llm_proxy/config/chains.example.env` | this spec |
+| the copied chain file and its format | `chains.env` | SP-CHAINS-SINGLE-SOURCE |
 | `Chain.parse` | `src/repoach/llm_proxy/routing/chain.py` | unowned |
 | `Settings` | `src/repoach/llm_proxy/config/settings.py` | SP-PROXY-FIRST-BYTE-DEADLINE |
 | `ChainsUnconfiguredError`, `resolve_chains_file` | `src/repoach/llm_proxy/config/settings.py` | SP-PROXY-FIRST-BYTE-DEADLINE |
@@ -192,7 +197,8 @@ A user runs `repoach chains-init`, edits the two files or lets
   SP-USER-CHAINS-FILE-RESOLVER (resolver and predicate),
   SP-UNIVERSAL-INSTALL (`is_tracked`), SP-CHAINPILOT-APPLY-WRITE and
   SP-MFC-GENERATE (it redirects their write target at the CLI; their
-  contracts are unchanged).
+  contracts are unchanged) and SP-CHAINS-SINGLE-SOURCE (the template
+  copies `chains.env`, in its format).
 - New / changed coupling: none beyond the CLI calling the predicate.
 
 ## Diagram

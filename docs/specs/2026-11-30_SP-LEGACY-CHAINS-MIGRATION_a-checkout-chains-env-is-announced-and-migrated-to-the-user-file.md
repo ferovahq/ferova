@@ -1,7 +1,7 @@
 ---
 id: SP-LEGACY-CHAINS-MIGRATION
 title: A checkout chains.env is announced and migrated to the user chains file, and doctor shows both chains
-version: "0.5"
+version: "0.6"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -18,6 +18,7 @@ depends_on:
   - SP-UNIVERSAL-INSTALL
   - SP-PROXY-FIRST-BYTE-DEADLINE
   - SP-CHAIN-STATUS-DIGEST
+  - SP-CHAINS-SINGLE-SOURCE
 provides_to: []
 
 constraints: {}
@@ -26,6 +27,9 @@ constraints: {}
 # A checkout chains.env is announced and moved to the user chains file
 
 ## Intent
+
+Amended (0.6, 2026-12-01, review findings): `depends_on` names the
+owner of `chains.env`.
 
 Amended (0.5, 2026-12-01, review findings): depends on S3b, the previous
 slice.
@@ -177,6 +181,7 @@ Modules and owners:
 | proxy entry | `src/repoach/llm_proxy/__main__.py` | unowned |
 | `chains-audit`, `autopilot`, `regenerate-chains` | `src/repoach/cli/main.py` | unowned |
 | `chain-status` | `src/repoach/cli/chain_status.py` | SP-CHAIN-STATUS-DIGEST |
+| the migrated chain file | `chains.env` | SP-CHAINS-SINGLE-SOURCE |
 
 ## Behavior
 
@@ -200,8 +205,9 @@ A review user with a checkout `chains.env` sees the deprecation line, runs
   (the writers' `--role`), SP-CODER-PROXY-OWN-CHAIN (ordering),
   SP-UNIVERSAL-INSTALL
   (`migrate-config`, `doctor`, `notify_deprecated`),
-  SP-PROXY-FIRST-BYTE-DEADLINE (`settings.py`) and SP-CHAIN-STATUS-DIGEST
-  (`cli/chain_status.py`).
+  SP-PROXY-FIRST-BYTE-DEADLINE (`settings.py`), SP-CHAIN-STATUS-DIGEST
+  (`cli/chain_status.py`) and SP-CHAINS-SINGLE-SOURCE (the `chains.env` it
+  moves).
 - New / changed coupling, cycles, or shared state: none.
 
 ## Diagram

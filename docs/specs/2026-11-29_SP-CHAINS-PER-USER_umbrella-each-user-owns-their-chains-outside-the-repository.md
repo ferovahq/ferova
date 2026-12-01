@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-PER-USER
 title: Umbrella — each user owns their capability chains in a file outside the repository
-version: "0.25"
+version: "0.26"
 status: proposed
 author: jfaye
 created: 2026-11-29
@@ -26,6 +26,9 @@ constraints: {}
 ---
 
 # Umbrella — each user owns their capability chains in a file outside the repository
+
+Amendment (0.26, 2026-12-01, review findings): S3d and S3c declare the
+owner of `chains.env`, and AC2 dates each criterion split.
 
 Amendment (0.25, 2026-12-01, review findings): S4 declares the owner of
 the CI chain files and lists every earlier slice it depends on.
@@ -1151,7 +1154,9 @@ most one spec. AC9 named the same file as AC3; since 0.17 it has its own,
     resolver and predicate), SP-UNIVERSAL-INSTALL (`is_tracked`),
     SP-CHAINPILOT-APPLY-WRITE and SP-MFC-GENERATE (it redirects their write
     target at the CLI; their contracts are unchanged), and
-    SP-PROXY-FIRST-BYTE-DEADLINE (`settings.py`, called).
+    SP-PROXY-FIRST-BYTE-DEADLINE (`settings.py`, called). S3d and S3c also
+    declare SP-CHAINS-SINGLE-SOURCE (the `chains.env` the template
+    copies and the migration moves).
   - S3e, SP-PROXY-REPORTS-CHAIN-ROLE -> SP-PROXY-FIRST-BYTE-DEADLINE
     (`settings.py`, called).
   - S3b, SP-CODER-PROXY-OWN-CHAIN -> SP-PROXY-FIRST-BYTE-DEADLINE
@@ -1240,7 +1245,8 @@ flowchart TD
   every selector of its own spec and moves it to `approved`; `repoach arch check --base origin/develop`
   → `edge-honesty: ok` at each merge.
 - [ ] AC2: every acceptance criterion of 0.3, or every lettered
-  sub-criterion of one split between slices (AC2, AC7, AC8, AC11, AC12), lives in
+  sub-criterion of one split between slices (AC7 and AC8 since 0.4; AC2 and
+  AC11 since 0.17; AC12 since 0.24), lives in
   exactly one slice spec (the table in Delivery slices); this umbrella names no test selector and owns no code,
   so no PR is graded against a selector of another slice.
 - [ ] AC3 (end state, written beside this line by the verifier after S4):
