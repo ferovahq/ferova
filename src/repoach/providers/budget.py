@@ -17,7 +17,9 @@ the estimate would pass the budget (``budget_exhausted``), when the model
 has no price row on the day (``unpriced_model``, D5), or when the table
 cannot be read (``budget_ledger_unwritable``: a guard that cannot count
 does not admit).  The real usage of an admitted call is recorded, so the
-total may pass the budget by at most one call's real cost.
+total may pass the budget by at most the real cost of the calls in flight
+(admitted, not yet recorded) when the budget is crossed; one call when
+calls run one at a time; never when real usage stays under the estimate.
 
 The budget is configuration read once per process (D4,
 :func:`load_budget_config`): ``[budget]`` in ``repoach.toml`` or the
