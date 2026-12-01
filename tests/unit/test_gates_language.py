@@ -371,7 +371,7 @@ def test_doctor_gates_prints_the_language_table(
     verilog = next(line for line in lines if line.startswith("verilog "))
     assert "verilator=missing: verilator" in verilog
     rust = next(line for line in lines if line.startswith("rust "))
-    assert " no " in rust and "(none)" in rust
+    assert " no " in rust and "cargo_check=missing: cargo" in rust
 
 
 _BAD_TOML = '[project]\nlanguages = ["cobol"]\n'

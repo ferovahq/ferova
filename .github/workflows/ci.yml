@@ -152,6 +152,36 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
 
+      # The real-toolchain cargo tests (tests/unit/test_rust_verifier.py)
+      # skip when cargo is absent. A runner that already carries rustup
+      # under CARGO_HOME (the self-hosted host) reuses it without a
+      # network install, since the runner service PATH omits that
+      # directory; any other runner installs the stable toolchain with
+      # rustup's minimal profile through the pinned action.
+      - name: Locate Rust toolchain
+        id: rust
+        if: needs.gate.outputs.job_test == 'true'
+        run: |
+          cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+          if command -v cargo > /dev/null ; then
+              echo "found=true" >> "$GITHUB_OUTPUT"
+          elif [[ -x "$cargo_bin/cargo" ]] ; then
+              echo "$cargo_bin" >> "$GITHUB_PATH"
+              echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+              echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Rust toolchain (stable, minimal profile)
+        if: needs.gate.outputs.job_test == 'true' && steps.rust.outputs.found != 'true'
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - name: Rust toolchain version
+        if: needs.gate.outputs.job_test == 'true'
+        run: cargo --version
+
       - name: Install package + dev deps
         if: needs.gate.outputs.job_test == 'true'
         run: |
@@ -176,7 +206,27 @@ jobs:
 
       - name: Pytest
         if: needs.gate.outputs.job_test == 'true'
-        run: pytest -q tests/unit -n auto --dist worksteal
+        run: pytest -q tests/unit -n auto --dist worksteal --deselect tests/unit/test_forge_recording_redaction.py::test_fixtures_hold_no_denylisted_value
+
+      # SP-RECORDER-REDACTS-BY-CLASS O2, D6: the maintainer's deny-list
+      # (SP-NO-PERSONAL-DATA-GATE D3) reaches this one test only, which
+      # prints counts and ordinals, never an entry. Only a push (the
+      # merged tree of develop or main) receives the secret: a
+      # pull_request step runs the head's own test and tests/conftest.py,
+      # which could print an entry in a form the runner's masking misses
+      # (base64, reversed), so no such step gets it
+      # (SP-CI-SECRETS-ISOLATION). Before the merge, the maintainer's
+      # scripts/ci_local.sh and scripts/safe_merge.sh run the same test
+      # against the deny-list file. The secret holds one entry per line,
+      # and the runner masks the whole value and each of its lines
+      # (actions/runner v2.338.2, Worker.cs, InitializeSecretMasker); a
+      # comma does not split a mask, so the reader refuses one
+      # (repoach.core.denylist).
+      - name: Pytest — fixture deny-list
+        if: needs.gate.outputs.job_test == 'true' && github.event_name == 'push'
+        env:
+          REPOACH_PERSONAL_DENYLIST: ${{ secrets.REPOACH_PERSONAL_DENYLIST }}
+        run: pytest -q tests/unit/test_forge_recording_redaction.py::test_fixtures_hold_no_denylisted_value
 
       - name: Pytest — integration
         if: needs.gate.outputs.job_test == 'true'

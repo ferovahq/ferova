@@ -128,7 +128,7 @@ VerifierFn = Callable[[Path, list[str], GatesConfig], list[VerifierOutcome]]
 
 @dataclass(frozen=True)
 class CommandVerifier:
-    """An external checker run once per file; pure data.
+    """An external checker for individual files or for the project.
 
     Attributes:
         name: Verifier name.
@@ -141,6 +141,16 @@ class CommandVerifier:
             include paths or generated sources (a Verilog design that
             instantiates an hls4ml-generated module, a C file whose headers
             live under ``-I`` dirs): blocking on those would red every gate.
+        project_scoped: Run once for the project unless an argument contains
+            ``{file}``.
+        env: ``(name, value)`` pairs set in the child environment, replacing
+            inherited values, for the default and the overriding command.
+        runs_project_code: When non-empty, what in the checked tree the
+            checker executes (Cargo runs ``build.rs`` scripts and procedural
+            macros).  Such a verifier starts no process unless the project
+            declares its command in ``[gates].verifier_commands``; it reports
+            ``not_applicable`` naming this reason and the opt-in instead, so
+            running it on reviewed code is the project's decision.
     """
 
     name: str
@@ -148,6 +158,20 @@ class CommandVerifier:
     binary: str
     argv: tuple[str, ...]
     advisory_unless_declared: bool = False
+    project_scoped: bool = False
+    env: tuple[tuple[str, str], ...] = ()
+    runs_project_code: str = ""
+
+    def opted_in(self, config: GatesConfig) -> bool:
+        """Whether this verifier may start a process under ``config``."""
+        return not self.runs_project_code or bool(config.verifier_commands.get(self.name))
+
+    def opt_in_skip_reason(self) -> str:
+        """Return the skip detail naming why the verifier did not run and the opt-in."""
+        return (
+            f"skipped: {self.name} runs {self.runs_project_code}; "
+            f'opt in with {self.name} = "<command>" under [gates].verifier_commands'
+        )
 
 
 @dataclass(frozen=True)
@@ -547,6 +571,15 @@ VERIFIERS: dict[str, Verifier] = {
     "eslint": FunctionVerifier("eslint", Language.TYPESCRIPT, _verify_eslint, ("eslint",)),
     "ts_imports": FunctionVerifier("ts_imports", Language.TYPESCRIPT, _verify_ts_imports),
     "jsdoc": FunctionVerifier("jsdoc", Language.TYPESCRIPT, _verify_jsdoc, advisory=True),
+    "go_vet": CommandVerifier(
+        "go_vet",
+        Language.GO,
+        "go",
+        ("vet", "./..."),
+        advisory_unless_declared=True,
+        project_scoped=True,
+        env=(("GOTOOLCHAIN", "local"),),
+    ),
     "bash_n": CommandVerifier("bash_n", Language.SHELL, "bash", ("-n", "{file}")),
     "shellcheck": CommandVerifier(
         "shellcheck", Language.SHELL, "shellcheck", ("--severity=warning", "--format=gcc", "{file}")
@@ -563,6 +596,14 @@ VERIFIERS: dict[str, Verifier] = {
     "gcc": CommandVerifier(
         "gcc", Language.C, "gcc", ("-fsyntax-only", "{file}"), advisory_unless_declared=True
     ),
+    "cargo_check": CommandVerifier(
+        "cargo_check",
+        Language.RUST,
+        "cargo",
+        ("check", "--workspace"),
+        project_scoped=True,
+        runs_project_code="the build scripts and procedural macros of the crate and its dependencies",
+    ),
 }
 """Every verifier by name; the language table references these names."""
 
@@ -575,10 +616,29 @@ def _command_argv(verifier: CommandVerifier, config: GatesConfig) -> list[str]:
     return [verifier.binary, *verifier.argv]
 
 
+def _file_argument(path: str) -> str:
+    """Return ``path`` in a form no checker reads as an option.
+
+    A changed file is named by whoever wrote the change: a leading ``-`` or
+    ``+`` reads as a flag and a leading ``@`` as a response file.
+    """
+    return f"./{path}" if path.startswith(("-", "+", "@")) else path
+
+
 def _run_command_verifier(
     verifier: CommandVerifier, language: Language, root: Path, paths: list[str], config: GatesConfig
 ) -> list[VerifierOutcome]:
-    """Run a :class:`CommandVerifier` once per file."""
+    """Run the command per file or once for the project."""
+    if not verifier.opted_in(config):
+        return [
+            _outcome(
+                verifier.name,
+                language,
+                VerifierStatus.NOT_APPLICABLE,
+                verifier.opt_in_skip_reason(),
+                paths,
+            )
+        ]
     template = _command_argv(verifier, config)
     binary = which(template[0]) if "/" not in template[0] else template[0]
     if binary is None:
@@ -592,9 +652,16 @@ def _run_command_verifier(
             )
         ]
     failures: list[str] = []
-    for path in paths:
-        argv = [binary, *(arg.replace("{file}", path) for arg in template[1:])]
-        result = run_argv(argv, cwd=root, timeout_s=min(config.timeout_s, VERIFIER_TIMEOUT_S))
+    per_file = not verifier.project_scoped or any("{file}" in arg for arg in template[1:])
+    for path in paths if per_file else paths[:1]:
+        target = _file_argument(path)
+        argv = [binary, *(arg.replace("{file}", target) for arg in template[1:])]
+        result = run_argv(
+            argv,
+            cwd=root,
+            timeout_s=min(config.timeout_s, VERIFIER_TIMEOUT_S),
+            env_overrides=dict(verifier.env),
+        )
         if not result.passed:
             failures.append(result.tail)
     status = VerifierStatus.FAIL if failures else VerifierStatus.PASS
@@ -741,6 +808,8 @@ def _availability(name: str, root: Path, config: GatesConfig) -> str:
         binary = _command_argv(verifier, config)[0]
         found = which(binary)
         state = f"found: {found}" if found else f"missing: {binary}"
+        if not verifier.opted_in(config):
+            state += " (skipped until declared in [gates].verifier_commands: runs project code)"
         if verifier.advisory_unless_declared and name not in config.verifier_commands:
             state += " (advisory until declared in [gates].verifier_commands)"
         return state
@@ -776,6 +845,35 @@ def node_install_hint(root: Path) -> str | None:
     return "; ".join(hints) or None
 
 
+_TOOLCHAIN_INSTALL_HINTS: dict[Language, tuple[tuple[str, str], ...]] = {
+    Language.PYTHON: (
+        ("ruff", "python -m pip install ruff"),
+        ("pytest", "python -m pip install pytest"),
+    ),
+    Language.GO: (("go", "https://go.dev/doc/install"),),
+    Language.RUST: (("cargo", "https://rustup.rs/"),),
+}
+
+
+def missing_toolchain_install_hints(language: Language) -> tuple[tuple[str, str], ...]:
+    """Return the missing executable and install instructions for standard tools.
+
+    Args:
+        language: The language whose standard toolchain executables are
+            looked up on ``PATH``.
+
+    Returns:
+        One ``(binary, hint)`` pair per standard tool absent from ``PATH``,
+        where ``hint`` is an install command or documentation URL. Empty
+        when none are missing or the language has no entry.
+    """
+    return tuple(
+        (binary, hint)
+        for binary, hint in _TOOLCHAIN_INSTALL_HINTS.get(language, ())
+        if which(binary) is None
+    )
+
+
 def availability_table(root: Path, config: GatesConfig) -> list[AvailabilityRow]:
     """Return the per-language verifier availability for ``doctor --gates``."""
     rows: list[AvailabilityRow] = []
@@ -803,6 +901,7 @@ __all__ = [
     "VerifierReport",
     "VerifierStatus",
     "availability_table",
+    "missing_toolchain_install_hints",
     "node_install_hint",
     "run_verifiers",
 ]

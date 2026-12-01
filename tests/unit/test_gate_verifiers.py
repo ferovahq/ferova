@@ -289,6 +289,16 @@ def test_verifier_command_override_and_advisory_policy(tmp_path: Path, bare_path
     assert report.passed is True
 
 
+def test_option_like_filename_reaches_a_shell_verifier_as_a_path(
+    tmp_path: Path, bare_path: Path
+) -> None:
+    _write(tmp_path, "-x.sh", "echo hi\n")
+    _exe(bare_path.parent, "fake-bin/bash", 'printf "%s\\n" "$@" > bash_args\n')
+    report = run_verifiers(tmp_path, ["-x.sh"], _config("shell", disabled_verifiers=["shellcheck"]))
+    assert _outcome(report, "bash_n").status is VerifierStatus.PASS
+    assert (tmp_path / "bash_args").read_text().splitlines() == ["-n", "./-x.sh"]
+
+
 def test_yaml_parse_error_is_red_and_custom_tags_parse(tmp_path: Path) -> None:
     _write(tmp_path, ".gitlab-ci.yml", "test:\n  script:\n    - !reference [.base, script]\n")
     _write(tmp_path, "bad.yml", "a: [1, 2\nb: 3\n")
@@ -313,11 +323,11 @@ def test_markdown_broken_link_is_red(tmp_path: Path) -> None:
     assert links.detail == "README.md:1: broken link: docs/nope.md"
 
 
-def test_go_has_no_verifier_and_says_so(tmp_path: Path) -> None:
+def test_go_without_go_toolchain_names_the_binary(tmp_path: Path, bare_path: Path) -> None:
     _write(tmp_path, "main.go", "package main\n")
     report = run_verifiers(tmp_path, ["main.go"], _config("go"))
-    assert [(o.status, o.detail) for o in report.outcomes] == [
-        (VerifierStatus.NOT_APPLICABLE, "no verifier for go")
+    assert [(o.verifier, o.status, o.detail) for o in report.outcomes] == [
+        ("go_vet", VerifierStatus.NOT_APPLICABLE, "binary not found: go")
     ]
 
 

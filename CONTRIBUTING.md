@@ -61,10 +61,7 @@ the one table a reader checks; `src/repoach/gates/languages.py`'s
 
 A language with no verifier available yet ships with `verifier: none`
 and `status: experimental` in the table — an honest gap, not a silent
-pass. `docs/languages.md` lists only the languages that have a landed
-verifier; `Go` and `Rust` are already detected (`LANGUAGE_TABLE` has
-rows for both) but neither has a verifier yet — each is an open
-`good first spec` issue.
+pass. See `docs/languages.md` for the languages with a landed verifier.
 
 ## Running the gates locally
 
