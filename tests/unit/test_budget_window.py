@@ -244,3 +244,24 @@ def test_repoach_budget_and_doctor_name_the_window(clone: Path) -> None:
     lines, problems = budget_report(clone, Settings())
     assert problems == []
     assert f"budget=spent 0.25 / 1.00 USD, 25 %, {window}; on_exhausted=next_hop" in lines
+
+
+def test_budget_cmd_exits_2_on_unreadable_config(
+    clone: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D7: a configuration the guard refuses ends ``repoach budget`` with exit 2 and one sentence."""
+    monkeypatch.setenv("REPOACH_BUDGET_PERIOD", "monthly")
+    monkeypatch.setenv("REPOACH_BUDGET_SINCE", SINCE.isoformat())
+    result = CliRunner().invoke(app, ["budget"])
+    assert result.exit_code == 2, result.output
+    assert result.stderr.startswith("repoach: budget configuration invalid")
+    assert "Traceback" not in result.output
+    assert result.stdout == ""
+
+
+def test_budget_cmd_prints_no_recent_calls(clone: Path) -> None:
+    """D7: an empty table says no metered call was recorded and lists none."""
+    result = CliRunner().invoke(app, ["budget"])
+    assert result.exit_code == 0, result.output
+    assert "recent: no metered call recorded" in result.stdout
+    assert "recent: last" not in result.stdout
