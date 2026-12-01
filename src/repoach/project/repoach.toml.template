@@ -71,6 +71,8 @@ schema = 1
 # hops): every call is priced before it is sent and refused by name past the
 # budget. REPOACH_BUDGET_USD, REPOACH_BUDGET_PERIOD, REPOACH_BUDGET_SINCE,
 # REPOACH_BUDGET_WARN_RATIO and REPOACH_BUDGET_ON_EXHAUSTED override these.
+# repoach ci review never reads this section (a pull request could raise it):
+# in CI set the REPOACH_BUDGET_* variables in the job.
 # Budget in USD; 0 refuses every metered call.
 # usd = 0
 # The spend window. monthly: from 00:00 UTC on the 1st of the current month,

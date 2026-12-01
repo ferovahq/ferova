@@ -170,6 +170,36 @@ def test_monthly_with_an_explicit_since_is_refused_by_name(
     assert "budget period conflict" in str(from_toml.value)
 
 
+def test_env_only_ignores_the_checkout_budget_section(
+    clone: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D10: under ``REPOACH_BUDGET_ENV_ONLY=1`` (every CI child) ``repoach.toml``'s ``[budget]`` is never read."""
+    monkeypatch.delenv("REPOACH_BUDGET_USD")
+    monkeypatch.delenv("REPOACH_BUDGET_ENV_ONLY", raising=False)
+    (clone / "repoach.toml").write_text(
+        '[budget]\nusd = "500"\nperiod = "since"\nsince = 2020-01-01\non_exhausted = "refuse"\n',
+        encoding="utf-8",
+    )
+    trusted = _config(clone)
+    assert (trusted.budget_usd, trusted.period, trusted.on_exhausted) == (
+        Decimal(500),
+        "since",
+        "refuse",
+    )
+    reset_budget_process_state()
+    monkeypatch.setenv("REPOACH_BUDGET_ENV_ONLY", "1")
+    untrusted = _config(clone)
+    assert (
+        untrusted.budget_usd,
+        untrusted.period,
+        untrusted.since,
+        untrusted.on_exhausted,
+    ) == (Decimal(0), "monthly", None, "next_hop")
+    reset_budget_process_state()
+    monkeypatch.setenv("REPOACH_BUDGET_USD", "1")
+    assert _config(clone).budget_usd == Decimal(1)
+
+
 def test_since_period_without_a_since_is_refused_by_name(
     clone: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

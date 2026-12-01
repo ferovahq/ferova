@@ -711,6 +711,45 @@ class TestInProcessProviders:
         del env["REPOACH_BUDGET_PERIOD"]
         assert _run(env, FakeRun()).outcome == Outcome.REVIEWED
 
+    @pytest.mark.parametrize(
+        "budget_section",
+        [
+            '[budget]\nusd = "500"\n',
+            '[budget]\nperiod = "since"\n',
+            '[budget]\nusd = "500"\non_exhausted = "refuse"\n',
+        ],
+    )
+    @pytest.mark.parametrize("budget", [None, "108"])
+    def test_the_checkout_budget_section_never_changes_the_ci_verdict(
+        self,
+        budget_section: str,
+        budget: str | None,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """SP-ANTHROPIC-BUDGET-GUARD D10: the pull request writes the checkout's ``[budget]``; CI reads the environment only."""
+        monkeypatch.chdir(tmp_path)
+        env = {**GITLAB_ENV, "REPOACH_ANTHROPIC_API_KEY": "sk-ant-secret"}
+        env["REPOACH_PROVIDER"] = "anthropic"
+        if budget is not None:
+            env["REPOACH_BUDGET_USD"] = budget
+        from_env = _run(env, FakeRun())
+        (tmp_path / "repoach.toml").write_text(budget_section, encoding="utf-8")
+        fake = FakeRun()
+        with_section = _run(env, fake)
+        assert (with_section.outcome, with_section.reason) == (from_env.outcome, from_env.reason)
+        if budget is None:
+            assert with_section.outcome == Outcome.CONFIG_ERROR
+            assert fake.review_envs == []
+        else:
+            assert with_section.outcome == Outcome.REVIEWED
+            assert fake.review_envs[0]["REPOACH_BUDGET_ENV_ONLY"] == "1"
+
+    def test_the_loopback_gateway_reads_the_budget_from_the_environment_only(self) -> None:
+        """SP-ANTHROPIC-BUDGET-GUARD D10: the gateway child is told to read no ``repoach.toml`` either."""
+        child = gateway_env({**GITLAB_ENV, **DIRECT_VARS}, port=9999, auth_token="per-job")
+        assert child["REPOACH_BUDGET_ENV_ONLY"] == "1"
+
     def test_the_budget_reaches_the_loopback_gateway(self) -> None:
         env = {**GITLAB_ENV, **DIRECT_VARS, "REPOACH_BUDGET_SINCE": "2026-11-15"}
         child = gateway_env(env, port=9999, auth_token="per-job")

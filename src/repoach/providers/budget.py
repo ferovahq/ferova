@@ -21,8 +21,9 @@ total may pass the budget by at most one call's real cost.
 
 The budget is configuration read once per process (D4,
 :func:`load_budget_config`): ``[budget]`` in ``repoach.toml`` or the
-``REPOACH_BUDGET_*`` variables.  A budget of 0, the default, refuses
-every metered call: the owner states a budget before the key spends.
+``REPOACH_BUDGET_*`` variables, the file never in CI (D10).  A budget
+of 0, the default, refuses every metered call: the owner states a
+budget before the key spends.
 The spend window is not cached with it (D9, :func:`budget_window`): a
 ``monthly`` window is the calendar month of each call's UTC day, so a
 process that runs across 00:00 UTC on the 1st judges the next call
@@ -36,6 +37,7 @@ from __future__ import annotations
 
 import calendar
 import math
+import os
 import threading
 from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal
@@ -66,6 +68,7 @@ from ..core.logging import get_logger
 from ..core.sqlite_schema_init import ensure_schema_created
 from ..project.config import (
     BUDGET_ENV_NAMES,
+    BUDGET_ENV_ONLY_VAR,
     BudgetOnExhausted,
     BudgetPeriod,
     budget_period_problem,
@@ -336,6 +339,10 @@ def window_label(state: BudgetState) -> str:
 def load_budget_config(root: Path, default_db_path: Path) -> BudgetConfig:
     """Read the budget once per process: environment, then ``[budget]``, then the defaults.
 
+    Under ``REPOACH_BUDGET_ENV_ONLY=1`` (:data:`~repoach.project.config.BUDGET_ENV_ONLY_VAR`,
+    set by ``repoach ci review`` in every child) ``repoach.toml`` is not
+    read: in CI ``root`` is the pull request's checkout (D10).
+
     Args:
         root: The project root whose ``repoach.toml`` and env layers are read.
         default_db_path: The table's database when ``REPOACH_BUDGET_DB_PATH``
@@ -355,8 +362,10 @@ def load_budget_config(root: Path, default_db_path: Path) -> BudgetConfig:
         for name in BUDGET_ENV_NAMES.values()
         if (value := configured_env_value((name,), root)) is not None
     }
+    env_only = os.environ.get(BUDGET_ENV_ONLY_VAR, "").strip() == "1"
     try:
-        section = resolve_budget_section(env, load_project_config(root).budget)
+        file_section = None if env_only else load_project_config(root).budget
+        section = resolve_budget_section(env, file_section)
         period = resolve_budget_period(section.period, section.since)
     except ValueError as exc:
         raise ProviderConfigError(f"budget configuration invalid: {exc}") from exc

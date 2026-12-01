@@ -353,6 +353,13 @@ BUDGET_USD_VAR = "REPOACH_BUDGET_USD"
 BUDGET_PERIOD_VAR = "REPOACH_BUDGET_PERIOD"
 BUDGET_SINCE_VAR = "REPOACH_BUDGET_SINCE"
 
+BUDGET_ENV_ONLY_VAR = "REPOACH_BUDGET_ENV_ONLY"
+"""``1``: the budget comes from the environment alone, ``repoach.toml`` unread (SP-ANTHROPIC-BUDGET-GUARD D10).
+
+``repoach ci review`` sets it in every process it starts: in CI the
+checked-out tree is the pull request under review, whose ``[budget]``
+must not raise the cap of the job's key.  It only narrows what is read."""
+
 
 def budget_period_problem(period: str | None, since: str | None) -> str | None:
     """Name a window setting the guard refuses, None when the pair resolves (D9).

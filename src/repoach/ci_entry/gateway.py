@@ -31,6 +31,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict
 
 from ..core.logging import get_logger
+from ..project.config import BUDGET_ENV_ONLY_VAR
 from ..providers.select import ANTHROPIC_MODELS
 from .context import env_value
 from .variables import BUDGET_VARS, DIRECT_KEY_VARS, GATEWAY_PORT_VAR, PASSTHROUGH_VARS
@@ -91,8 +92,9 @@ def gateway_env(env: Mapping[str, str], *, port: int, auth_token: str) -> dict[s
     Returns:
         The environment for ``python -m repoach.llm_proxy``, with the
         metered-budget settings (:data:`~repoach.ci_entry.variables.BUDGET_VARS`)
-        the job sets: the gateway runs from a temporary directory and reads
-        no ``repoach.toml``.
+        the job sets, and ``REPOACH_BUDGET_ENV_ONLY=1``: the gateway runs
+        from a temporary directory and must read no ``repoach.toml``
+        budget even if one is there (SP-ANTHROPIC-BUDGET-GUARD D10).
     """
     child = {name: env[name] for name in PASSTHROUGH_VARS if name in env}
     key_name = next(name for name in DIRECT_KEY_VARS if env_value(env, name) is not None)
@@ -101,6 +103,7 @@ def gateway_env(env: Mapping[str, str], *, port: int, auth_token: str) -> dict[s
         value = env_value(env, name)
         if value is not None:
             child[name] = value
+    child[BUDGET_ENV_ONLY_VAR] = "1"
     child["REPOACH_PROXY_HOST"] = LOOPBACK_HOST
     child["REPOACH_PROXY_PORT"] = str(port)
     child["REPOACH_ANTHROPIC_AUTH_TOKEN"] = auth_token

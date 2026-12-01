@@ -49,11 +49,9 @@ from pydantic import BaseModel, ConfigDict
 from ..core.logging import get_logger
 from ..forge import ForgeError, WriteRefusal
 from ..project.config import (
-    BudgetSection,
-    ConfigError,
+    BUDGET_ENV_ONLY_VAR,
     ForgeName,
     budget_period_problem,
-    load_project_config,
     resolve_budget_section,
 )
 from ..providers.errors import NO_PROVIDER_MESSAGE
@@ -500,7 +498,10 @@ def review_env(
     In ``anthropic`` mode the review calls the API itself, so the key
     stays in and ``REPOACH_PROVIDER`` names the mode; in ``claude_code``
     mode no key exists and the CLI's own login (``HOME``,
-    ``CLAUDE_CODE_OAUTH_TOKEN``) is inherited.
+    ``CLAUDE_CODE_OAUTH_TOKEN``) is inherited.  ``REPOACH_BUDGET_ENV_ONLY=1``
+    is always set: the review's budget guard reads the job's variables,
+    never the ``[budget]`` of the checkout under review
+    (SP-ANTHROPIC-BUDGET-GUARD D10).
 
     Args:
         plan: The run plan.
@@ -516,6 +517,7 @@ def review_env(
     if plan.provider_mode in IN_PROCESS_MODES:
         child[PROVIDER_VAR] = plan.provider_name or plan.provider_mode
     child.update(forge_env(plan, env))
+    child[BUDGET_ENV_ONLY_VAR] = "1"
     if memory_off:
         child.update(dict.fromkeys(MEMORY_SWITCHES, "false"))
     if gateway is not None:
@@ -703,16 +705,18 @@ def metered_budget_problem(plan: CiReviewPlan, env: Mapping[str, str]) -> str | 
     The ``direct`` mode's loopback gateway and the ``anthropic`` mode's
     in-process provider admit every call against the budget; with none
     set every call is refused and the review ends ``ERROR`` after the job
-    has spent its time. ``REPOACH_BUDGET_USD`` counts in both modes; the
-    ``anthropic`` mode also reads ``[budget]`` from the checkout's
-    ``repoach.toml`` (the gateway runs from a temporary directory and
-    reads none). A ``REPOACH_BUDGET_PERIOD`` and ``REPOACH_BUDGET_SINCE``
-    pair the guard refuses (``monthly`` with a first day, ``since``
-    without one; SP-ANTHROPIC-BUDGET-GUARD D9) is refused here too.
+    has spent its time. Only the environment counts, in both modes: the
+    checkout's ``repoach.toml`` is the pull request under review, whose
+    ``[budget]`` is never trusted in CI (SP-ANTHROPIC-BUDGET-GUARD D10;
+    :func:`review_env` and the gateway tell their children the same). A
+    ``REPOACH_BUDGET_PERIOD`` and ``REPOACH_BUDGET_SINCE`` pair the guard
+    refuses (``monthly`` with a first day, ``since`` without one; D9) is
+    refused here too.
 
     The budget is resolved by
     :func:`~repoach.project.config.resolve_budget_section`, the resolver
-    the guard itself uses, so the preflight and the guard cannot drift.
+    the guard itself uses, with no section: the preflight and the guard
+    cannot drift.
 
     Returns:
         :data:`BUDGET_UNSET_MESSAGE` (or the invalid value named), the
@@ -722,14 +726,8 @@ def metered_budget_problem(plan: CiReviewPlan, env: Mapping[str, str]) -> str | 
     """
     if plan.provider_mode not in METERED_MODES:
         return None
-    section: BudgetSection | None = None
-    if plan.provider_mode == "anthropic":
-        try:
-            section = load_project_config(Path.cwd()).budget
-        except ConfigError as exc:
-            return f"{BUDGET_UNSET_MESSAGE} ({exc})"
     try:
-        budget = resolve_budget_section(env, section)
+        budget = resolve_budget_section(env)
     except ValueError as exc:
         return f"{exc} -- {BUDGET_UNSET_MESSAGE}"
     if Decimal(budget.usd) <= 0:
