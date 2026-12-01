@@ -1,7 +1,7 @@
 ---
 id: SP-ANTHROPIC-BUDGET-GUARD
 title: Every metered Anthropic call is priced, summed against a configured budget, and refused by name when the budget is reached
-version: 0.9
+version: 0.10
 status: approved
 author: agent
 created: 2026-11-15
@@ -21,6 +21,22 @@ constraints:
 ---
 
 # Every metered Anthropic call is priced, summed against a budget, and refused by name when the budget is reached
+
+## Amendment (0.10, 2026-12-01): the overshoot is bounded by the calls in flight
+
+Review of PR #339, round 6 (orchestrator decision 2026-12-01: keep
+parallel review, do not serialise metered calls). The four reviewers
+run in a thread pool (`review/orchestrator.py:862`) and admission
+compares `spent + held + estimate` with the budget
+(`providers/budget.py:621-633`), so when real usage exceeds the
+estimate every call admitted before the first row lands can cross the
+budget together. The stated bound "at most one call" held only for
+calls run one at a time: CI on Python 3.11 admitted all four reviewers
+(fake usage ten times its estimate) and overshot by 0.61 USD against
+0.40 for one call. The hard part and the edge cases now state the true
+bound; no product behaviour changes. The integration test forces both
+schedules, and the Tests table and AC10 add it with the five tests of
+the round-6 tester threads. The 0.9 note below stays as history.
 
 ## Amendment (0.9, 2026-12-01): the shipped estimator, one billing rule for a failed call
 
@@ -309,7 +325,10 @@ round-trip on every call. What is pinned is that `ceil(chars / 3.2)`
 is at least the `cl100k_base` count on five repository files of the
 shapes a review sends (D2), and the real usage is recorded after each
 call, so an estimate below the real count lets the total overshoot the
-budget by at most one call. The second hard part is the two homes of the
+budget (0.10) by at most the real cost of the calls in flight (admitted,
+not yet recorded) when the budget is crossed; one call when calls run
+one at a time; never when real usage stays under the estimate. The
+second hard part is the two homes of the
 table (D1): the module must be identical for both routes and the tests
 must prove that a budget reached through the gateway refuses a direct
 call too when both read the same database file.
@@ -432,7 +451,7 @@ estimated call by call, each admitted, each recorded from the real
 `usage`; the report says `cost: 4.17 USD (budget 45.37 / 108.00, 42 %)`.
 
 ### Edge cases
-- the estimate admits and the real usage crosses the budget → the call is recorded in full, the next call is refused; the total may overshoot by at most one call's real cost, which the report states.
+- the estimate admits and the real usage crosses the budget → the call is recorded in full, the next call is refused; the total may overshoot (0.10) by at most the real cost of the calls in flight (admitted, not yet recorded) when the budget is crossed; one call when calls run one at a time; never when real usage stays under the estimate. The report states the total.
 - `warn_ratio` crossed during a review → one `WARN` line, the review continues.
 - a model with no row at the day of the call (F5, or a `valid_until` passed) → `unpriced_model`, refused before dispatch, named.
 - budget reached mid-review (default `next_hop`) → the remaining calls run on `claude_code/<tier>`, `served_by` names it per lens, the archive comment carries `budget exhausted: … reviewed on the subscription`, the metered calls already made stay counted.
@@ -492,6 +511,13 @@ estimated call by call, each admitted, each recorded from the real
 | `tests/unit/test_budget_gate_dispatch.py::test_a_refused_status_from_the_real_transport_books_nothing` | D11 through the real `AnthropicMessagesTransport` against a loopback server answering 400: no row, the hold released | settle a peek with an upstream status through `finish` |
 | `tests/unit/test_budget_gate_dispatch.py::test_a_refused_budget_retry_books_only_the_first_call` | D11 on the budget retry: an empty billed first call, then a retry refused in-band with a 4xx: one row (the first call), no hold left | settle the retry's peek through `finish` |
 | `tests/unit/test_budget_gate_dispatch.py::test_the_budget_retry_reuses_the_provider_the_walk_resolved` | the retry dispatches on the provider the walk resolved: the provider getter is called once for the hop | resolve the provider again in the retry |
+| `tests/integration/test_budget_exhausted_names_the_refusal.py::test_review_pr_dry_run_counts_the_metered_calls_and_the_tail[in_flight]` | 0.10: every reviewer's call reaches an upstream before any answers (a gated fake upstream), `BUDGET = "0.10"`: the held estimates refuse at least one call, which the tail serves and the fallback names | let a held estimate stop counting before its row lands; the old numbers (budget 1, 100 000 reported input tokens) make it red at metered 4, tail 0 |
+| `::test_review_pr_dry_run_counts_the_metered_calls_and_the_tail[one_at_a_time]` | 0.10: one reviewer at a time (`ReviewTeamOrchestrator(max_workers=1)`): the first recorded call (0.122 USD) passes the budget and `(metered, tail) == (1, 3)` | admit a call on the estimate alone, ignoring the recorded total |
+| `tests/unit/test_budget_window.py::test_budget_cmd_exits_2_on_unreadable_config` | D7: `repoach budget` under `REPOACH_BUDGET_PERIOD=monthly` with `REPOACH_BUDGET_SINCE` set exits 2, stderr starts `repoach: budget configuration invalid`, no traceback | remove the `except` of `budget_cmds.py:56-58` |
+| `tests/unit/test_budget_window.py::test_budget_cmd_prints_no_recent_calls` | D7: an empty table prints `recent: no metered call recorded` and no `recent: last` | remove `budget_cmds.py:76-78` |
+| `tests/unit/test_chain_status.py::test_chain_status_prints_budget_line_when_health_reports_it` | D7: a `/health` `budget.line` is printed as `  budget:  <line>` right after `  proxy: reachable` | remove `chain_status.py:161-163` |
+| `tests/unit/test_chain_status.py::test_chain_status_ignores_a_non_dict_budget` | D7: a string, a list, `{}` or `{"line": ""}` as `budget` prints no `budget:` line and the breaker lines still render | remove the `isinstance` check |
+| `tests/unit/test_budget_gate_dispatch.py::test_each_refusal_under_refuse_reaches_the_client_as_its_named_error` | under `on_exhausted=refuse`, `budget_exhausted`, `unpriced_model` and `budget_ledger_unwritable` reach `ProxyGatewayClient` through the real gateway app as `REFUSAL_ERRORS[code]`, and neither fake upstream receives a request | drop a code from `BUDGET_ERROR_CODES` (`agent_dispatcher.py:72-74`) or from `REFUSAL_ERRORS` (`budget.py:279-283`) |
 
 ## Success conditions
 
@@ -532,6 +558,7 @@ flowchart TD
 - [ ] AC7 (0.7): `pytest -q "tests/unit/test_ci_review.py::TestInProcessProviders::test_the_checkout_budget_section_never_changes_the_ci_verdict" tests/unit/test_budget_window.py::test_env_only_ignores_the_checkout_budget_section` → green: the D10 rows of the Tests table. Today (0.6 tree, `ec8000c`): the first fails, since a checkout `[budget] usd = "500"` turns the `config_error` of an unset `REPOACH_BUDGET_USD` into a review (`advisory.py:726-731`).
 - [ ] AC8 (0.8): `pytest -q tests/unit/test_budget_gate_dispatch.py::test_a_turn_with_a_billed_failover_and_a_refused_hop_sums_the_cost_and_keeps_the_latest_budget tests/unit/test_budget_guard.py::test_direct_failed_call_billing_by_status tests/unit/test_budget_guard.py::test_a_direct_call_that_fails_after_it_was_sent_is_recorded_at_its_upper_bound tests/unit/test_budget_guard.py::test_a_direct_call_the_upstream_refused_is_not_recorded "tests/unit/test_ci_review.py::TestInProcessProviders::test_gateway_env_forwards_budget_vars_and_env_only"` → green. These characterise shipped behaviour: each is red under the mutation its Tests row names.
 - [ ] AC9 (0.9): `pytest -q tests/unit/test_budget_guard.py::test_request_prompt_tokens_counts_system_messages_and_tools tests/unit/test_budget_guard.py::test_request_max_tokens_falls_back_to_the_default tests/unit/test_budget_guard.py::test_estimator_name_states_the_shipped_rule tests/unit/test_budget_guard.py::test_the_estimator_rule_has_one_home tests/unit/test_budget_guard.py::test_record_upper_bound_takes_the_reported_counts_over_the_bound tests/unit/test_budget_guard.py::test_failed_call_is_billed_by_status tests/unit/test_budget_guard.py::test_direct_failed_call_billing_by_status tests/unit/test_budget_gate_dispatch.py::test_upstream_4xx_releases_hold_but_5xx_and_output_cap_record_upper_bound tests/unit/test_budget_gate_dispatch.py::test_a_refused_status_from_the_real_transport_books_nothing tests/unit/test_budget_gate_dispatch.py::test_a_refused_budget_retry_books_only_the_first_call tests/unit/test_budget_gate_dispatch.py::test_the_budget_retry_reuses_the_provider_the_walk_resolved` → green. Today (`1081cd2`): the in-band 400 case of the walk books an upper-bound row and the 402 case of the direct route books one too; `grep -rn "/ 3.2" src/repoach --include=*.py` also finds `llm_proxy/routing/budget_gate.py`.
+- [ ] AC10 (0.10): `pytest -q tests/integration/test_budget_exhausted_names_the_refusal.py tests/unit/test_budget_window.py::test_budget_cmd_exits_2_on_unreadable_config tests/unit/test_budget_window.py::test_budget_cmd_prints_no_recent_calls tests/unit/test_chain_status.py::test_chain_status_prints_budget_line_when_health_reports_it tests/unit/test_chain_status.py::test_chain_status_ignores_a_non_dict_budget tests/unit/test_budget_gate_dispatch.py::test_each_refusal_under_refuse_reaches_the_client_as_its_named_error` → green, every test of the integration file under both schedules (`in_flight`, `one_at_a_time`). Today (`c8b2d85`): CI on Python 3.11 failed `test_review_pr_dry_run_counts_the_metered_calls_and_the_tail` at metered 4, tail 0, which the `in_flight` schedule makes deterministic under the old numbers.
 
 ## Open Questions
 - None. Decided by the owner on 2026-11-15:
