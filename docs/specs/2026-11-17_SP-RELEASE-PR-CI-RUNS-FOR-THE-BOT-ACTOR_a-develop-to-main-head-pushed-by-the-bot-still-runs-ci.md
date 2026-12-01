@@ -23,7 +23,7 @@ constraints:
 
 Amendment (0.3, 2026-11-18): personal strings replaced by placeholders (SP-SCRUB-PERSONAL-DATA-AT-HEAD D2); the fixture oracle is the class lint (D6).
 
-Amendment (0.4, 2026-12-01): the member-class identity amendment the owner approved on 2026-11-17, drafted as 0.3 (the `0.3` labels below), is merged with the 0.3 above; its personal strings are replaced by the same placeholders.
+Amendment (0.4, 2026-12-01): the member-class identity amendment the owner approved on 2026-11-17, drafted as 0.3 (the `0.3` labels below), is merged with the 0.3 above; its personal strings are replaced by the same placeholders. F1 and D1 now quote the empty-list fallback `'[]'` that `ci.yml` and `shellcheck.yml` carry since #316, so an unset `REPOACH_ALLOWED_ACTORS` admits no actor rather than a named handle.
 
 ## Intent
 
@@ -55,7 +55,7 @@ Measured 2026-11-17 on `origin/develop` `5cea5a7`, re-read read-only on
 
 | # | Fact | Where |
 |---|---|---|
-| F1 | Every job of `ci.yml` and the one job of `shellcheck.yml` carries `if: github.event_name != 'pull_request' \|\| contains(fromJSON(vars.REPOACH_ALLOWED_ACTORS \|\| '["<maintainer's handle>"]'), github.actor)`; the comment: "Untrusted PR code runs on a self-hosted runner: gate pull_request events to the maintainer allowlist" | `.github/workflows/ci.yml:29-35,120-122`; `.github/workflows/shellcheck.yml:24-32` |
+| F1 | Every job of `ci.yml` and the one job of `shellcheck.yml` carries `if: github.event_name != 'pull_request' \|\| contains(fromJSON(vars.REPOACH_ALLOWED_ACTORS \|\| '[]'), github.actor)`; the comment: "Untrusted PR code runs on a self-hosted runner: gate pull_request events to the maintainer allowlist" | `.github/workflows/ci.yml:39,115,261`; `.github/workflows/shellcheck.yml:32` |
 | F2 | Release PR #307 (`develop` → `main`, head `79b9321`, author: the maintainer): `CI` run 44071742332 and `ShellCheck` run 44071742312, event `pull_request`, **attempt 1**: `actor` = `triggering_actor` = `github-actions[bot]` (type Bot), conclusion `action_required` — held for approval. **Attempt 2**, re-run by the maintainer: conclusion `skipped`, `actor` still `github-actions[bot]`, every job skipped by the allowlist of F1 with `steps: 0`; the check runs read `skipped` under unexpanded names. After the owner's close/reopen (actor: the maintainer), runs 44081266335 and 44081266349 (12:14Z) concluded `success`. The head commit is the squash merge of #308 (`web-flow`); the push to `develop` that synchronised #307 was the gate's merge | `gh api repos/repoachhq/repoach/actions/runs/44071742332` (`event`, `actor.login`, `triggering_actor.login`, `conclusion`, `run_attempt`); `…/runs/44071742332/attempts/1`; `…/runs/44071742332/jobs`; `gh api repos/repoachhq/repoach/commits/79b9321` |
 | F3 | The repository setting `fork-pr-contributor-approval` is `all_external_contributors`, the strictest value. Owner decision 2026-11-17: **kept** — the repository is public with self-hosted runners, and the approval is the second barrier against fork code | `gh api repos/repoachhq/repoach/actions/permissions/fork-pr-contributor-approval`; owner, 2026-11-17 |
 | F4 | GitHub's documentation of that setting defines "all external contributors" as users who are not a member or owner of the repository or organisation; it says nothing about bots or GitHub Apps. That the Actions token's identity counts as external is **inferred from F2**, not documented; which actor is classed — the pull request author (the maintainer on #307, a member, yet held), the pusher of the head, or the run's `triggering_actor` — is not documented either. F2 already excludes the author alone | docs.github.com, "Approving workflow runs from public forks"; F2 |
@@ -74,7 +74,7 @@ Measured 2026-11-17 on `origin/develop` `5cea5a7`, re-read read-only on
   ```yaml
   if: >-
     github.event_name != 'pull_request'
-    || contains(fromJSON(vars.REPOACH_ALLOWED_ACTORS || '["<maintainer's handle>"]'), github.actor)
+    || contains(fromJSON(vars.REPOACH_ALLOWED_ACTORS || '[]'), github.actor)
     || (github.actor == vars.REPOACH_MERGE_ACTOR
         && github.event.pull_request.head.repo.full_name == github.repository
         && github.event.pull_request.head.ref == 'develop'
