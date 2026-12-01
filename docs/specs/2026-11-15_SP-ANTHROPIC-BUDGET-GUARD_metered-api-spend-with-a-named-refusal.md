@@ -1,7 +1,7 @@
 ---
 id: SP-ANTHROPIC-BUDGET-GUARD
 title: Every metered Anthropic call is priced, summed against a configured budget, and refused by name when the budget is reached
-version: 0.5
+version: 0.6
 status: approved
 author: agent
 created: 2026-11-15
@@ -21,6 +21,12 @@ constraints:
 ---
 
 # Every metered Anthropic call is priced, summed against a budget, and refused by name when the budget is reached
+
+## Amendment (0.6, 2026-12-01): two edge cases of the month rollover
+
+The edge cases now state which window counts a call that straddles
+00:00 UTC on the 1st, and that held estimates are not windowed. Spec
+text only: no behaviour of 0.5 changes.
 
 ## Amendment (0.5, 2026-12-01): a monthly budget window
 
@@ -324,6 +330,8 @@ estimated call by call, each admitted, each recorded from the real
 - a model with no row at the day of the call (F5, or a `valid_until` passed) → `unpriced_model`, refused before dispatch, named.
 - budget reached mid-review (default `next_hop`) → the remaining calls run on `claude_code/<tier>`, `served_by` names it per lens, the archive comment carries `budget exhausted: … reviewed on the subscription`, the metered calls already made stay counted.
 - `on_exhausted = refuse` → chain exhausted, review `ERROR` with the figures and `next hop not taken`.
+- `monthly`: a call admitted before 00:00 UTC on the 1st and recorded after it is judged against the old month and counted in the new one: the UTC day at record time decides the row's `day`.
+- `monthly`: held estimates (admitted, not yet recorded) are not windowed, so a reservation made before the rollover still holds budget after it until it is released; the guard then refuses more, never less.
 - the key is `sk-ant-usr…` and the workspace id is set → header sent, no refusal; unset → `GatewayConfigError` at boot and from `doctor`.
 
 ### Failure scenarios
