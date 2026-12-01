@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-PER-USER
 title: Umbrella — each user owns their capability chains in a file outside the repository
-version: "0.27"
+version: "0.28"
 status: proposed
 author: jfaye
 created: 2026-11-29
@@ -26,6 +26,9 @@ constraints: {}
 ---
 
 # Umbrella — each user owns their capability chains in a file outside the repository
+
+Amendment (0.28, 2026-12-01, review findings): the C1 row cites S1's
+Goals, which are no longer numbered.
 
 Amendment (0.27, 2026-12-01, review findings): `migrate_chains` does
 nothing when the checkout file is the resolved user file (D7, AC6).
@@ -1072,7 +1075,7 @@ base of the slice's own PR, and reported in that PR's `## Measured`.
 
 | Check | Slice | Compared at the slice's base | If they differ |
 |-------|-------|------------------------------|----------------|
-| C1 | S1 | `chains.env`, `.github/review-chains.env` and `.github/coder-chains.env` carry the same `MODEL_*` values (S1 G2) | fixed in S1 before merge |
+| C1 | S1 | `chains.env`, `.github/review-chains.env` and `.github/coder-chains.env` carry the same `MODEL_*` values (second bullet of S1's Goals) | fixed in S1 before merge |
 | C2 | S3a | `chains.env` and `.github/review-chains.env` carry the same `MODEL_*` values (S3a's own `pull_request` run reads the root file, D5) | fixed by a PR merged before S3a |
 | C3 | S4 | the template and `.github/review-chains.env` carry the same `MODEL_*` values | fixed in the CI file within S4 |
 

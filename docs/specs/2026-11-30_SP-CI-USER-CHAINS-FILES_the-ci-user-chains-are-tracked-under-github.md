@@ -1,7 +1,7 @@
 ---
 id: SP-CI-USER-CHAINS-FILES
 title: The CI user's review chain and Coder chain are tracked under .github, beside the root chains.env
-version: "0.7"
+version: "0.8"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -24,6 +24,8 @@ constraints: {}
 
 ## Intent
 
+Amended (0.8, 2026-12-01, review findings): check C1 is cited by name.
+
 Amended (0.7, 2026-12-01, review findings): every cited name is declared.
 
 Amended (0.6, 2026-12-01, review findings): the Interface names the
@@ -34,8 +36,9 @@ Assumptions are this slice's own.
 
 Amended (0.4, 2026-11-30, review findings): S3 is split into S3a and S3b.
 
-Amended (0.3, 2026-11-30, review findings): G2 is the one-time check C1 of
-the umbrella's table "One-time checks by slice", reported in this PR.
+Amended (0.3, 2026-11-30, review findings): the agreement of the three
+files is the one-time check C1 of the umbrella's table "One-time checks by
+slice", reported in this PR.
 
 Amended (0.2, 2026-11-30, review findings): the decisions below are a
 digest of D5, not a verbatim copy; the facts now run to F18.
