@@ -955,3 +955,53 @@ def test_refuse_names_the_end_of_the_chain_in_the_headers(
     response = _messages(gateway)
     assert response.headers["x-repoach-budget-note"].endswith("; next hop not taken")
     assert gateway["tail"].requests == 0
+
+
+def _health() -> dict[str, Any]:
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/health", headers={"x-api-key": "test-token"})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_health_carries_the_budget_line_and_its_figures(
+    gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("REPOACH_BUDGET_USD", "100")
+    body = _health()
+    assert body["status"] == "healthy"
+    assert body["budget"] == {
+        "line": f"spent 0.00 / 100.00 USD, 0 %, since {SINCE.isoformat()}",
+        "on_exhausted": "next_hop",
+        "spent_usd": "0.00",
+        "budget_usd": "100.00",
+        "since": SINCE.isoformat(),
+        "ratio": 0.0,
+        "period": "since",
+        "until": None,
+    }
+
+
+@pytest.mark.parametrize(
+    ("unreadable", "error"),
+    [("configuration", "ProviderConfigError"), ("ledger", "BudgetLedgerUnwritableError")],
+)
+def test_health_budget_is_unavailable_when_the_configuration_or_the_ledger_cannot_be_read(
+    gateway: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    unreadable: str,
+    error: str,
+) -> None:
+    monkeypatch.setenv("REPOACH_BUDGET_USD", "100")
+    if unreadable == "configuration":
+        monkeypatch.setenv("REPOACH_BUDGET_PERIOD", "monthly")
+    else:
+        ledger = tmp_path / "spend.db"
+        ledger.write_text("not a database")
+        monkeypatch.setenv("REPOACH_BUDGET_DB_PATH", str(ledger))
+    body = _health()
+    assert body["status"] == "healthy"
+    assert isinstance(body["breaker"], list)
+    assert body["budget"] == {"line": f"unavailable ({error})"}
