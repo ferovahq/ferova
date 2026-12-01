@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, MutableMapping
 
+from repoach.core.anthropic_keys import USER_KEY_MESSAGE, USER_KEY_PREFIX, WORKSPACE_ID_VAR
 from repoach.llm_proxy.config.settings import Settings
 from repoach.llm_proxy.providers.base import BaseProvider, ProviderConfig
 from repoach.llm_proxy.providers.catalog import (
@@ -91,20 +92,6 @@ def _build_generic_anthropic(
         sampling_fixed_models=descriptor.sampling_fixed_models,
     )
     return provider
-
-
-USER_KEY_PREFIX = "sk-ant-usr"
-"""Prefix of a user-level Anthropic key, which needs ``anthropic-workspace-id`` (D6)."""
-
-WORKSPACE_ID_VAR = "REPOACH_ANTHROPIC_WORKSPACE_ID"
-
-USER_KEY_MESSAGE = (
-    "anthropic key is user-level: set REPOACH_ANTHROPIC_WORKSPACE_ID or use a workspace key"
-)
-"""Kept here rather than imported from :mod:`repoach.providers.budget`: the gateway's
-transport layer imports nothing from the client-side providers package, whose
-specs already depend on it; ``tests/unit/test_anthropic_key_kind.py`` pins this
-copy, through the gateway's own answer, to ``repoach.providers.budget.USER_KEY_MESSAGE``."""
 
 
 def _create_anthropic(config: ProviderConfig, _settings: Settings) -> BaseProvider:

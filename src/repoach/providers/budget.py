@@ -63,6 +63,12 @@ from sqlalchemy import (
 )
 from sqlalchemy.exc import SQLAlchemyError
 
+from ..core.anthropic_keys import (
+    USER_KEY_MESSAGE,
+    USER_KEY_PREFIX,
+    WORKSPACE_ID_VAR,
+    WORKSPACE_KEY_PREFIX,
+)
 from ..core.config import configured_env_value
 from ..core.logging import get_logger
 from ..core.sqlite_schema_init import ensure_schema_created
@@ -92,17 +98,7 @@ DEFAULT_WARN_RATIO = 0.8
 BUDGET_DB_PATH_VAR = "REPOACH_BUDGET_DB_PATH"
 """Pins the ``anthropic_spend`` database; both routes naming one file share one total (A2)."""
 
-WORKSPACE_ID_VAR = "REPOACH_ANTHROPIC_WORKSPACE_ID"
-
 WORKSPACE_HEADER = "anthropic-workspace-id"
-
-USER_KEY_PREFIX = "sk-ant-usr"
-WORKSPACE_KEY_PREFIX = "sk-ant-api"
-
-USER_KEY_MESSAGE = (
-    "anthropic key is user-level: set REPOACH_ANTHROPIC_WORKSPACE_ID or use a workspace key"
-)
-"""What ``repoach doctor`` and the gateway say about a user-level key without a workspace id (D6)."""
 
 REFUSAL_BUDGET_EXHAUSTED = "budget_exhausted"
 REFUSAL_UNPRICED_MODEL = "unpriced_model"
