@@ -16,7 +16,8 @@ cancel, mid-stream failure, peek timeout) is recorded at the upper bound
 (:func:`record_incomplete`, through
 :func:`~repoach.providers.budget.record_upper_bound`): the reported prompt count, else the
 estimate, and an output of at least ``max_tokens``.  A call the upstream
-refused with an error status is not recorded.  Each recorded call adds
+refused with a 4xx before any token, raised or in-band, is not recorded
+(:meth:`MeteredCall.fail`, D11).  Each recorded call adds
 one ``repoach_metering`` event (:func:`metering_event`) carrying its
 cost and the running total, which the capability gateway hands to the
 review process (:class:`~repoach.llm_proxy.api.models.agent_v1.Metering`).
@@ -49,6 +50,7 @@ from repoach.providers.budget import (
     BudgetState,
     Reservation,
     admit,
+    failed_call_is_billed,
     fallback_sentence,
     load_budget_config,
     price_spend,
@@ -277,12 +279,12 @@ class MeteredCall:
     """A metered candidate the guard admitted: its estimate is held until :meth:`finish`.
 
     The chain walk feeds every chunk the candidate's stream yields, then
-    calls :meth:`finish` on every exit of the walk: a complete stream is
-    recorded from its real usage, an incomplete one at its upper bound
-    (:func:`record_incomplete`); the hold is released either way and the
-    ``repoach_metering`` event returned.  :meth:`release` alone is for a
-    call its upstream refused with an error status (nothing was produced,
-    nothing is billed).  Both are idempotent.
+    settles it once: :meth:`finish` records a complete stream from its
+    real usage and an incomplete one at its upper bound
+    (:func:`record_incomplete`); :meth:`fail` settles a call that failed
+    by the one rule of D11, so a 4xx before any token is not recorded.
+    The hold is released either way and the ``repoach_metering`` event
+    returned.  Both are idempotent.
     """
 
     def __init__(
@@ -337,10 +339,33 @@ class MeteredCall:
         finally:
             self._reservation.release()
 
-    def release(self) -> None:
-        """Release the hold unrecorded: the upstream refused the call with an error status."""
+    def fail(self, status: int | None, *, output_cap_exceeded: bool = False) -> str | None:
+        """Settle a call that failed (once): record its upper bound unless the upstream refused it (D11).
+
+        A call whose stream reported any token, or one
+        :func:`~repoach.providers.budget.failed_call_is_billed` bills
+        (no answer, a 5xx, a reply past its cap), is settled as
+        :meth:`finish` does; a 4xx before any token is not recorded and
+        its hold is released.
+
+        Args:
+            status: The upstream HTTP status behind the failure, raised or
+                reported in-band; None when no answer came.
+            output_cap_exceeded: The reply outgrew its cap.
+
+        Returns:
+            The ``repoach_metering`` event of a recorded call, else None.
+        """
+        if self._settled:
+            return None
+        self._meter.close()
+        if self._meter.any_tokens or failed_call_is_billed(
+            status, output_cap_exceeded=output_cap_exceeded
+        ):
+            return self.finish()
         self._settled = True
         self._reservation.release()
+        return None
 
 
 class BudgetRefusal:

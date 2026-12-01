@@ -801,6 +801,24 @@ def record_spend(config: BudgetConfig, row: SpendRow) -> BudgetState:
     return state
 
 
+def failed_call_is_billed(status: int | None, *, output_cap_exceeded: bool = False) -> bool:
+    """Whether a sent call that failed is recorded at its upper bound (D11).
+
+    Only an upstream 4xx answer means nothing was produced and nothing
+    billed; no answer (``None``: a timeout, a dropped connection, a
+    cancel), a 5xx or a reply past its cap may have produced tokens.  A
+    caller that saw the stream report tokens records the call whatever
+    this says.
+
+    Args:
+        status: The upstream HTTP status behind the failure, None when no
+            answer came.
+        output_cap_exceeded: The reply outgrew its cap (billed whatever
+            its status).
+    """
+    return output_cap_exceeded or not (status is not None and 400 <= status < 500)
+
+
 def record_upper_bound(
     config: BudgetConfig,
     *,
@@ -1010,6 +1028,7 @@ __all__ = [
     "estimate_call_usd",
     "estimate_prompt_tokens",
     "exhausted_sentence",
+    "failed_call_is_billed",
     "fallback_sentence",
     "key_kind",
     "load_budget_config",

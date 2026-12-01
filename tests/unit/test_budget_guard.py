@@ -42,6 +42,7 @@ from repoach.providers.budget import (
     admit,
     budget_state,
     estimate_prompt_tokens,
+    failed_call_is_billed,
     load_budget_config,
     recent_spend,
     record_spend,
@@ -54,6 +55,7 @@ from repoach.providers.budget import (
 )
 from repoach.providers.direct import DirectProvider
 from repoach.providers.errors import (
+    GatewayError,
     GatewayTransportError,
     ProviderAuthError,
     ProviderRequestError,
@@ -374,6 +376,27 @@ def test_record_upper_bound_takes_the_reported_counts_over_the_bound(tmp_path: P
     assert len(recent_spend(config)) == 3
 
 
+@pytest.mark.parametrize(
+    ("status", "output_cap_exceeded", "billed"),
+    [
+        (None, False, True),
+        (400, False, False),
+        (401, False, False),
+        (404, False, False),
+        (429, False, False),
+        (499, False, False),
+        (500, False, True),
+        (529, False, True),
+        (422, True, True),
+    ],
+)
+def test_failed_call_is_billed_by_status(
+    status: int | None, output_cap_exceeded: bool, billed: bool
+) -> None:
+    """D11: only a 4xx answer books nothing; no answer, a 5xx or a reply past its cap is billed."""
+    assert failed_call_is_billed(status, output_cap_exceeded=output_cap_exceeded) is billed
+
+
 def _assert_no_hold_left(config: BudgetConfig, *, max_tokens: int) -> None:
     """Admit one more call into a budget with room for it alone, so any estimate still held refuses it."""
     on = datetime.now(UTC).date()
@@ -388,11 +411,12 @@ def _assert_no_hold_left(config: BudgetConfig, *, max_tokens: int) -> None:
     ("failure", "raised", "billed"),
     [
         (401, ProviderAuthError, False),
+        (402, GatewayError, False),
         (500, GatewayTransportError, True),
         (TimeoutError("no answer"), GatewayTransportError, True),
         (KeyboardInterrupt(), KeyboardInterrupt, True),
     ],
-    ids=["401", "500", "timeout", "interrupt"],
+    ids=["401", "402", "500", "timeout", "interrupt"],
 )
 def test_direct_failed_call_billing_by_status(
     clone: Path,

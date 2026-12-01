@@ -58,6 +58,7 @@ from .budget import (
     BudgetConfig,
     BudgetRefusedError,
     Reservation,
+    failed_call_is_billed,
     load_budget_config,
     price_spend,
     record_spend,
@@ -131,14 +132,6 @@ class _Held(NamedTuple):
     reservation: Reservation
     prompt_tokens: int
     max_tokens: int
-
-
-def _maybe_billed(exc: BaseException) -> bool:
-    """False when the upstream refused the call with an error status (nothing produced, nothing billed)."""
-    if isinstance(exc, (ProviderAuthError, ProviderRequestError, BudgetRefusedError)):
-        return False
-    status = getattr(exc, "status", None)
-    return not (isinstance(status, int) and 400 <= status < 500)
 
 
 class _LoopThread:
@@ -299,7 +292,10 @@ class DirectProvider:
         try:
             return self._call(capability, model, messages_request, held)
         except BaseException as exc:
-            if held is not None and _maybe_billed(exc):
+            if held is not None and failed_call_is_billed(
+                getattr(exc, "status", None),
+                output_cap_exceeded=isinstance(exc, GatewayOutputCapError),
+            ):
                 self._record_upper_bound(held, model)
             raise
         finally:
@@ -432,30 +428,42 @@ class DirectProvider:
         return run()
 
     def _status_error(self, status: int | None, message: str) -> GatewayError:
-        """Map an in-band upstream error event to the loop's error types."""
+        """Map an in-band upstream error event to the loop's error types, carrying its ``status``."""
         detail = f"{self.name}: upstream error"
         if status is not None:
             detail += f" {status}"
         detail += f": {message[:300]}"
+        error: GatewayError
         if status in AUTH_STATUSES:
-            return ProviderAuthError(f"{detail} -- {self._auth_hint}")
-        if status in REQUEST_STATUSES and WORKSPACE_HEADER in message:
-            return ProviderRequestError(
+            error = ProviderAuthError(f"{detail} -- {self._auth_hint}")
+        elif status in REQUEST_STATUSES and WORKSPACE_HEADER in message:
+            error = ProviderRequestError(
                 f"{detail} -- set {WORKSPACE_ID_VAR} to the key's workspace id, or use a workspace key"
             )
-        if status in REQUEST_STATUSES:
-            return ProviderRequestError(f"{detail} -- check the model id and the endpoint")
-        if status is None or status >= 500 or status in RETRYABLE_STATUSES:
-            return GatewayTransportError(detail, status=status)
-        return GatewayError(detail)
+        elif status in REQUEST_STATUSES:
+            error = ProviderRequestError(f"{detail} -- check the model id and the endpoint")
+        elif status is None or status >= 500 or status in RETRYABLE_STATUSES:
+            error = GatewayTransportError(detail, status=status)
+        else:
+            error = GatewayError(detail)
+        error.status = status
+        return error
 
     def _cli_error(self, exc: ProviderError) -> GatewayError:
-        """Map a raised transport error; a login problem or a reply past its cap is never retried."""
+        """Map a raised transport error, carrying its ``status``; a login problem or a reply past its cap is never retried.
+
+        A reply past its cap keeps ``status`` None: it is billed whatever
+        its status (SP-ANTHROPIC-BUDGET-GUARD D11).
+        """
         text = str(exc)
         if isinstance(exc, OutputCapExceededError):
             return GatewayOutputCapError(f"{self.name}: {text[:2000]}")
         if exc.status_code in AUTH_STATUSES or any(m in text.lower() for m in CLI_AUTH_MARKERS):
-            return ProviderAuthError(f"{self.name}: {text[:300]} -- {self._auth_hint}")
+            error: GatewayError = ProviderAuthError(
+                f"{self.name}: {text[:300]} -- {self._auth_hint}"
+            )
+            error.status = exc.status_code
+            return error
         return GatewayTransportError(f"{self.name}: {text[:300]}", status=exc.status_code)
 
 

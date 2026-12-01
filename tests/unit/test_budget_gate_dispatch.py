@@ -30,21 +30,32 @@ from repoach.llm_proxy.api.models.anthropic import MessagesRequest
 from repoach.llm_proxy.api.services import ClaudeProxyService
 from repoach.llm_proxy.config.settings import Settings as ProxySettings
 from repoach.llm_proxy.config.settings import get_settings
+from repoach.llm_proxy.providers.anthropic_messages import AnthropicMessagesTransport
 from repoach.llm_proxy.providers.base import BaseProvider, ProviderConfig
-from repoach.llm_proxy.providers.exceptions import UpstreamStatusError
+from repoach.llm_proxy.providers.exceptions import (
+    APIError,
+    OutputCapExceededError,
+    UpstreamStatusError,
+)
 from repoach.llm_proxy.providers.rate_limit import GlobalRateLimiter
 from repoach.llm_proxy.routing import reset_breaker
-from repoach.llm_proxy.routing.budget_gate import BudgetDispatchGuard
+from repoach.llm_proxy.routing.budget_gate import DEFAULT_HOST, BudgetDispatchGuard
+from repoach.providers import prices as prices_module
 from repoach.providers.budget import (
+    admit,
     budget_state,
     load_budget_config,
     recent_spend,
     request_prompt_tokens,
     reset_budget_process_state,
 )
+from repoach.providers.prices import PRICES_READ_ON, price_row
+from tests.provider_fakes import FakeAnthropicServer
 from tests.unit.test_universal_install import _repo
 
 SINCE = date(2026, 11, 15)
+WALK_MODEL = "claude-opus-5-5"
+"""The metered model of :func:`_walk`'s one-hop chain."""
 FALLBACK_LINE = re.compile(
     r"^budget exhausted: \d+\.\d\d of \d+\.\d\d USD since \d{4}-\d{2}-\d{2}; "
     r"reviewed on the subscription \(claude_code/opus\)$"
@@ -432,25 +443,149 @@ def test_a_peek_timeout_still_records_the_spend(
     assert row.price_source.endswith("upper bound, call incomplete")
 
 
-def test_an_upstream_error_status_records_nothing(
-    gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+def _assert_released(gateway: dict[str, Any], *, max_tokens: int, host: str = DEFAULT_HOST) -> None:
+    """Admit one more call into a budget with room for it alone, so any estimate still held refuses it."""
+    config = load_budget_config(gateway["repo"], gateway["state_db"])
+    on = datetime.now(UTC).date()
+    row = price_row(host, WALK_MODEL, on=on)
+    assert row is not None
+    room = Decimal(max_tokens) * row.output_per_mtok / Decimal(1_000_000)
+    tight = config.model_copy(update={"budget_usd": budget_state(config).spent_usd + room})
+    admit(tight, host=host, model=WALK_MODEL, prompt_tokens=0, max_tokens=max_tokens, on=on)
+
+
+def _error_event(status: int) -> str:
+    """The in-band error event the Messages transport yields for an upstream status (it never raises)."""
+    return _sse(
+        "error",
+        {
+            "type": "error",
+            "error": {"type": "api_error", "message": "fake refusal", "status_code": status},
+        },
+    )
+
+
+class FailingProvider(StreamingToolProvider):
+    """Fails its request the way ``failure`` says: an in-band status, a raised error, or tokens then a status."""
+
+    def __init__(self, failure: int | BaseException | tuple[int, int]) -> None:
+        super().__init__("complete")
+        self.failure = failure
+
+    async def stream_response(
+        self, request: Any, input_tokens: int = 0, *, request_id: str | None = None
+    ) -> AsyncIterator[str]:
+        self.requests += 1
+        failure = self.failure
+        if isinstance(failure, BaseException):
+            raise failure
+        if isinstance(failure, tuple):
+            reported, failure = failure
+            yield _sse(
+                "message_start",
+                {
+                    "type": "message_start",
+                    "message": {
+                        "id": "m",
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [],
+                        "model": str(request.model),
+                        "stop_reason": None,
+                        "usage": {"input_tokens": reported, "output_tokens": 0},
+                    },
+                },
+            )
+        yield _error_event(failure)
+
+
+@pytest.mark.parametrize(
+    ("failure", "billed_input"),
+    [
+        (400, None),
+        (401, None),
+        (404, None),
+        (429, None),
+        (500, "estimate"),
+        (529, "estimate"),
+        (UpstreamStatusError(400), None),
+        (APIError("x", status_code=503), "estimate"),
+        (OutputCapExceededError("reply past its cap"), "estimate"),
+        ((1000, 400), 1000),
+    ],
+    ids=[
+        "in-band-400",
+        "in-band-401",
+        "in-band-404",
+        "in-band-429",
+        "in-band-500",
+        "in-band-529",
+        "raised-400",
+        "raised-503",
+        "output-cap",
+        "tokens-then-400",
+    ],
+)
+def test_upstream_4xx_releases_hold_but_5xx_and_output_cap_record_upper_bound(
+    gateway: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    failure: int | BaseException | tuple[int, int],
+    billed_input: int | str | None,
 ) -> None:
-    """A hop the upstream refused with a status produced nothing: no row, the hold released."""
-
-    class Refusing(StreamingToolProvider):
-        async def stream_response(
-            self, request: Any, input_tokens: int = 0, *, request_id: str | None = None
-        ) -> AsyncIterator[str]:
-            raise UpstreamStatusError(400)
-            yield ""
-
-    service = _walk_service(gateway, monkeypatch, Refusing("complete"))
+    """D11 on the walk: a 4xx before any token books nothing, every other failure the upper bound."""
+    provider = FailingProvider(failure)
+    service = _walk_service(gateway, monkeypatch, provider)
 
     async def drain() -> list[str]:
         return [chunk async for chunk in _walk(service)]
 
-    asyncio.run(drain())
+    chunks = asyncio.run(drain())
+    assert provider.requests == 1
+    assert any("chain_exhausted" in chunk or "output_cap" in chunk for chunk in chunks)
+    rows = _rows(gateway)
+    if billed_input is None:
+        assert rows == []
+    else:
+        (row,) = rows
+        expected = (
+            request_prompt_tokens_of_the_walk() if billed_input == "estimate" else billed_input
+        )
+        assert (row.input, row.output) == (expected, 1000)
+        assert row.price_source.endswith("upper bound, call incomplete")
+    _assert_released(gateway, max_tokens=1000)
+
+
+def test_a_refused_status_from_the_real_transport_books_nothing(
+    gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real Messages transport turns a 400 into an in-band event; the walk books nothing for it."""
+    row = price_row(DEFAULT_HOST, WALK_MODEL, on=PRICES_READ_ON)
+    assert row is not None
+    monkeypatch.setitem(
+        prices_module._BY_KEY,
+        ("127.0.0.1", WALK_MODEL),
+        row.model_copy(update={"host": "127.0.0.1"}),
+    )
+    with FakeAnthropicServer(status=400) as server:
+        transport = AnthropicMessagesTransport(
+            ProviderConfig(api_key="sk-ant-api03-fixture-key", base_url=server.base_url),
+            provider_name="anthropic",
+            default_base_url=server.base_url,
+            workspace_id="",
+        )
+        service = _walk_service(gateway, monkeypatch, transport)
+
+        async def drain() -> list[str]:
+            try:
+                return [chunk async for chunk in _walk(service)]
+            finally:
+                await transport.cleanup()
+
+        chunks = asyncio.run(drain())
+    assert len(server.requests) == 1
+    assert any("chain_exhausted" in chunk for chunk in chunks)
     assert _rows(gateway) == []
+    _assert_released(gateway, max_tokens=1000, host="127.0.0.1")
 
 
 @pytest.mark.parametrize("skip", ["rate_limited", "dispatch_deadline"])
@@ -574,6 +709,43 @@ def test_a_billed_failed_hop_reaches_the_turn_cost(
     assert body["metering"]["budget"]["spent_usd"] == str(
         total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     )
+
+
+class RefusedRetryProvider(FailingOnceProvider):
+    """A billed empty first call (the walk retries it with more budget), then an in-band 4xx."""
+
+    def __init__(self) -> None:
+        super().__init__("empty")
+
+    async def stream_response(
+        self, request: Any, input_tokens: int = 0, *, request_id: str | None = None
+    ) -> AsyncIterator[str]:
+        if self.requests == 0:
+            async for chunk in super().stream_response(
+                request, input_tokens, request_id=request_id
+            ):
+                yield chunk
+            return
+        self.requests += 1
+        yield _error_event(400)
+
+
+def test_a_refused_budget_retry_books_only_the_first_call(
+    gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D11 on the budget retry: the retry the upstream refused books nothing and holds nothing."""
+    provider = RefusedRetryProvider()
+    service = _walk_service(gateway, monkeypatch, provider)
+
+    async def drain() -> list[str]:
+        return [chunk async for chunk in _walk(service)]
+
+    asyncio.run(drain())
+    assert provider.requests == 2
+    (row,) = _rows(gateway)
+    assert (row.input, row.output) == (1000, 7)
+    assert "upper bound" not in row.price_source
+    _assert_released(gateway, max_tokens=service._settings.budget_retry_cap)
 
 
 def test_the_budget_retry_reuses_the_provider_the_walk_resolved(

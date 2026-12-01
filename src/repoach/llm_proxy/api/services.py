@@ -207,8 +207,14 @@ class MeteredCall(Protocol):
     def finish(self) -> str | None:
         """Record the call (once) and return one SSE event to send after its stream, if any."""
 
-    def release(self) -> None:
-        """Drop the call unrecorded: its upstream refused it with an error status."""
+    def fail(self, status: int | None, *, output_cap_exceeded: bool = False) -> str | None:
+        """Settle a call that failed (once) by the guard's billing rule; return its SSE event, if any.
+
+        Args:
+            status: The upstream HTTP status behind the failure, raised or
+                reported in-band; None when no answer came.
+            output_cap_exceeded: The reply outgrew its cap.
+        """
 
 
 class GuardRefusal(Protocol):
@@ -224,16 +230,35 @@ class GuardRefusal(Protocol):
         """The SSE event naming the hop that served after this refusal."""
 
 
-def _refused_before_generation(exc: BaseException) -> bool:
-    """True for an upstream 4xx: the provider refused the request, produced nothing, billed nothing.
+def _fail_metered(call: MeteredCall | None, exc: Exception) -> str | None:
+    """Settle a metered call whose dispatch raised ``exc``; the guard decides whether it is billed.
 
-    Every other exit (a timeout, a 5xx, a reply past its cap, a dropped
-    connection) may have produced tokens and is recorded at its upper bound.
+    The dispatch layer only reads what the error says (its upstream
+    status, whether the reply outgrew its cap); the billing rule is the
+    guard's (:meth:`MeteredCall.fail`).
     """
-    if isinstance(exc, OutputCapExceededError):
-        return False
-    status = getattr(exc, "status_code", None)
-    return isinstance(status, int) and 400 <= status < 500
+    if call is None:
+        return None
+    return call.fail(
+        getattr(exc, "status_code", None),
+        output_cap_exceeded=isinstance(exc, OutputCapExceededError),
+    )
+
+
+def _settle_peek(call: MeteredCall | None, peek: PeekResult) -> str | None:
+    """Settle a metered call from what its peek buffered.
+
+    A peek that recovered an upstream status (the transports report it
+    in-band, never raised) settles the call as failed with that status;
+    any other peek settles it as finished.
+    """
+    if call is None:
+        return None
+    for buffered_chunk in peek.buffered:
+        call.feed(buffered_chunk)
+    if peek.upstream_status_code is not None:
+        return call.fail(peek.upstream_status_code)
+    return call.finish()
 
 
 class _MeteredSlot:
@@ -242,16 +267,15 @@ class _MeteredSlot:
     def __init__(self) -> None:
         self.call: MeteredCall | None = None
 
+    def take(self) -> MeteredCall | None:
+        """Return the call in flight, if any, and empty the slot (the caller settles it)."""
+        call, self.call = self.call, None
+        return call
+
     def settle(self) -> str | None:
         """Record the call in flight, if any, and return its metering event."""
-        call, self.call = self.call, None
+        call = self.take()
         return call.finish() if call is not None else None
-
-    def release_unbilled(self) -> None:
-        """Drop the call in flight unrecorded: its upstream answered an error status, nothing ran."""
-        call, self.call = self.call, None
-        if call is not None:
-            call.release()
 
 
 def _keep_event(events: list[str], event: str | None) -> None:
@@ -1029,8 +1053,7 @@ class ClaudeProxyService:
             except Exception as exc:
                 attempt_latency_s = round(time.monotonic() - attempt_started, 3)
                 last_error = exc
-                if _refused_before_generation(exc):
-                    slot.release_unbilled()
+                _keep_event(metering_events, _fail_metered(slot.take(), exc))
                 primary_reason = _classify_failover_reason(exc)
                 strikes = primary_reason not in NO_TRIP_REASONS
                 prior_failures.append((candidate.provider_model_ref, primary_reason))
@@ -1091,10 +1114,7 @@ class ClaudeProxyService:
                     yield event
                 return
 
-            if slot.call is not None:
-                for buffered_chunk in peek.buffered:
-                    slot.call.feed(buffered_chunk)
-            _keep_event(metering_events, slot.settle())
+            _keep_event(metering_events, _settle_peek(slot.take(), peek))
 
             if self._settings.budget_retry_enabled and peek.looks_budget_starved:
                 retry_events: list[str] = []
@@ -1276,29 +1296,20 @@ class ClaudeProxyService:
                     reason=refusal.reason,
                 )
                 return None
-        try:
-            retry_peek = await self._dispatch_budget_retry(
-                candidate=candidate,
-                provider=provider,
-                retry_request=retry_request,
-                input_tokens=input_tokens,
-                dispatch_id=dispatch_id,
-                attempt_index=attempt_index,
-                remaining=remaining,
-                original_max=original_max,
-                enlarged=enlarged,
-            )
-        except BaseException:
-            if metered is not None:
-                metered.finish()
-            raise
-        if metered is not None:
-            if retry_peek is not None:
-                for buffered_chunk in retry_peek.buffered:
-                    metered.feed(buffered_chunk)
-            event = metered.finish()
-            if event is not None and metering_events is not None:
-                metering_events.append(event)
+        retry_peek, event = await self._dispatch_budget_retry(
+            candidate=candidate,
+            provider=provider,
+            retry_request=retry_request,
+            input_tokens=input_tokens,
+            dispatch_id=dispatch_id,
+            attempt_index=attempt_index,
+            remaining=remaining,
+            original_max=original_max,
+            enlarged=enlarged,
+            metered=metered,
+        )
+        if event is not None and metering_events is not None:
+            metering_events.append(event)
         return retry_peek
 
     async def _dispatch_budget_retry(
@@ -1313,8 +1324,19 @@ class ClaudeProxyService:
         remaining: float,
         original_max: int | None,
         enlarged: int,
-    ) -> PeekResult | None:
-        """Send the enlarged retry of :meth:`_retry_with_more_budget` on ``provider`` and peek at it."""
+        metered: MeteredCall | None,
+    ) -> tuple[PeekResult | None, str | None]:
+        """Send the enlarged retry of :meth:`_retry_with_more_budget` on ``provider`` and peek at it.
+
+        The retry's ``metered`` call, when the guard admitted one, is
+        settled on every exit: by its peek (:func:`_settle_peek`), by the
+        error that ended it (:func:`_fail_metered`), or as finished before
+        a cancel or an interrupt propagates.
+
+        Returns:
+            The retry's peek (None when it raised) and the metering event
+            of its settled call, if any.
+        """
         request_id = f"req_{uuid.uuid4().hex[:12]}"
         retry_started = time.monotonic()
         try:
@@ -1337,7 +1359,11 @@ class ClaudeProxyService:
                 error=str(exc)[:200],
                 latency_s=round(time.monotonic() - retry_started, 3),
             )
-            return None
+            return None, _fail_metered(metered, exc)
+        except BaseException:
+            if metered is not None:
+                metered.finish()
+            raise
         logger.info(
             "proxy_budget_retry",
             dispatch_id=dispatch_id,
@@ -1349,7 +1375,7 @@ class ClaudeProxyService:
             got_content=retry_peek.got_content,
             latency_s=round(time.monotonic() - retry_started, 3),
         )
-        return retry_peek
+        return retry_peek, _settle_peek(metered, retry_peek)
 
     def count_tokens(self, request_data: TokenCountRequest) -> TokenCountResponse:
         """Count tokens for a request after applying configured model routing."""
