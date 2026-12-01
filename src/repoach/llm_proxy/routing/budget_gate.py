@@ -13,7 +13,8 @@ A metered candidate whose stream completed is recorded from the
 ``usage`` that stream reported (:class:`SpendMeter`); a complete stream
 reporting no token records nothing.  An incomplete one (disconnect,
 cancel, mid-stream failure, peek timeout) is recorded at the upper bound
-(:func:`record_upper_bound`): the reported prompt count, else the
+(:func:`record_incomplete`, through
+:func:`~repoach.providers.budget.record_upper_bound`): the reported prompt count, else the
 estimate, and an output of at least ``max_tokens``.  A call the upstream
 refused with an error status is not recorded.  Each recorded call adds
 one ``repoach_metering`` event (:func:`metering_event`) carrying its
@@ -52,6 +53,7 @@ from repoach.providers.budget import (
     load_budget_config,
     price_spend,
     record_spend,
+    record_upper_bound,
     refusal_head,
     refused_sentence,
     render_budget_line,
@@ -277,7 +279,7 @@ class MeteredCall:
     The chain walk feeds every chunk the candidate's stream yields, then
     calls :meth:`finish` on every exit of the walk: a complete stream is
     recorded from its real usage, an incomplete one at its upper bound
-    (:func:`record_upper_bound`); the hold is released either way and the
+    (:func:`record_incomplete`); the hold is released either way and the
     ``repoach_metering`` event returned.  :meth:`release` alone is for a
     call its upstream refused with an error status (nothing was produced,
     nothing is billed).  Both are idempotent.
@@ -323,7 +325,7 @@ class MeteredCall:
                     host=self._host,
                     run_id=self._dispatch_id,
                 )
-            return record_upper_bound(
+            return record_incomplete(
                 self._config,
                 self._candidate,
                 self._meter,
@@ -494,7 +496,7 @@ class BudgetDispatchGuard:
         return {}
 
 
-def record_upper_bound(
+def record_incomplete(
     config: BudgetConfig,
     candidate: ModelRef,
     meter: SpendMeter,
@@ -504,34 +506,32 @@ def record_upper_bound(
     host: str,
     run_id: str,
 ) -> str | None:
-    """Record a metered call whose stream ended incomplete at its upper bound.
+    """Record a metered call whose stream ended incomplete through the shared recorder.
 
     A client that disconnected, a cancelled walk, an upstream that failed
-    mid-stream or a peek that timed out leave the real usage unknown: the
-    call may have produced up to ``max_tokens``.  The row takes the real
-    prompt count when the stream reported one (else the estimate), the
-    output at ``max(seen, max_tokens)``, and says so in its ``price_source``.
+    mid-stream or a peek that timed out leave the real usage unknown;
+    :func:`~repoach.providers.budget.record_upper_bound` writes the row
+    from what ``meter`` saw and the figures the call was admitted on.
 
     Returns:
         The ``repoach_metering`` event, None when the row could not be
-        written (logged; the next call is refused).
+        written (logged ``budget_record_failed``; the next call is refused).
     """
     meter.close()
     try:
-        row = price_spend(
+        row, state = record_upper_bound(
+            config,
             host=host,
             model=candidate.model,
-            input_tokens=meter.input or prompt_tokens,
-            output_tokens=max(meter.output, max_tokens),
-            cache_read_tokens=meter.cache_read,
-            cache_write_tokens=meter.cache_write,
+            prompt_tokens=prompt_tokens,
+            max_tokens=max_tokens,
             on=datetime.now(UTC).date(),
             run_id=run_id,
+            reported_input=meter.input,
+            reported_output=meter.output,
+            cache_read_tokens=meter.cache_read,
+            cache_write_tokens=meter.cache_write,
         )
-        row = row.model_copy(
-            update={"price_source": f"{row.price_source}; upper bound, stream incomplete"}
-        )
-        state = record_spend(config, row)
     except BudgetRefusedError as exc:
         logger.error(
             "budget_record_failed candidate={} reason={} message={}",
@@ -540,12 +540,6 @@ def record_upper_bound(
             str(exc)[:300],
         )
         return None
-    logger.warning(
-        "budget_recorded_upper_bound candidate={} cost_usd={} run_id={}",
-        f"{candidate.provider_id}/{candidate.model}",
-        str(row.cost_usd),
-        run_id,
-    )
     return metering_event(
         cost_usd=str(row.cost_usd), price_source=row.price_source, budget=state_json(state)
     )
@@ -573,7 +567,7 @@ __all__ = [
     "gateway_budget_config",
     "is_metered",
     "metering_event",
+    "record_incomplete",
     "record_metered",
-    "record_upper_bound",
     "skip_for_budget",
 ]

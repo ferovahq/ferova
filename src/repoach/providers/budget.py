@@ -120,6 +120,9 @@ BUDGET_REFUSALS: tuple[str, ...] = (
 )
 """Every reason a metered call is refused before dispatch."""
 
+UPPER_BOUND_NOTE = "upper bound, call incomplete"
+"""The end of the ``price_source`` of a row recorded at its upper bound (D11, :func:`record_upper_bound`)."""
+
 SUBSCRIPTION_SUFFIX = "reviewed on the subscription"
 NOT_TAKEN_SUFFIX = "next hop not taken"
 
@@ -798,6 +801,70 @@ def record_spend(config: BudgetConfig, row: SpendRow) -> BudgetState:
     return state
 
 
+def record_upper_bound(
+    config: BudgetConfig,
+    *,
+    host: str,
+    model: str,
+    prompt_tokens: int,
+    max_tokens: int,
+    on: date,
+    run_id: str | None,
+    reported_input: int = 0,
+    reported_output: int = 0,
+    cache_read_tokens: int = 0,
+    cache_write_tokens: int = 0,
+) -> tuple[SpendRow, BudgetState]:
+    """Record a sent call whose real usage is unknown at its upper bound (D11).
+
+    The gateway walk, its budget retry and the direct route all record
+    a call that ended incomplete here, so one row shape says so: the
+    reported prompt count when the stream gave one (else the estimate),
+    an output of ``max(reported_output, max_tokens)``, and a
+    ``price_source`` ending :data:`UPPER_BOUND_NOTE`.  Logs
+    ``budget_recorded_upper_bound`` once.
+
+    Args:
+        config: The budget whose table takes the row.
+        host: The API host the call reached.
+        model: The model id as sent.
+        prompt_tokens: The prompt estimate the call was admitted on.
+        max_tokens: The output cap the call was admitted on.
+        on: The UTC day of the call.
+        run_id: The run or dispatch id kept on the row.
+        reported_input: The prompt count the stream reported, 0 when none.
+        reported_output: The output count the stream reported, 0 when none.
+        cache_read_tokens: The cache-read count the stream reported.
+        cache_write_tokens: The cache-write count the stream reported.
+
+    Returns:
+        The row written and the new total.
+
+    Raises:
+        UnpricedModelError: The model has no price row on ``on``.
+        BudgetLedgerUnwritableError: The row could not be written.
+    """
+    row = price_spend(
+        host=host,
+        model=model,
+        input_tokens=reported_input or prompt_tokens,
+        output_tokens=max(reported_output, max_tokens),
+        cache_read_tokens=cache_read_tokens,
+        cache_write_tokens=cache_write_tokens,
+        on=on,
+        run_id=run_id,
+    )
+    row = row.model_copy(update={"price_source": f"{row.price_source}; {UPPER_BOUND_NOTE}"})
+    state = record_spend(config, row)
+    _log.warning(
+        "budget_recorded_upper_bound",
+        model=model,
+        cost_usd=_usd(row.cost_usd),
+        run_id=run_id,
+    )
+    return row, state
+
+
 def render_budget_line(state: BudgetState, *, warn_ratio: float = DEFAULT_WARN_RATIO) -> str:
     """``spent 41.20 / 108.00 USD, 38 %, since 2026-11-15``, prefixed ``WARN`` past ``warn_ratio``.
 
@@ -924,6 +991,7 @@ __all__ = [
     "REFUSAL_ERRORS",
     "REFUSAL_LEDGER_UNWRITABLE",
     "REFUSAL_UNPRICED_MODEL",
+    "UPPER_BOUND_NOTE",
     "USER_KEY_MESSAGE",
     "WORKSPACE_HEADER",
     "WORKSPACE_ID_VAR",
@@ -948,6 +1016,7 @@ __all__ = [
     "price_spend",
     "recent_spend",
     "record_spend",
+    "record_upper_bound",
     "refusal_head",
     "refused_sentence",
     "render_budget_line",

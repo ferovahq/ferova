@@ -375,7 +375,7 @@ def test_a_client_disconnect_mid_stream_still_records_the_spend(
     (row,) = _rows(gateway)
     assert (row.input, row.output) == (1000, 1000)
     assert row.cost_usd == UPPER_BOUND_COST
-    assert row.price_source.endswith("upper bound, stream incomplete")
+    assert row.price_source.endswith("upper bound, call incomplete")
 
 
 def test_a_cancelled_walk_still_records_the_spend(
@@ -399,7 +399,7 @@ def test_a_cancelled_walk_still_records_the_spend(
     asyncio.run(cancel())
     (row,) = _rows(gateway)
     assert (row.input, row.output) == (request_prompt_tokens_of_the_walk(), 1000)
-    assert row.price_source.endswith("upper bound, stream incomplete")
+    assert row.price_source.endswith("upper bound, call incomplete")
 
 
 def test_an_upstream_error_mid_stream_still_records_the_spend(
@@ -414,7 +414,7 @@ def test_an_upstream_error_mid_stream_still_records_the_spend(
     assert any("chain_exhausted" in chunk for chunk in chunks)
     (row,) = _rows(gateway)
     assert row.output == 1000
-    assert row.price_source.endswith("upper bound, stream incomplete")
+    assert row.price_source.endswith("upper bound, call incomplete")
 
 
 def test_a_peek_timeout_still_records_the_spend(
@@ -429,7 +429,7 @@ def test_a_peek_timeout_still_records_the_spend(
     assert any("chain_exhausted" in chunk for chunk in chunks)
     (row,) = _rows(gateway)
     assert row.input == request_prompt_tokens_of_the_walk()
-    assert row.price_source.endswith("upper bound, stream incomplete")
+    assert row.price_source.endswith("upper bound, call incomplete")
 
 
 def test_an_upstream_error_status_records_nothing(

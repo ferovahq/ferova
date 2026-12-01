@@ -33,6 +33,7 @@ from repoach.providers import prices as prices_module
 from repoach.providers import usage as usage_module
 from repoach.providers.budget import (
     ESTIMATOR_NAME,
+    UPPER_BOUND_NOTE,
     BudgetConfig,
     BudgetExhaustedError,
     BudgetLedgerUnwritableError,
@@ -44,6 +45,7 @@ from repoach.providers.budget import (
     load_budget_config,
     recent_spend,
     record_spend,
+    record_upper_bound,
     render_budget_line,
     request_max_tokens,
     request_prompt_tokens,
@@ -339,8 +341,37 @@ def test_a_direct_call_that_fails_after_it_was_sent_is_recorded_at_its_upper_bou
     config = load_budget_config(clone, tmp_path / "review.db")
     (row,) = recent_spend(config)
     assert row.output == 500
-    assert row.price_source.endswith("upper bound, call failed after send")
+    assert row.price_source.endswith("upper bound, call incomplete")
     _assert_no_hold_left(config, max_tokens=500)
+
+
+def test_record_upper_bound_takes_the_reported_counts_over_the_bound(tmp_path: Path) -> None:
+    """D11: the reported prompt replaces the estimate, a reported output past the cap is kept."""
+    config = _config(tmp_path, "5")
+    on = datetime.now(UTC).date()
+    figures = {"host": ANTHROPIC_HOST, "model": MODEL, "on": on, "run_id": "r1"}
+    bound, _ = record_upper_bound(config, prompt_tokens=100, max_tokens=500, **figures)
+    assert (bound.input, bound.output) == (100, 500)
+    reported, state = record_upper_bound(
+        config,
+        prompt_tokens=100,
+        max_tokens=500,
+        reported_input=1000,
+        reported_output=800,
+        cache_read_tokens=7,
+        **figures,
+    )
+    assert (reported.input, reported.output, reported.cache_read) == (1000, 800, 7)
+    below, _ = record_upper_bound(
+        config, prompt_tokens=100, max_tokens=500, reported_output=20, **figures
+    )
+    assert below.output == 500
+    for row in (bound, reported, below):
+        assert row.price_source.endswith(f"; {UPPER_BOUND_NOTE}")
+        assert row.run_id == "r1"
+    assert UPPER_BOUND_NOTE == "upper bound, call incomplete"
+    assert state.spent_usd == bound.cost_usd + reported.cost_usd
+    assert len(recent_spend(config)) == 3
 
 
 def _assert_no_hold_left(config: BudgetConfig, *, max_tokens: int) -> None:
@@ -396,7 +427,7 @@ def test_direct_failed_call_billing_by_status(
     if billed:
         (row,) = rows
         assert row.output == 500
-        assert row.price_source.endswith("upper bound, call failed after send")
+        assert row.price_source.endswith("upper bound, call incomplete")
     else:
         assert rows == []
     _assert_no_hold_left(config, max_tokens=500)
