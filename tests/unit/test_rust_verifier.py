@@ -126,6 +126,35 @@ def test_cargo_check_runs_a_project_command_once(
     assert (tmp_path / "calls").read_text().splitlines() == ["check --workspace"]
 
 
+def test_cargo_check_file_override_runs_per_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = _fake_cargo(tmp_path, monkeypatch, "exit 0")
+
+    report = run_verifiers(tmp_path, files, _config("cargo check --bin {file}"))
+
+    [outcome] = report.outcomes
+    assert outcome.status is VerifierStatus.PASS
+    assert outcome.paths == tuple(files)
+    assert (tmp_path / "calls").read_text().splitlines() == [
+        "check --bin one.rs",
+        "check --bin two.rs",
+    ]
+
+
+def test_cargo_check_opted_in_without_cargo_is_not_applicable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    (tmp_path / "one.rs").write_text("pub fn value() -> u32 { 2 }\n")
+
+    report = run_verifiers(tmp_path, ["one.rs"], _config(_OPT_IN))
+
+    [outcome] = report.outcomes
+    assert outcome.status is VerifierStatus.NOT_APPLICABLE
+    assert outcome.detail == "binary not found: cargo"
+
+
 def test_cargo_check_opt_in_failure_blocks_unless_advisory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -240,6 +269,70 @@ def test_cargo_selector_with_zero_passing_tests_does_not_pass(
     assert (tmp_path / "calls").read_text().splitlines() == [
         "test --workspace tests::absent -- --exact"
     ]
+
+
+@pytest.mark.parametrize(
+    ("source", "present"),
+    [
+        ('#[tokio::test(flavor = "multi_thread")]\nasync fn target() {}\n', True),
+        ("#[test]\n#[should_panic]\nfn target() {}\n", True),
+        ("#[test]\n/// Documented.\n// Noted.\nfn target() {}\n", True),
+        ("#[test]\npub fn target() {}\n", True),
+        ("#[test]\npub(crate) fn target() {}\n", True),
+        ("#[tokio::test]\npub(in crate::tests) async fn target() {}\n", True),
+        ("#[test]\n// fn target() {}\nfn other() {}\n", False),
+        ("pub fn target() {}\n", False),
+    ],
+)
+def test_cargo_test_present_matches_attribute_variants(
+    tmp_path: Path, source: str, present: bool
+) -> None:
+    (tmp_path / "lib.rs").write_text(source)
+    selector = parse_selector("cargo test tests::target")
+    assert selector is not None
+
+    assert selector_present(tmp_path, selector) is present
+
+
+@pytest.mark.parametrize("directory", ["target", ".hidden"])
+def test_cargo_test_present_ignores_build_and_dot_directories(
+    tmp_path: Path, directory: str
+) -> None:
+    (tmp_path / directory).mkdir()
+    (tmp_path / directory / "lib.rs").write_text("#[test]\nfn target() {}\n")
+    selector = parse_selector("cargo test target")
+    assert selector is not None
+
+    assert not selector_present(tmp_path, selector)
+
+
+def test_cargo_selector_passes_when_one_of_several_binaries_runs_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_cargo(
+        tmp_path,
+        monkeypatch,
+        'echo "test result: ok. 0 passed; 0 failed"\necho "test result: ok. 1 passed; 0 failed"',
+    )
+    selector = parse_selector("cargo test tests::present")
+    assert selector is not None
+
+    passed, tail = run_selector(tmp_path, selector, _config())
+
+    assert passed, tail
+
+
+def test_cargo_selector_with_a_failing_exit_does_not_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_cargo(tmp_path, monkeypatch, 'echo "test result: ok. 1 passed; 0 failed"\nexit 101')
+    selector = parse_selector("cargo test tests::present")
+    assert selector is not None
+
+    passed, tail = run_selector(tmp_path, selector, _config())
+
+    assert not passed
+    assert "exit status 101" in tail
 
 
 @pytest.mark.parametrize(

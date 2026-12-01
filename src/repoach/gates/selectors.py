@@ -172,7 +172,8 @@ def _cargo_test_present(root: Path, name: str) -> bool:
     """Look for a Rust test declaration by its trailing name without running Cargo."""
     pattern = re.compile(
         r"(?m)^\s*#\[\s*(?:\w+::)*test\s*(?:\([^\n]*\))?\s*\]"
-        r"\s*(?:#\[[^\n]*\]\s*)*(?:async\s+)?fn\s+" + re.escape(name) + r"\s*\("
+        r"\s*(?:(?:#\[[^\n]*\]|//[^\n]*\n)\s*)*"
+        r"(?:pub(?:\s*\([^)\n]*\))?\s+)?(?:async\s+)?fn\s+" + re.escape(name) + r"\s*\("
     )
     for directory, dirs, files in os.walk(root):
         dirs[:] = [entry for entry in dirs if entry != "target" and not entry.startswith(".")]
