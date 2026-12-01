@@ -1100,6 +1100,7 @@ class ClaudeProxyService:
                 retry_events: list[str] = []
                 retry_peek = await self._retry_with_more_budget(
                     candidate=candidate,
+                    provider=provider,
                     attempt_request=attempt_request,
                     input_tokens=input_tokens,
                     dispatch_id=dispatch_id,
@@ -1215,6 +1216,7 @@ class ClaudeProxyService:
         self,
         *,
         candidate: ResolvedModel,
+        provider: BaseProvider,
         attempt_request: MessagesRequest,
         input_tokens: int,
         dispatch_id: str,
@@ -1229,7 +1231,8 @@ class ClaudeProxyService:
         ``looks_budget_starved``.  Rather than fail over — discarding a
         capable model that only needed headroom — retry the SAME candidate
         with ``max_tokens`` enlarged by ``budget_retry_factor`` (floored
-        and capped).  Returns the retry's :class:`PeekResult`, or ``None``
+        and capped), on the ``provider`` the walk already resolved for it.
+        Returns the retry's :class:`PeekResult`, or ``None``
         when no enlargement is possible or the retry raised.
 
         SP-CHAIN-REQUEST-BUDGET: before issuing the retry, ``deadline`` is
@@ -1261,7 +1264,7 @@ class ClaudeProxyService:
         if self._dispatch_guard is not None:
             metered, refusal = self._dispatch_guard.judge(
                 ModelRef.parse(candidate.provider_model_ref),
-                self._provider_getter(candidate.provider_id),
+                provider,
                 retry_request,
                 dispatch_id=dispatch_id,
             )
@@ -1276,6 +1279,7 @@ class ClaudeProxyService:
         try:
             retry_peek = await self._dispatch_budget_retry(
                 candidate=candidate,
+                provider=provider,
                 retry_request=retry_request,
                 input_tokens=input_tokens,
                 dispatch_id=dispatch_id,
@@ -1301,6 +1305,7 @@ class ClaudeProxyService:
         self,
         *,
         candidate: ResolvedModel,
+        provider: BaseProvider,
         retry_request: MessagesRequest,
         input_tokens: int,
         dispatch_id: str,
@@ -1309,11 +1314,10 @@ class ClaudeProxyService:
         original_max: int | None,
         enlarged: int,
     ) -> PeekResult | None:
-        """Send the enlarged retry of :meth:`_retry_with_more_budget` and peek at it."""
+        """Send the enlarged retry of :meth:`_retry_with_more_budget` on ``provider`` and peek at it."""
         request_id = f"req_{uuid.uuid4().hex[:12]}"
         retry_started = time.monotonic()
         try:
-            provider = self._provider_getter(candidate.provider_id)
             stream = provider.stream_response(
                 retry_request, input_tokens=input_tokens, request_id=request_id
             )

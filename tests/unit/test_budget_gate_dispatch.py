@@ -576,6 +576,29 @@ def test_a_billed_failed_hop_reaches_the_turn_cost(
     )
 
 
+def test_the_budget_retry_reuses_the_provider_the_walk_resolved(
+    gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The budget retry dispatches on the walk's provider: the getter is asked once for the hop."""
+    provider = FailingOnceProvider("empty")
+    service = _walk_service(gateway, monkeypatch, provider)
+    asked: list[str] = []
+
+    def counting_getter(provider_id: str) -> BaseProvider:
+        asked.append(provider_id)
+        return provider
+
+    service._provider_getter = counting_getter
+
+    async def drain() -> list[str]:
+        return [chunk async for chunk in _walk(service)]
+
+    chunks = asyncio.run(drain())
+    assert any("metered answer" in chunk for chunk in chunks)
+    assert provider.requests == 2
+    assert asked == ["anthropic"]
+
+
 def test_a_turn_with_a_billed_failover_and_a_refused_hop_sums_the_cost_and_keeps_the_latest_budget(
     gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
