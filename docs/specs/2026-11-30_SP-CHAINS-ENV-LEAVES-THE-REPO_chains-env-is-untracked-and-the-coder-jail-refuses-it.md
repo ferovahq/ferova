@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-ENV-LEAVES-THE-REPO
 title: chains.env leaves the repository, the Coder jail refuses the new chain file names, and the docs name the user chains file
-version: "0.18"
+version: "0.19"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -13,10 +13,12 @@ owns:
 
 depends_on:
   - SP-USER-CHAINS-FILE-RESOLVER
+  - SP-PROXY-REPORTS-CHAIN-ROLE
   - SP-CODER-PROXY-OWN-CHAIN
   - SP-LEGACY-CHAINS-MIGRATION
   - SP-CHAINS-INIT-AND-WRITERS
   - SP-CHAINS-SINGLE-SOURCE
+  - SP-CI-USER-CHAINS-FILES
   - SP-CODER-CHAINS-GUARD
   - SP-UNIVERSAL-GATES
   - SP-CI-STATUS-CLIENT-CLASSIFY
@@ -42,6 +44,9 @@ constraints: {}
 # chains.env leaves the repository
 
 ## Intent
+
+Amended (0.19, 2026-12-01, review findings): `depends_on` names the owner
+of the CI chain files, and S3e.
 
 Amended (0.18, 2026-12-01, owner mandate): S3e is among the slices S4
 follows.
@@ -77,13 +82,6 @@ every owned file S4 edits (Architecture Impact).
 Amended (0.7, 2026-11-30, review findings): the state S4 starts from and
 leaves is the S3b and S4 rows of the umbrella's table "State after each
 slice".
-
-Amended (0.6, 2026-11-30, review findings): the template comparison is check
-C3 of the umbrella's table "One-time checks by slice".
-
-Amended (0.5, 2026-11-30, review findings): S4 also drops the root
-`chains.env` entry of `.github/affected-jobs.toml`, which S2 keeps (AC7d),
-and its Interface lists everything it carries.
 
 Slice S4 of SP-CHAINS-PER-USER, the last one (the umbrella holds the
 facts F1–F18, the full decisions and the rationale; this spec restates
@@ -199,6 +197,8 @@ Modules and owners:
 | `is_path_allowed` | `src/repoach/review/coder_loop.py` | SP-CI-STATUS-CLIENT-CLASSIFY |
 | `GatesConfig` | `src/repoach/gates/config.py` | SP-UNIVERSAL-GATES |
 | the root chain file | `chains.env` | SP-CHAINS-SINGLE-SOURCE |
+| the CI review chain | `.github/review-chains.env` | SP-CI-USER-CHAINS-FILES |
+| the CI Coder chain | `.github/coder-chains.env` | SP-CI-USER-CHAINS-FILES |
 | the suite trigger entry | `.github/affected-jobs.toml` | SP-AFFECTED-JOBS-TABLE |
 | the ignore rule | `.gitignore` | unowned |
 
@@ -225,12 +225,15 @@ still copies it.
 - Adds dependency: SP-CHAINS-ENV-LEAVES-THE-REPO ->
   SP-USER-CHAINS-FILE-RESOLVER (ordering), SP-CHAINS-INIT-AND-WRITERS
   (the template it owns),
+  SP-PROXY-REPORTS-CHAIN-ROLE (ordering),
   SP-CODER-PROXY-OWN-CHAIN (ordering), SP-LEGACY-CHAINS-MIGRATION
   (ordering, and the migration users run before pulling S4),
   SP-CHAINS-SINGLE-SOURCE (drops `chains.env` from its `owns.code`) and
   SP-CODER-CHAINS-GUARD (extends the jail).
 - Adds dependency: SP-UNIVERSAL-GATES (`GatesConfig`, in the jail
   signature).
+- Adds dependency: SP-CI-USER-CHAINS-FILES (the CI chain files: the C3
+  fix edits the review one, AC8b reads both).
 - Adds dependency, owners of the other owned files S4 edits:
   SP-CI-STATUS-CLIENT-CLASSIFY (`review/coder_loop.py`),
   SP-AFFECTED-JOBS-TABLE (`.github/affected-jobs.toml`), and for the G7

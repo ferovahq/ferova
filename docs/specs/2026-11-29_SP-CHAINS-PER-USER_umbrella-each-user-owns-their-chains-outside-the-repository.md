@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-PER-USER
 title: Umbrella — each user owns their capability chains in a file outside the repository
-version: "0.24"
+version: "0.25"
 status: proposed
 author: jfaye
 created: 2026-11-29
@@ -26,6 +26,9 @@ constraints: {}
 ---
 
 # Umbrella — each user owns their capability chains in a file outside the repository
+
+Amendment (0.25, 2026-12-01, review findings): S4 declares the owner of
+the CI chain files and lists every earlier slice it depends on.
 
 Amendment (0.24, 2026-12-01, review findings and owner mandate): the
 Coder client is built in `Coder.__init__`, not in the Coder loop; `repoach
@@ -1184,7 +1187,8 @@ most one spec. AC9 named the same file as AC3; since 0.17 it has its own,
   - Each slice after S1 -> the previous slice (ordering), in the order
     S1, S2, S3a, S3d, S3e, S3b, S3c, S4: S3d depends on S3a, S3e on S3a
     and S3d, S3b on S3a, S3d and S3e, S3c on S3a, S3d and S3b, and S4 on
-    S3d, S3b and S3c.
+    S3a, S3d, S3e, S3b and S3c. S4 also depends on S1, whose CI chain
+    files it may fix (C3) and reads (AC8b).
 - New / changed coupling: `settings.py` (owned by
   SP-PROXY-FIRST-BYTE-DEADLINE) gains the resolver functions. That adds
   no import edge: `settings.py` already imports `core.paths`
