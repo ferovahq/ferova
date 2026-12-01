@@ -1,7 +1,7 @@
 ---
 id: SP-GATE-NAMES-FORMAT-SKEW
 title: Umbrella — the released merge gate names every value a newer develop wrote that it cannot read, and never reads a non-judgement as green
-version: 0.5
+version: 0.6
 status: approved
 author: agent
 created: 2026-11-17
@@ -26,6 +26,8 @@ Amendment (0.3, 2026-11-18): personal strings replaced by placeholders (SP-SCRUB
 Amendment (0.4, 2026-12-01): decision (h) and the amended child 4 row, approved by the owner on 2026-11-17 and drafted as 0.3, are merged with the 0.3 above. The End state and C4 now name the release head as pushed by the configured member-class identity (decision h, O4). In decision (h), "child 4 (its 0.3)" means the 2026-11-17 draft of that child, not the published 0.3 scrub. The `ci.yml` line references of F8 are marked as those of the measurement. Decisions (g) and (h), the child 4 row and O4 no longer limit the identity's admission to the release pull request: the head is pushed by a configured member-class identity; when that identity is outside `REPOACH_ALLOWED_ACTORS` the runs of a pull request into `develop` are skipped, when it is the owner's token they run; in both cases no run is `action_required`.
 
 Amendment (0.5, 2026-12-01): C2 accepts as merger the identity configured in `REPOACH_MERGE_ACTOR` (decision h) once child 4 has landed, and `app/github-actions` only for a merge made before that.
+
+Amendment (0.6, 2026-12-01): the child 4 row and C2 cite child 4's D8 for what differs between the App and the owner's token (the variables, the mint step, `mergedBy`).
 
 ## Intent
 
@@ -179,7 +181,7 @@ produced.
 | 1 | SP-SKIPPED-REQUIRED-CHECK-IS-NOT-GREEN | F7, F8 (R1): a skipped required check is green; one constant in two copies | ~30 + 150 lines, one recorded fixture | — | agent |
 | 2 | SP-LEDGER-FORMAT-IS-VERSIONED | F4–F6: an unknown ledger value is a traceback; no format version on the ledger | ~220 + 260 lines, one SQL fixture, one script | — | agent |
 | 3 | SP-HEAD-CONFIG-SKEW-IS-NAMED | F9: an unknown key in the head's `repoach.toml` is a traceback | ~40 + 120 lines | — | agent |
-| 4 | SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR | F8 (R3): the release pull request's `CI` is held for approval, then skipped, for the bot actor; 0.3: the head is pushed by a member-class identity (an App, or the owner's token), chosen by a live oracle, admitted by the clause on the same-repo `develop` → `main` pull request; the approval policy stays strictest | ~30 lines of YAML (clause + token mint in two merge steps) + 120 lines of test; one secret, two variables (owner setup) | SP-CI-JOBS-NO-OP-WHEN-NOT-AFFECTED (same file, lands after #310) | hand (`ci.yml` is on no bot's path) |
+| 4 | SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR | F8 (R3): the release pull request's `CI` is held for approval, then skipped, for the bot actor; 0.3: the head is pushed by a member-class identity (an App, or the owner's token), chosen by a live oracle, admitted by the clause on the same-repo `develop` → `main` pull request; the approval policy stays strictest | ~30 lines of YAML (clause + the merge token in two merge steps, minted for the App) + 120 lines of test; one secret, one or two variables (owner setup; child 4, D8) | SP-CI-JOBS-NO-OP-WHEN-NOT-AFFECTED (same file, lands after #310) | hand (`ci.yml` is on no bot's path) |
 
 - G2 (no traceback): over the first twenty `merge-on-ci.yml` runs after 3 lands, no run concludes `failure` with a Python traceback in "Run the merge gate at head"; every non-merge ends in exit 5 with a `SKIP_*` outcome in the attempts comment.
 - G3 (named on the pull request): every skew refusal is one line of the merge attempts comment carrying the reader version, the writer version or head, and the value refused.
@@ -253,7 +255,7 @@ flowchart LR
 ## Success conditions
 
 - C1 (external oracle: the forge): over the first twenty `merge-on-ci.yml` runs after 3 lands, `gh run list --workflow "Merge on CI (event-driven gate)" --json conclusion,databaseId` shows no `failure` whose `--log-failed` holds `Traceback`; the count and the run ids are written beside this line.
-- C2 (external oracle: `repoach review merge-attempts <n>`): the first pull request held by a skew after 2 lands shows one `SKIP_LEDGER_SKEW` or `SKIP_CONFIG_SKEW` attempt naming the value, the writer version and the reader version; the pull request merges after the release without an admin merge (`gh pr view <n> --json mergedBy` is, once 4 has landed, the identity configured in `REPOACH_MERGE_ACTOR` (decision h: the `repoach-merge` App, shown as `app/repoach-merge`, or the owner's login under the owner's token), and `app/github-actions` for a merge made before 4 lands; or the owner through `gh pr merge`; never "admin").
+- C2 (external oracle: `repoach review merge-attempts <n>`): the first pull request held by a skew after 2 lands shows one `SKIP_LEDGER_SKEW` or `SKIP_CONFIG_SKEW` attempt naming the value, the writer version and the reader version; the pull request merges after the release without an admin merge (`gh pr view <n> --json mergedBy` is, once 4 has landed, the identity configured in `REPOACH_MERGE_ACTOR` (decision h: the `repoach-merge` App, shown as `app/repoach-merge`, or the owner's login under the owner's token), and `app/github-actions` for a merge made before 4 lands; or the owner through `gh pr merge`. Under the owner's token `mergedBy` reads the same for a lane merge and a manual one (child 4, D8), so the verifier also writes the id of the `merge-on-ci.yml` run that merged it, or that the owner merged by hand; never "admin").
 - C3 (external oracle: `gh api .../commits/<sha>/check-runs` and `repoach review gate <n>`): on a head whose `CI` run concluded `skipped` (a bot-actored push before 4 lands, or the fixture head `79b9321` replayed), the gate prints `required_check_failed: … =SKIPPED`, never `CI green at head`.
 - C4 (external oracle: `gh run list --commit <release head>`): the first release pull request after 4 lands has a `CI` run with conclusion `success` created by the `pull_request` event on its head pushed by the configured member-class identity, with no close/reopen in `gh pr view --json timelineItems` (or the issue events) of that pull request.
 
