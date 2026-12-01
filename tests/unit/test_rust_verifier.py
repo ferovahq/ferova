@@ -306,6 +306,7 @@ def test_cargo_test_present_matches_attribute_variants(
         "\n" * 200000,
         "#[test]" + "//x\n" * 20000,
     ],
+    ids=["empty-attributes", "open-test-parens", "blank-lines", "comment-lines"],
 )
 def test_cargo_test_present_is_linear_on_hostile_sources(tmp_path: Path, source: str) -> None:
     (tmp_path / "lib.rs").write_text(source)
@@ -354,6 +355,57 @@ def test_cargo_test_present_ignores_build_and_dot_directories(
     assert not selector_present(tmp_path, selector)
 
 
+def test_cargo_test_present_ignores_symlinked_sources(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "lib.rs").write_text("#[test]\nfn target() {}\n")
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "linked.rs").symlink_to(outside / "lib.rs")
+    (root / "linked_dir").symlink_to(outside, target_is_directory=True)
+    selector = parse_selector("cargo test tests::target")
+    assert selector is not None
+
+    assert not selector_present(root, selector)
+
+
+def test_cargo_test_present_skips_unreadable_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unreadable = tmp_path / "unreadable.rs"
+    unreadable.write_text("#[test]\nfn other() {}\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/lib.rs").write_text("#[test]\nfn target() {}\n")
+    real_read_text = Path.read_text
+    read: list[Path] = []
+
+    def read_text(path: Path, *args: object, **kwargs: object) -> str:
+        read.append(path)
+        if path == unreadable:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    selector = parse_selector("cargo test tests::target")
+    assert selector is not None
+
+    assert selector_present(tmp_path, selector)
+    assert read == [unreadable, tmp_path / "src/lib.rs"]
+
+
+def test_cargo_selector_with_an_ignored_test_does_not_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_cargo(tmp_path, monkeypatch, 'echo "test result: ok. 0 passed; 0 failed; 1 ignored"')
+    selector = parse_selector("cargo test tests::ignored")
+    assert selector is not None
+
+    passed, tail = run_selector(tmp_path, selector, _config())
+
+    assert not passed
+    assert "no passing Cargo test matched 'tests::ignored'" in tail
+
+
 def test_cargo_selector_passes_when_one_of_several_binaries_runs_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -368,6 +420,9 @@ def test_cargo_selector_passes_when_one_of_several_binaries_runs_it(
     passed, tail = run_selector(tmp_path, selector, _config())
 
     assert passed, tail
+    assert (tmp_path / "calls").read_text().splitlines() == [
+        "test --workspace tests::present -- --exact"
+    ]
 
 
 def test_cargo_selector_with_a_failing_exit_does_not_pass(
