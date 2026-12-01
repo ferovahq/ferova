@@ -1,7 +1,7 @@
 ---
 id: SP-LEGACY-CHAINS-MIGRATION
 title: A checkout chains.env is announced and migrated to the user chains file, and doctor shows both chains
-version: "0.6"
+version: "0.7"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -27,6 +27,9 @@ constraints: {}
 # A checkout chains.env is announced and moved to the user chains file
 
 ## Intent
+
+Amended (0.7, 2026-12-01, review findings): migrating the resolved file
+onto itself does nothing.
 
 Amended (0.6, 2026-12-01, review findings): `depends_on` names the
 owner of `chains.env`.
@@ -59,6 +62,7 @@ is told so, can move it with one command, and sees both chains in
   its default under `user_config_dir()`; S3a implements it.
 - D7: the legacy path is the review role's alone. `migrate-config` gains a
   third step, `migrate_chains`, with the semantics of `migrate_env`:
+  when both paths, symlinks followed, are the same file, do nothing;
   `<root>/chains.env` present and user file absent, move it; both present
   and byte-identical, remove the checkout copy; both present and different,
   `MigrationRefusedError`; `--dry-run` prints the step. It never creates
@@ -225,7 +229,8 @@ See the umbrella.
   checkout `chains.env`, removes an identical one, refuses a different one
   with exit 2, and `--dry-run` changes nothing. A moved file is `0600`,
   even from a `0664` copy. It creates no Coder file and runs no git
-  command.
+  command. With `REPOACH_CHAINS_FILE` naming `<root>/chains.env`,
+  directly or through a symlink, it changes nothing and the file stays.
   `tests/unit/test_migrate_chains.py`
 - [ ] AC6b: migration while `chains.env` is tracked (D7), real git, a
   temp origin and a clone. After `migrate_chains` moved the tracked

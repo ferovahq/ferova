@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-PER-USER
 title: Umbrella — each user owns their capability chains in a file outside the repository
-version: "0.26"
+version: "0.27"
 status: proposed
 author: jfaye
 created: 2026-11-29
@@ -26,6 +26,9 @@ constraints: {}
 ---
 
 # Umbrella — each user owns their capability chains in a file outside the repository
+
+Amendment (0.27, 2026-12-01, review findings): `migrate_chains` does
+nothing when the checkout file is the resolved user file (D7, AC6).
 
 Amendment (0.26, 2026-12-01, review findings): S3d and S3c declare the
 owner of `chains.env`, and AC2 dates each criterion split.
@@ -538,6 +541,8 @@ working directory without naming it: `scripts/job_proxy.sh:135`
       the reviewers run with. It never creates the Coder chains file,
       which the user composes by hand or with `chains-init --role coder`
       (D4).
+    - Both paths, symlinks followed, are the same file: do nothing, so
+      the only copy is never removed.
     - `<root>/chains.env` present and user file absent: move it.
     - Both present and byte-identical: remove the checkout copy.
     - Both present and different: `MigrationRefusedError`.
