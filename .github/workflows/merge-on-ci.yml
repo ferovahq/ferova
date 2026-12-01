@@ -225,6 +225,8 @@ jobs:
           repositories: repoach
           permission-contents: write
           permission-pull-requests: write
+          permission-checks: read
+          permission-statuses: read
 
       - name: Run the merge gate at head
         if: steps.resolve.outputs.pr_number != '' && steps.ledger.outputs.db_ready == 'yes'

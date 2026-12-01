@@ -49,6 +49,8 @@ _MINT_WITH = {
     "repositories": "repoach",
     "permission-contents": "write",
     "permission-pull-requests": "write",
+    "permission-checks": "read",
+    "permission-statuses": "read",
 }
 
 _RELEASE_PAIR = re.compile(r"release (?:PR|pull request) `([^`]+)` → `([^`]+)`")

@@ -64,15 +64,18 @@ These steps need the owner's accounts; no agent can do them.
    is a member-class identity's, not `github-actions[bot]`'s, which GitHub
    holds for approval.
    - Create the App on the `repoachhq` organisation: repository
-     permissions *Contents: Read and write* and *Pull requests: Read and
-     write*, nothing else, no webhook. Install it on this repository only.
+     permissions *Contents: Read and write*, *Pull requests: Read and
+     write*, *Checks: Read-only* and *Commit statuses: Read-only*, nothing
+     else, no webhook. Install it on this repository only. The merge step
+     reads the head's check runs and status rollup with this token; without
+     the two reads the CI gate cannot see the checks and nothing merges.
    - Repository secret `REPOACH_MERGE_APP_PRIVATE_KEY`: the App's private
      key. Repository variable `REPOACH_MERGE_APP_ID`: the App id.
      Repository variable `REPOACH_MERGE_ACTOR`: the App's bot login,
      `<slug>[bot]`. Nothing of this goes into a file of the tree.
    - Each merge job mints a token with
      `actions/create-github-app-token` (pinned by commit SHA), limited to
-     this repository and those two permissions; the action masks it. Only
+     this repository and those four permissions; the action masks it. Only
      the merge step receives it; every other step keeps `GITHUB_TOKEN`.
      A rotated key or an uninstalled App fails the mint step, so the merge
      never happens under another identity.
