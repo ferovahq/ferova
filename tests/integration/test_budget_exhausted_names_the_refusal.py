@@ -9,9 +9,11 @@ providers that count their requests.  No network, no key, no spend.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
-from collections.abc import Iterator
+import time
+from collections.abc import AsyncIterator, Iterator
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -59,6 +61,56 @@ ROLES = (
 )
 
 
+SCHEDULES = ("in_flight", "one_at_a_time")
+"""How the four reviewers reach the metered upstream.
+
+``in_flight``: every reviewer's call reaches an upstream before any
+answers (:class:`GatedProvider`), so every admission sees held
+estimates only.  ``one_at_a_time``: one reviewer runs at a time
+(``ReviewTeamOrchestrator(max_workers=1)``), so every admission after the
+first sees a recorded row.
+"""
+
+GATE_TIMEOUT_S = 20.0
+
+BUDGET = "0.10"
+"""The budget of both next-hop tests, chosen to refuse under every schedule.
+
+Every estimate is at least 0.03 USD (1500 output tokens at 20 USD/Mtok),
+so four held estimates pass 0.10 and the guard refuses at least one call
+whatever the prompt length.  One recorded call (30 000 input tokens at
+4 USD/Mtok plus 100 output tokens, 0.122 USD) already passes 0.10, so one
+reviewer at a time gets one metered call and three on the tail.  The
+first call is admitted while its estimate stays under 0.10, which holds
+for prompts up to about 56 000 characters.
+"""
+
+
+class GatedProvider(CountingProvider):
+    """A slow metered upstream: it answers once every reviewer's call has reached an upstream.
+
+    A call the guard refused goes straight to ``tail``, so the gate opens
+    once the calls waiting here plus the tail's requests make one per role.
+    """
+
+    def __init__(self, text: str, *, input_tokens: int, output_tokens: int) -> None:
+        super().__init__(text, input_tokens=input_tokens, output_tokens=output_tokens)
+        self.arrived = 0
+        self.tail: CountingProvider | None = None
+
+    async def stream_response(
+        self, request: Any, input_tokens: int = 0, *, request_id: str | None = None
+    ) -> AsyncIterator[str]:
+        self.arrived += 1
+        deadline = time.monotonic() + GATE_TIMEOUT_S
+        while self.arrived + (self.tail.requests if self.tail else 0) < len(ROLES):
+            if time.monotonic() > deadline:
+                raise AssertionError("gate never opened")
+            await asyncio.sleep(0.005)
+        async for chunk in super().stream_response(request, input_tokens, request_id=request_id):
+            yield chunk
+
+
 class _Shim:
     """Stands for ``httpx.Client(...)`` in the adapter: the open gateway test client."""
 
@@ -72,7 +124,7 @@ class _Shim:
         return None
 
 
-@pytest.fixture
+@pytest.fixture(params=SCHEDULES)
 def gateway(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> Iterator[dict[str, Any]]:
@@ -97,8 +149,15 @@ def gateway(
     monkeypatch.setattr(get_settings(), "breaker_probe_seed_db", str(state_db))
     monkeypatch.setattr(get_settings(), "breaker_state_persist_enabled", False)
     monkeypatch.setattr("time.sleep", lambda *_a, **_kw: None)
-    metered = CountingProvider(APPROVE, input_tokens=30_000, output_tokens=100)
+    schedule = request.param
     tail = CountingProvider(APPROVE, input_tokens=1000, output_tokens=100)
+    metered: CountingProvider
+    if schedule == "in_flight":
+        gated = GatedProvider(APPROVE, input_tokens=30_000, output_tokens=100)
+        gated.tail = tail
+        metered = gated
+    else:
+        metered = CountingProvider(APPROVE, input_tokens=30_000, output_tokens=100)
     app = create_app()
     with TestClient(app) as client:
         app.state.provider_registry = FakeRegistry({"anthropic": metered, "claude_code": tail})
@@ -115,16 +174,24 @@ def gateway(
             monkeypatch.setattr(
                 f"repoach.review.orchestrator.{name}", lambda _cls=cls, **_kw: build(_cls)
             )
-        yield {"repo": repo, "state_db": state_db, "metered": metered, "tail": tail}
+        yield {
+            "repo": repo,
+            "state_db": state_db,
+            "metered": metered,
+            "tail": tail,
+            "schedule": schedule,
+            "max_workers": len(ROLES) if schedule == "in_flight" else 1,
+        }
 
 
-def _review(tmp_path: Path, forge: _StubGitHubForge):
+def _review(tmp_path: Path, forge: _StubGitHubForge, gateway: dict[str, Any]):
     def review(pr_number: int, **kwargs: Any) -> TeamOutcome:
         return ReviewTeamOrchestrator(
             forge=forge,
             db_path=tmp_path / "review.db",
             post_to_github=kwargs["post"],
             repo_root=tmp_path,
+            max_workers=gateway["max_workers"],
         ).review_pr(pr_number)
 
     return review
@@ -139,22 +206,24 @@ def _spend_rows(state_db: Path) -> int:
 def test_review_pr_completes_on_the_subscription_and_names_it_in_json_and_comment(
     tmp_path: Path, gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("REPOACH_BUDGET_USD", "0.15")
+    monkeypatch.setenv("REPOACH_BUDGET_USD", BUDGET)
     forge = _StubGitHubForge()
-    with patch("repoach.cli.review_cmds.run_review", _review(tmp_path, forge)):
+    with patch("repoach.cli.review_cmds.run_review", _review(tmp_path, forge, gateway)):
         result = CliRunner().invoke(review_app, ["pr", "288"])
 
     payload = json.loads(result.stdout)
     assert payload["final_verdict"] == "APPROVE", result.output
     metered, tail = gateway["metered"].requests, gateway["tail"].requests
     assert metered >= 1 and tail >= 1 and metered + tail == len(ROLES)
+    if gateway["schedule"] == "one_at_a_time":
+        assert (metered, tail) == (1, 3)
     assert metered == _spend_rows(gateway["state_db"])
     assert payload["provider"]["refusal"] == "budget_exhausted"
     assert payload["provider"]["served_by"] == "claude_code/opus"
     assert len(payload["provider"]["served_by_reviewer"]) == tail
     assert any(FALLBACK_LINE.match(note) for note in payload["provider"]["notes"])
     assert payload["cost"]["review_usd"] is not None
-    assert payload["cost"]["budget"]["budget_usd"] == "0.15"
+    assert payload["cost"]["budget"]["budget_usd"] == BUDGET
     assert STDERR_FALLBACK_LINE.search(result.stderr)
     assert re.search(r"^repoach: cost: \d+\.\d\d USD \(budget ", result.stderr, re.MULTILINE)
     (archive,) = forge.archive_calls
@@ -164,15 +233,16 @@ def test_review_pr_completes_on_the_subscription_and_names_it_in_json_and_commen
 def test_review_pr_dry_run_counts_the_metered_calls_and_the_tail(
     tmp_path: Path, gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("REPOACH_BUDGET_USD", "1")
-    gateway["metered"].input_tokens = 100_000
+    monkeypatch.setenv("REPOACH_BUDGET_USD", BUDGET)
     forge = _StubGitHubForge()
-    with patch("repoach.cli.review_cmds.run_review", _review(tmp_path, forge)):
+    with patch("repoach.cli.review_cmds.run_review", _review(tmp_path, forge, gateway)):
         result = CliRunner().invoke(review_app, ["pr", "288", "--dry-run"])
 
     payload = json.loads(result.stdout)
     metered, tail = gateway["metered"].requests, gateway["tail"].requests
     assert metered >= 1 and tail >= 1 and metered + tail == len(ROLES)
+    if gateway["schedule"] == "one_at_a_time":
+        assert (metered, tail) == (1, 3)
     assert metered == _spend_rows(gateway["state_db"])
     assert payload["provider"]["refusal"] == "budget_exhausted"
     assert len(payload["provider"]["served_by_reviewer"]) == tail
@@ -186,7 +256,7 @@ def test_review_pr_ends_error_under_refuse(
     monkeypatch.setenv("REPOACH_BUDGET_USD", "0.001")
     monkeypatch.setenv("REPOACH_BUDGET_ON_EXHAUSTED", "refuse")
     forge = _StubGitHubForge()
-    with patch("repoach.cli.review_cmds.run_review", _review(tmp_path, forge)):
+    with patch("repoach.cli.review_cmds.run_review", _review(tmp_path, forge, gateway)):
         result = CliRunner().invoke(review_app, ["pr", "288"])
 
     assert result.exit_code == EXIT_REVIEW_ERROR, result.output
