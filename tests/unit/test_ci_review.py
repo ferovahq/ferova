@@ -27,6 +27,7 @@ import typer
 from typer.testing import CliRunner
 
 from repoach.ci_entry.advisory import (
+    BUDGET_UNSET_MESSAGE,
     EXIT_CODE_TABLE,
     CiReviewPlan,
     CiReviewReport,
@@ -686,6 +687,41 @@ class TestInProcessProviders:
         report = _run(env, fake)
         assert report.outcome == Outcome.CONFIG_ERROR
         assert "REPOACH_BUDGET_USD unset for an anthropic chain" in report.reason
+        assert fake.review_envs == [] and fake.gateway_envs == []
+
+    @pytest.mark.parametrize(
+        ("name", "value", "fragment"),
+        [
+            ("REPOACH_BUDGET_USD", "-1", "usd must be zero or more"),
+            ("REPOACH_BUDGET_USD", "nope", "usd must be an amount in USD"),
+            ("REPOACH_BUDGET_SINCE", "not-a-date", "since must be a date"),
+            ("REPOACH_BUDGET_WARN_RATIO", "1.5", "warn_ratio must be above 0 and at most 1"),
+        ],
+    )
+    @pytest.mark.parametrize("provider", [None, "anthropic"])
+    def test_a_metered_job_with_an_invalid_budget_value_names_the_variable(
+        self,
+        name: str,
+        value: str,
+        fragment: str,
+        provider: str | None,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """SP-ANTHROPIC-BUDGET-GUARD: an invalid budget value is refused by its variable's name before anything runs."""
+        monkeypatch.chdir(tmp_path)
+        env = {**GITLAB_ENV, "REPOACH_ANTHROPIC_API_KEY": "sk-ant-secret"}
+        if name != "REPOACH_BUDGET_USD":
+            env["REPOACH_BUDGET_USD"] = "108"
+        env[name] = value
+        if provider is not None:
+            env["REPOACH_PROVIDER"] = provider
+        fake = FakeRun()
+        report = _run(env, fake)
+        assert report.outcome == Outcome.CONFIG_ERROR
+        assert f"{name}: " in report.reason
+        assert fragment in report.reason
+        assert BUDGET_UNSET_MESSAGE in report.reason
         assert fake.review_envs == [] and fake.gateway_envs == []
 
     @pytest.mark.parametrize("provider", [None, "anthropic"])
