@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import re
 import tomllib
+from collections.abc import Mapping
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path, PurePosixPath
@@ -348,6 +349,7 @@ BudgetOnExhausted = Literal["next_hop", "refuse"]
 BudgetPeriod = Literal["monthly", "since"]
 """The spend window: the calendar month (UTC), or every day from ``since`` (SP-ANTHROPIC-BUDGET-GUARD D9)."""
 
+BUDGET_USD_VAR = "REPOACH_BUDGET_USD"
 BUDGET_PERIOD_VAR = "REPOACH_BUDGET_PERIOD"
 BUDGET_SINCE_VAR = "REPOACH_BUDGET_SINCE"
 
@@ -481,6 +483,56 @@ class BudgetSection(_Section):
         if not ratio.is_finite() or ratio <= 0 or ratio > 1:
             raise ValueError(f"warn_ratio must be above 0 and at most 1, got {value!r}")
         return str(ratio)
+
+
+BUDGET_ENV_NAMES: dict[str, str] = {
+    "usd": BUDGET_USD_VAR,
+    "period": BUDGET_PERIOD_VAR,
+    "since": BUDGET_SINCE_VAR,
+    "warn_ratio": "REPOACH_BUDGET_WARN_RATIO",
+    "on_exhausted": "REPOACH_BUDGET_ON_EXHAUSTED",
+}
+"""The environment variable that outranks each ``[budget]`` key (SP-ANTHROPIC-BUDGET-GUARD D4)."""
+
+
+def resolve_budget_section(
+    env: Mapping[str, str], section: BudgetSection | None = None
+) -> BudgetSection:
+    """Lay the ``REPOACH_BUDGET_*`` values of ``env`` over ``section``: the one budget resolver.
+
+    :func:`repoach.providers.budget.load_budget_config` (the guard) and
+    ``repoach ci review``'s preflight both resolve the budget here, so
+    they cannot drift.  A variable set to an empty or blank value counts
+    as unset.  In CI no section is passed: the checkout's ``[budget]`` is
+    written by the pull request under review (D10).
+
+    Args:
+        env: The environment layer, read for :data:`BUDGET_ENV_NAMES` only.
+        section: ``[budget]`` from a trusted ``repoach.toml``; None for
+            the defaults alone.
+
+    Returns:
+        The validated section; its ``period`` may still be unset
+        (:func:`resolve_budget_period` resolves it).
+
+    Raises:
+        ValueError: A value is invalid; the message names the variable
+            or the ``[budget]`` key it came from.
+    """
+    values: dict[str, object] = section.model_dump() if section is not None else {}
+    origin: dict[str, str] = {}
+    for key, name in BUDGET_ENV_NAMES.items():
+        raw = env.get(name)
+        if raw is not None and raw.strip():
+            values[key] = raw.strip()
+            origin[key] = name
+    try:
+        return BudgetSection.model_validate(values)
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        key = ".".join(str(part) for part in first["loc"])
+        where = origin.get(key, f"[budget].{key}")
+        raise ValueError(f"{where}: {first['msg']}") from exc
 
 
 def _relative_glob(value: str) -> str:

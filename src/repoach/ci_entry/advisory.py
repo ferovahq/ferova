@@ -38,7 +38,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
 from typing import Literal
@@ -54,6 +54,7 @@ from ..project.config import (
     ForgeName,
     budget_period_problem,
     load_project_config,
+    resolve_budget_section,
 )
 from ..providers.errors import NO_PROVIDER_MESSAGE
 from ..providers.select import PRESETS, provider_credential_names, provider_needs_key
@@ -67,9 +68,6 @@ from .context import (
 )
 from .gateway import GatewayHandle, GatewayStartError
 from .variables import (
-    BUDGET_PERIOD_VAR,
-    BUDGET_SINCE_VAR,
-    BUDGET_USD_VAR,
     DIRECT_KEY_VARS,
     FORCE_VAR,
     GATEWAY_TOKEN_VAR,
@@ -712,6 +710,10 @@ def metered_budget_problem(plan: CiReviewPlan, env: Mapping[str, str]) -> str | 
     pair the guard refuses (``monthly`` with a first day, ``since``
     without one; SP-ANTHROPIC-BUDGET-GUARD D9) is refused here too.
 
+    The budget is resolved by
+    :func:`~repoach.project.config.resolve_budget_section`, the resolver
+    the guard itself uses, so the preflight and the guard cannot drift.
+
     Returns:
         :data:`BUDGET_UNSET_MESSAGE` (or the invalid value named), the
         window refusal of :func:`~repoach.project.config.budget_period_problem`,
@@ -726,23 +728,13 @@ def metered_budget_problem(plan: CiReviewPlan, env: Mapping[str, str]) -> str | 
             section = load_project_config(Path.cwd()).budget
         except ConfigError as exc:
             return f"{BUDGET_UNSET_MESSAGE} ({exc})"
-    raw = env_value(env, BUDGET_USD_VAR)
-    if raw is None and section is not None:
-        raw = section.usd
-    if raw is None:
-        return BUDGET_UNSET_MESSAGE
     try:
-        amount = Decimal(raw.strip())
-    except InvalidOperation:
-        return f"{BUDGET_USD_VAR}={raw!r} is not an amount in USD -- {BUDGET_UNSET_MESSAGE}"
-    if not amount.is_finite() or amount <= 0:
+        budget = resolve_budget_section(env, section)
+    except ValueError as exc:
+        return f"{exc} -- {BUDGET_UNSET_MESSAGE}"
+    if Decimal(budget.usd) <= 0:
         return BUDGET_UNSET_MESSAGE
-    period = env_value(env, BUDGET_PERIOD_VAR)
-    since = env_value(env, BUDGET_SINCE_VAR)
-    if section is not None:
-        period = period if period is not None else section.period
-        since = since if since is not None else section.since
-    return budget_period_problem(period.strip().lower() if period else None, since)
+    return budget_period_problem(budget.period, budget.since)
 
 
 def run_ci_review(

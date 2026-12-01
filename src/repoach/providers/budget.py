@@ -65,13 +65,14 @@ from ..core.config import configured_env_value
 from ..core.logging import get_logger
 from ..core.sqlite_schema_init import ensure_schema_created
 from ..project.config import (
+    BUDGET_ENV_NAMES,
     BudgetOnExhausted,
     BudgetPeriod,
-    ConfigError,
     budget_period_problem,
+    load_project_config,
     resolve_budget_period,
+    resolve_budget_section,
 )
-from ..project.resolve import resolve_project_config
 from .errors import GatewayError, ProviderConfigError
 from .prices import price_call, price_row
 
@@ -349,11 +350,13 @@ def load_budget_config(root: Path, default_db_path: Path) -> BudgetConfig:
             value is invalid, or the period and ``since`` conflict
             (:func:`~repoach.project.config.budget_period_problem`).
     """
+    env = {
+        name: value
+        for name in BUDGET_ENV_NAMES.values()
+        if (value := configured_env_value((name,), root)) is not None
+    }
     try:
-        section = resolve_project_config(root).config.budget
-    except ConfigError as exc:
-        raise ProviderConfigError(f"budget configuration invalid: {exc}") from exc
-    try:
+        section = resolve_budget_section(env, load_project_config(root).budget)
         period = resolve_budget_period(section.period, section.since)
     except ValueError as exc:
         raise ProviderConfigError(f"budget configuration invalid: {exc}") from exc
