@@ -11,8 +11,9 @@ takes.
 
 | language | detected by | lint | test | verifier | status | maintainer |
 | --- | --- | --- | --- | --- | --- | --- |
-| Rust | `.rs` | `cargo check` | `cargo test` | `cargo_check` | experimental | — |
 | Python | `.py` | ruff | pytest | `python_syntax`, `python_imports`, `python_house_lint`, `python_docstring` | stable | @jwfaye |
+| Go | `.go` | `go vet` | `go test` | `go_vet` | experimental | — |
+| Rust | `.rs` | `cargo check` | `cargo test` | `cargo_check` | experimental | — |
 | TypeScript | `.ts`, `.tsx`, `.mts`, `.cts` | eslint | vitest | `tsc`, `eslint`, `ts_imports`, `jsdoc` | stable | @jwfaye |
 
 A language proposed with no linter available ships with `lint: none`

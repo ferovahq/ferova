@@ -21,7 +21,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -237,6 +237,7 @@ def run_argv(
     timeout_s: int,
     label: str | None = None,
     missing_module: str | None = None,
+    env_overrides: Mapping[str, str] | None = None,
 ) -> CommandResult:
     """Run ``argv`` in ``cwd`` with the scrubbed environment and a timeout.
 
@@ -249,12 +250,14 @@ def run_argv(
         missing_module: When set, translate a non-zero exit whose
             ``stderr`` reports ``No module named <missing_module>`` into
             ``"<missing_module> is not installed in <argv[0]>"``.
+        env_overrides: Variables set on top of the scrubbed environment,
+            replacing inherited values.
 
     Returns:
         The :class:`CommandResult`.
     """
     shown = label if label is not None else shlex.join(argv)
-    env = _scrubbed_env()
+    env = {**_scrubbed_env(), **(env_overrides or {})}
     try:
         proc = subprocess.Popen(
             list(argv),

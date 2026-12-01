@@ -141,7 +141,10 @@ class CommandVerifier:
             include paths or generated sources (a Verilog design that
             instantiates an hls4ml-generated module, a C file whose headers
             live under ``-I`` dirs): blocking on those would red every gate.
-        project_scoped: Run once for the project unless the command uses ``{file}``.
+        project_scoped: Run once for the project unless an argument contains
+            ``{file}``.
+        env: ``(name, value)`` pairs set in the child environment, replacing
+            inherited values, for the default and the overriding command.
     """
 
     name: str
@@ -150,6 +153,7 @@ class CommandVerifier:
     argv: tuple[str, ...]
     advisory_unless_declared: bool = False
     project_scoped: bool = False
+    env: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -549,6 +553,15 @@ VERIFIERS: dict[str, Verifier] = {
     "eslint": FunctionVerifier("eslint", Language.TYPESCRIPT, _verify_eslint, ("eslint",)),
     "ts_imports": FunctionVerifier("ts_imports", Language.TYPESCRIPT, _verify_ts_imports),
     "jsdoc": FunctionVerifier("jsdoc", Language.TYPESCRIPT, _verify_jsdoc, advisory=True),
+    "go_vet": CommandVerifier(
+        "go_vet",
+        Language.GO,
+        "go",
+        ("vet", "./..."),
+        advisory_unless_declared=True,
+        project_scoped=True,
+        env=(("GOTOOLCHAIN", "local"),),
+    ),
     "bash_n": CommandVerifier("bash_n", Language.SHELL, "bash", ("-n", "{file}")),
     "shellcheck": CommandVerifier(
         "shellcheck", Language.SHELL, "shellcheck", ("--severity=warning", "--format=gcc", "{file}")
@@ -585,6 +598,15 @@ def _command_argv(verifier: CommandVerifier, config: GatesConfig) -> list[str]:
     return [verifier.binary, *verifier.argv]
 
 
+def _file_argument(path: str) -> str:
+    """Return ``path`` in a form no checker reads as an option.
+
+    A changed file is named by whoever wrote the change: a leading ``-`` or
+    ``+`` reads as a flag and a leading ``@`` as a response file.
+    """
+    return f"./{path}" if path.startswith(("-", "+", "@")) else path
+
+
 def _run_command_verifier(
     verifier: CommandVerifier, language: Language, root: Path, paths: list[str], config: GatesConfig
 ) -> list[VerifierOutcome]:
@@ -604,8 +626,14 @@ def _run_command_verifier(
     failures: list[str] = []
     per_file = not verifier.project_scoped or any("{file}" in arg for arg in template[1:])
     for path in paths if per_file else paths[:1]:
-        argv = [binary, *(arg.replace("{file}", path) for arg in template[1:])]
-        result = run_argv(argv, cwd=root, timeout_s=min(config.timeout_s, VERIFIER_TIMEOUT_S))
+        target = _file_argument(path)
+        argv = [binary, *(arg.replace("{file}", target) for arg in template[1:])]
+        result = run_argv(
+            argv,
+            cwd=root,
+            timeout_s=min(config.timeout_s, VERIFIER_TIMEOUT_S),
+            env_overrides=dict(verifier.env),
+        )
         if not result.passed:
             failures.append(result.tail)
     status = VerifierStatus.FAIL if failures else VerifierStatus.PASS
@@ -787,6 +815,35 @@ def node_install_hint(root: Path) -> str | None:
     return "; ".join(hints) or None
 
 
+_TOOLCHAIN_INSTALL_HINTS: dict[Language, tuple[tuple[str, str], ...]] = {
+    Language.PYTHON: (
+        ("ruff", "python -m pip install ruff"),
+        ("pytest", "python -m pip install pytest"),
+    ),
+    Language.GO: (("go", "https://go.dev/doc/install"),),
+    Language.RUST: (("cargo", "https://rustup.rs/"),),
+}
+
+
+def missing_toolchain_install_hints(language: Language) -> tuple[tuple[str, str], ...]:
+    """Return the missing executable and install instructions for standard tools.
+
+    Args:
+        language: The language whose standard toolchain executables are
+            looked up on ``PATH``.
+
+    Returns:
+        One ``(binary, hint)`` pair per standard tool absent from ``PATH``,
+        where ``hint`` is an install command or documentation URL. Empty
+        when none are missing or the language has no entry.
+    """
+    return tuple(
+        (binary, hint)
+        for binary, hint in _TOOLCHAIN_INSTALL_HINTS.get(language, ())
+        if which(binary) is None
+    )
+
+
 def availability_table(root: Path, config: GatesConfig) -> list[AvailabilityRow]:
     """Return the per-language verifier availability for ``doctor --gates``."""
     rows: list[AvailabilityRow] = []
@@ -814,6 +871,7 @@ __all__ = [
     "VerifierReport",
     "VerifierStatus",
     "availability_table",
+    "missing_toolchain_install_hints",
     "node_install_hint",
     "run_verifiers",
 ]
