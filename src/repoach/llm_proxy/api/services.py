@@ -254,6 +254,12 @@ class _MeteredSlot:
             call.release()
 
 
+def _keep_event(events: list[str], event: str | None) -> None:
+    """Keep a settled call's metering event, so every billed attempt of the walk reaches the client."""
+    if event is not None:
+        events.append(event)
+
+
 class DispatchGuard(Protocol):
     """Judges each chain candidate before dispatch (SP-ANTHROPIC-BUDGET-GUARD D2, D3).
 
@@ -857,7 +863,11 @@ class ClaudeProxyService:
         SP-ANTHROPIC-BUDGET-GUARD: the dispatch guard judges a candidate
         after every other pre-dispatch skip (tripped breaker, blocked rate
         limiter, spent dispatch deadline), so the estimate it holds is
-        always for a call that is sent.
+        always for a call that is sent.  Every billed attempt of the walk,
+        one that failed over included, is settled into a
+        ``repoach_metering`` event, and all of them are yielded before the
+        walk ends (after the served stream, or before the terminal error),
+        so the client's turn cost sums every one.
         """
         dispatch_id = f"disp_{uuid.uuid4().hex[:12]}"
         deadline = time.monotonic() + self._settings.dispatch_total_budget_s
@@ -866,8 +876,9 @@ class ClaudeProxyService:
         hop_breakdown: list[dict[str, Any]] = []
         budget_exhausted = False
         first_refusal: GuardRefusal | None = None
+        metering_events: list[str] = []
         for attempt_index, candidate in enumerate(chain):
-            slot.settle()
+            _keep_event(metering_events, slot.settle())
             candidate_ref = ModelRef.parse(candidate.provider_model_ref)
             if get_breaker().is_down(candidate_ref, time.monotonic()):
                 logger.info(
@@ -941,6 +952,8 @@ class ClaudeProxyService:
                         }
                     )
                     if refusal.refuse:
+                        for event in metering_events:
+                            yield event
                         yield format_error_event(
                             refusal.reason,
                             f"{refusal.stop_message()} (dispatch_id={dispatch_id})",
@@ -1073,15 +1086,15 @@ class ClaudeProxyService:
                     if slot.call is not None:
                         slot.call.feed(chunk)
                     yield chunk
-                event = slot.settle()
-                if event is not None:
+                _keep_event(metering_events, slot.settle())
+                for event in metering_events:
                     yield event
                 return
 
             if slot.call is not None:
                 for buffered_chunk in peek.buffered:
                     slot.call.feed(buffered_chunk)
-            slot.settle()
+            _keep_event(metering_events, slot.settle())
 
             if self._settings.budget_retry_enabled and peek.looks_budget_starved:
                 retry_events: list[str] = []
@@ -1116,9 +1129,10 @@ class ClaudeProxyService:
                         )
                     for buffered_chunk in retry_peek.buffered:
                         yield buffered_chunk
-                    for event in retry_events:
+                    for event in (*metering_events, *retry_events):
                         yield event
                     return
+                metering_events.extend(retry_events)
 
             empty_reason = _classify_empty_peek(peek)
             strikes = empty_reason not in NO_TRIP_REASONS
@@ -1149,7 +1163,9 @@ class ClaudeProxyService:
             if strikes:
                 self._trip_breaker(candidate, empty_reason, chain=chain)
 
-        slot.settle()
+        _keep_event(metering_events, slot.settle())
+        for event in metering_events:
+            yield event
         logger.error(
             "proxy_chain_exhausted",
             dispatch_id=dispatch_id,

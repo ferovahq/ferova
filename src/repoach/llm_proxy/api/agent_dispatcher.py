@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import AsyncIterator
+from decimal import Decimal
 from typing import Any
 
 from loguru import logger
@@ -276,7 +277,10 @@ async def aggregate_sse_stream(
           a typed error instead of returning an empty answer.
         * ``metering``: the merged ``repoach_metering`` events the gateway's
           budget guard emitted (cost, running total, a refused hop and who
-          served instead), None when there were none.
+          served instead), None when there were none.  ``cost_usd`` is the
+          sum over the events (a billed hop that failed over, then the one
+          that served); every other key is the last event's, so ``budget``
+          is the latest running total.
     """
     blocks_by_index: dict[int, dict[str, Any]] = {}
     stop_reason: str = ""
@@ -348,7 +352,12 @@ async def aggregate_sse_stream(
                 if isinstance(status, int):
                     delta_error_status = status
             elif event_type == METERING_EVENT:
+                earlier_cost = metering.get("cost_usd")
                 metering.update({k: v for k, v in data.items() if k != "type" and v is not None})
+                if earlier_cost is not None and data.get("cost_usd") is not None:
+                    metering["cost_usd"] = str(
+                        Decimal(str(earlier_cost)) + Decimal(str(data["cost_usd"]))
+                    )
             elif event_type == "error":
                 payload = data.get("error") or {}
                 status = payload.get("status_code")

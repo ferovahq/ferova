@@ -14,7 +14,7 @@ import json
 import re
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, date, datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
 
@@ -491,6 +491,88 @@ def test_a_metered_hop_skipped_before_dispatch_books_no_spend(
     assert _rows(gateway) == []
     config = load_budget_config(gateway["repo"], gateway["state_db"])
     assert budget_state(config).spent_usd == Decimal(0)
+
+
+class FailingOnceProvider(CountingProvider):
+    """Fails its first request as ``mode`` says, then answers as :class:`CountingProvider`.
+
+    ``raise``: the upstream drops the connection before any byte (billed
+    at its upper bound); ``empty``: a complete stream with usage and no
+    content (billed from its usage).  Either way the walk fails over.
+    """
+
+    def __init__(self, mode: str) -> None:
+        super().__init__("metered answer", input_tokens=1000, output_tokens=100)
+        self.mode = mode
+
+    async def stream_response(
+        self, request: Any, input_tokens: int = 0, *, request_id: str | None = None
+    ) -> AsyncIterator[str]:
+        if self.requests > 0:
+            async for chunk in super().stream_response(
+                request, input_tokens, request_id=request_id
+            ):
+                yield chunk
+            return
+        self.requests += 1
+        if self.mode == "raise":
+            raise RuntimeError("upstream reset the connection")
+        yield _sse(
+            "message_start",
+            {
+                "type": "message_start",
+                "message": {
+                    "id": "m",
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [],
+                    "model": str(request.model),
+                    "stop_reason": None,
+                    "usage": {"input_tokens": 1000, "output_tokens": 0},
+                },
+            },
+        )
+        yield _sse(
+            "message_delta",
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": "end_turn"},
+                "usage": {"output_tokens": 7},
+            },
+        )
+        yield _sse("message_stop", {"type": "message_stop"})
+
+
+@pytest.mark.parametrize(
+    ("mode", "answer", "metered_calls"),
+    [("raise", "subscription answer", 1), ("empty", "metered answer", 2)],
+)
+def test_a_billed_failed_hop_reaches_the_turn_cost(
+    gateway: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    answer: str,
+    metered_calls: int,
+) -> None:
+    """A metered attempt billed and then given up is in the turn's ``metering.cost_usd``.
+
+    ``raise``: the hop fails over to the subscription tail. ``empty``: the
+    empty completion reports output tokens, so the walk retries the same
+    hop with a larger ``max_tokens`` (``budget_retry``), which answers:
+    two billed calls, two events, whose costs the ``/v1/agent`` turn sums
+    while its ``budget`` stays the latest running total.
+    """
+    monkeypatch.setenv("REPOACH_BUDGET_USD", "100")
+    gateway["metered"] = FailingOnceProvider(mode)
+    body = _ask(gateway)
+    assert body["content"][0]["text"] == answer
+    rows = _rows(gateway)
+    assert [row.model for row in rows] == ["claude-opus-5-5"] * metered_calls
+    total = sum((row.cost_usd for row in rows), Decimal(0))
+    assert Decimal(body["metering"]["cost_usd"]) == total
+    assert body["metering"]["budget"]["spent_usd"] == str(
+        total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    )
 
 
 def request_prompt_tokens_of_the_walk() -> int:
