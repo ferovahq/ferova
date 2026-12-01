@@ -1,7 +1,7 @@
 ---
 id: SP-ANTHROPIC-BUDGET-GUARD
 title: Every metered Anthropic call is priced, summed against a configured budget, and refused by name when the budget is reached
-version: 0.7
+version: 0.8
 status: approved
 author: agent
 created: 2026-11-15
@@ -21,6 +21,18 @@ constraints:
 ---
 
 # Every metered Anthropic call is priced, summed against a budget, and refused by name when the budget is reached
+
+## Amendment (0.8, 2026-12-01): the Interface records the shipped signatures
+
+Review of PR #339 (scribe, tester). The Interface block now matches the
+code: `estimate_prompt_tokens` takes a length, `skip_for_budget` takes
+`host=` and returns a pair, `render_budget_line` takes `warn_ratio=`,
+`key_kind` lives in `providers/budget.py`, the direct route calls
+`reserve`, and the configuration error is `ProviderConfigError`. The
+Tests table and AC8 add three tests of shipped behaviour. No behaviour
+changes. D2 and G8 still describe a `cl100k_base` count and an
+`ESTIMATOR_NAME` that the code does not have (only `ceil(length / 3.2)`
+ships); this amendment leaves both as written for the owner to decide.
 
 ## Amendment (0.7, 2026-12-01): in CI the budget comes from the environment only
 
@@ -317,25 +329,32 @@ def budget_period_problem(period: str | None, since: str | None) -> str | None: 
 def resolve_budget_section(env: Mapping[str, str], section: BudgetSection | None = None) -> BudgetSection: ...  # project/config.py, D4/D10
 BUDGET_ENV_ONLY_VAR = "REPOACH_BUDGET_ENV_ONLY"   # project/config.py; "1": load_budget_config reads no repoach.toml (D10)
 
-class BudgetExhaustedError(GatewayError):
-    retryable = False
+class BudgetRefusedError(GatewayError):               # retryable = False; reason; state: BudgetState | None
+    ...
+class BudgetExhaustedError(BudgetRefusedError): ...    # budget_exhausted
+class UnpricedModelError(BudgetRefusedError): ...      # unpriced_model
+class BudgetLedgerUnwritableError(BudgetRefusedError): ...  # budget_ledger_unwritable
 
-class UnpricedModelError(GatewayError):
-    retryable = False
-
-ESTIMATOR_NAME: str              # "cl100k_base" or "ceil(chars / 3.2)", whichever rule is live
-def estimate_prompt_tokens(text: str) -> int: ...     # the one estimator; imported by review/token_estimate.py and review/refuter_evidence.py
+def load_budget_config(root: Path, default_db_path: Path) -> BudgetConfig: ...
+def estimate_prompt_tokens(text_length: int) -> int: ...   # ceil(text_length / 3.2)
 def estimate_call_usd(*, host, model, prompt_tokens: int, max_tokens: int, on: date) -> Decimal: ...
-def admit(config: BudgetConfig, *, host, model, prompt_tokens, max_tokens, on) -> BudgetState: ...   # raises the two errors
+def admit(config: BudgetConfig, *, host, model, prompt_tokens, max_tokens, on) -> BudgetState: ...   # raises the three refusal errors
+def reserve(config: BudgetConfig, *, host, model, prompt_tokens, max_tokens, on) -> Reservation: ...   # admit + hold until release()
+def price_spend(*, host, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, on, run_id) -> SpendRow: ...
 def record_spend(config: BudgetConfig, row: SpendRow) -> BudgetState: ...
 def budget_state(config: BudgetConfig, *, on: date | None = None) -> BudgetState: ...   # the window holding ``on`` (UTC today by default)
-def render_budget_line(state: BudgetState) -> str: ...    # format:budget-refusal-line
+def render_budget_line(state: BudgetState, *, warn_ratio: float = 0.8) -> str: ...    # format:budget-refusal-line
+def key_kind(key: str) -> Literal["workspace", "user", "unknown"]: ...
 
 # src/repoach/llm_proxy/routing/budget_gate.py
-def skip_for_budget(candidate: ModelRef, config: BudgetConfig, request) -> str | None: ...  # "budget_exhausted" | "unpriced_model" | None
+def skip_for_budget(
+    candidate: ModelRef, config: BudgetConfig, request: Any, *, host: str
+) -> tuple[BudgetSkip | None, Reservation | None]: ...
+# (None, None): unmetered; (None, reservation): admitted; (skip, None): skip.reason is
+# budget_exhausted | unpriced_model | budget_ledger_unwritable
 
-# src/repoach/providers/direct.py (changed): admit() before every anthropic call, record_spend() after
-# src/repoach/providers/select.py (changed): key_kind(key) -> Literal["workspace", "user", "unknown"]; the header
+# src/repoach/providers/direct.py (changed): reserve() before every anthropic call; record_spend() after, at the upper bound when a sent call failed; release()
+# src/repoach/providers/select.py (changed): calls key_kind() and require_usable_key(); sends the workspace header
 # src/repoach/cli/budget_cmds.py: `repoach budget [--json]`
 ```
 
@@ -343,7 +362,7 @@ Inputs: `REPOACH_BUDGET_USD`, `REPOACH_BUDGET_PERIOD`, `REPOACH_BUDGET_SINCE`, `
 
 Outputs: table `anthropic_spend`; review JSON keys `cost.review_usd`, `cost.budget` (`BudgetState`), `provider.served_by`, `provider.refusal`; log events `budget_refused`, `budget_warn`, `budget_recorded`.
 
-Errors: `BudgetExhaustedError`, `UnpricedModelError`, `GatewayConfigError("anthropic key is user-level …")`.
+Errors: `BudgetExhaustedError`, `UnpricedModelError`, `BudgetLedgerUnwritableError`, `ProviderConfigError("anthropic key is user-level …")`.
 
 ## Behavior
 
@@ -396,6 +415,9 @@ estimated call by call, each admitted, each recorded from the real
 | `tests/unit/test_ci_review.py::TestInProcessProviders::test_a_metered_job_with_a_conflicting_period_is_refused_before_it_runs` | D9: `config_error` with the sentence, nothing started | run the job |
 | `tests/unit/test_ci_review.py::TestInProcessProviders::test_the_checkout_budget_section_never_changes_the_ci_verdict` | D10: a checkout `repoach.toml` with a higher `usd`, another `period` or `on_exhausted = "refuse"` leaves the preflight verdict as the environment alone gives it, and every child started carries `REPOACH_BUDGET_ENV_ONLY=1` | read `[budget]` from the checkout when `REPOACH_BUDGET_USD` is unset |
 | `tests/unit/test_budget_window.py::test_env_only_ignores_the_checkout_budget_section` | D10: under `REPOACH_BUDGET_ENV_ONLY=1` `load_budget_config` takes `usd`, `period` and `on_exhausted` from the environment and the defaults, never from `repoach.toml` | read the file whatever the variable |
+| `tests/unit/test_budget_gate_dispatch.py::test_a_turn_with_a_billed_failover_and_a_refused_hop_sums_the_cost_and_keeps_the_latest_budget` | D7: one `/v1/agent` turn with a billed failover, a refused hop and a served metered hop reports the summed `cost_usd`, the refusal and the latest `budget` | keep one event's cost, the first `budget`, or the last event alone |
+| `tests/unit/test_budget_guard.py::test_direct_failed_call_billing_by_status` | a direct call refused with 401 records no row; a 500, a timeout or an interrupt records the upper bound; every case releases the hold | bill every failure, bill none, or skip the release |
+| `tests/unit/test_ci_review.py::TestInProcessProviders::test_gateway_env_forwards_budget_vars_and_env_only` | D10: `gateway_env` forwards every `BUDGET_VARS` value stripped, drops blank ones and forces `REPOACH_BUDGET_ENV_ONLY=1` | copy blank values, or keep the job's own `REPOACH_BUDGET_ENV_ONLY` |
 
 ## Success conditions
 
@@ -434,6 +456,7 @@ flowchart TD
 - [ ] AC5: `docs/merge_gate.md` gains a `budget exhausted` row in its refusal table and `README.md:51` names the budget variables next to the key.
 - [ ] AC6 (2026-12-01): `pytest -q tests/unit/test_budget_window.py tests/unit/test_budget_gate_dispatch.py::test_a_messages_client_reads_the_monthly_window_in_the_headers "tests/unit/test_ci_review.py::TestInProcessProviders::test_a_metered_job_with_a_conflicting_period_is_refused_before_it_runs"` → green: month and year rollover, both default resolutions, both named refusals, the window in the refusal, the line, `repoach budget`, `doctor` and the headers. Today (0.4 tree): `test_month_rollover_resets_the_window` fails, since the window is `since` the first recorded day and never resets. `src/repoach/project/repoach.toml.template`, `repoach.toml`, the README budget rows, `ci_entry/variables.py` and the CI refusal sentence of `ci_entry/advisory.py` name `REPOACH_BUDGET_PERIOD`.
 - [ ] AC7 (0.7): `pytest -q "tests/unit/test_ci_review.py::TestInProcessProviders::test_the_checkout_budget_section_never_changes_the_ci_verdict" tests/unit/test_budget_window.py::test_env_only_ignores_the_checkout_budget_section` → green: the D10 rows of the Tests table. Today (0.6 tree, `ec8000c`): the first fails, since a checkout `[budget] usd = "500"` turns the `config_error` of an unset `REPOACH_BUDGET_USD` into a review (`advisory.py:726-731`).
+- [ ] AC8 (0.8): `pytest -q tests/unit/test_budget_gate_dispatch.py::test_a_turn_with_a_billed_failover_and_a_refused_hop_sums_the_cost_and_keeps_the_latest_budget tests/unit/test_budget_guard.py::test_direct_failed_call_billing_by_status tests/unit/test_budget_guard.py::test_a_direct_call_that_fails_after_it_was_sent_is_recorded_at_its_upper_bound tests/unit/test_budget_guard.py::test_a_direct_call_the_upstream_refused_is_not_recorded "tests/unit/test_ci_review.py::TestInProcessProviders::test_gateway_env_forwards_budget_vars_and_env_only"` → green. These characterise shipped behaviour: each is red under the mutation its Tests row names.
 
 ## Open Questions
 - None. Decided by the owner on 2026-11-15:
