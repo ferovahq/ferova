@@ -23,7 +23,7 @@ constraints:
 
 Amendment (0.3, 2026-11-18): personal strings replaced by placeholders (SP-SCRUB-PERSONAL-DATA-AT-HEAD D2); the fixture oracle is the class lint (D6).
 
-Amendment (0.4, 2026-12-01): the member-class identity amendment the owner approved on 2026-11-17, drafted as 0.3 (the `0.3` labels below), is merged with the 0.3 above; its personal strings are replaced by the same placeholders. F1 and D1 now quote the empty-list fallback `'[]'` that `ci.yml` and `shellcheck.yml` carry since #316, so an unset `REPOACH_ALLOWED_ACTORS` admits no actor rather than a named handle.
+Amendment (0.4, 2026-12-01): the member-class identity amendment the owner approved on 2026-11-17, drafted as 0.3 (the `0.3` labels below), is merged with the 0.3 above; its personal strings are replaced by the same placeholders. F1 and D1 now quote the empty-list fallback `'[]'` that `ci.yml` and `shellcheck.yml` carry since #316, so an unset `REPOACH_ALLOWED_ACTORS` admits no actor rather than a named handle. D7 now lists the three `gh api` commands that T5 requires in `docs/releasing.md`. F1 and T1 now state that `wheel-smoke` carries no `if` and is covered through its `needs`. D7, C1, the End state and the matching edge case now separate an identity outside the allowlist (`skipped`) from the owner's token, which the allowlist already admits (the run executes).
 
 ## Intent
 
@@ -55,7 +55,7 @@ Measured 2026-11-17 on `origin/develop` `5cea5a7`, re-read read-only on
 
 | # | Fact | Where |
 |---|---|---|
-| F1 | Every job of `ci.yml` and the one job of `shellcheck.yml` carries `if: github.event_name != 'pull_request' \|\| contains(fromJSON(vars.REPOACH_ALLOWED_ACTORS \|\| '[]'), github.actor)`; the comment: "Untrusted PR code runs on a self-hosted runner: gate pull_request events to the maintainer allowlist" | `.github/workflows/ci.yml:39,115,261`; `.github/workflows/shellcheck.yml:32` |
+| F1 | The jobs `gate`, `test` and `wheel-build` of `ci.yml` and the one job of `shellcheck.yml` carry `if: github.event_name != 'pull_request' \|\| contains(fromJSON(vars.REPOACH_ALLOWED_ACTORS \|\| '[]'), github.actor)`; `wheel-smoke` carries no `if`, only `needs: [gate, wheel-build]`, and inherits the gate through it (a skipped parent skips it); the comment: "Untrusted PR code runs on a self-hosted runner: gate pull_request events to the maintainer allowlist" | `.github/workflows/ci.yml:39,115,261,313-315`; `.github/workflows/shellcheck.yml:32` |
 | F2 | Release PR #307 (`develop` → `main`, head `79b9321`, author: the maintainer): `CI` run 44071742332 and `ShellCheck` run 44071742312, event `pull_request`, **attempt 1**: `actor` = `triggering_actor` = `github-actions[bot]` (type Bot), conclusion `action_required` — held for approval. **Attempt 2**, re-run by the maintainer: conclusion `skipped`, `actor` still `github-actions[bot]`, every job skipped by the allowlist of F1 with `steps: 0`; the check runs read `skipped` under unexpanded names. After the owner's close/reopen (actor: the maintainer), runs 44081266335 and 44081266349 (12:14Z) concluded `success`. The head commit is the squash merge of #308 (`web-flow`); the push to `develop` that synchronised #307 was the gate's merge | `gh api repos/repoachhq/repoach/actions/runs/44071742332` (`event`, `actor.login`, `triggering_actor.login`, `conclusion`, `run_attempt`); `…/runs/44071742332/attempts/1`; `…/runs/44071742332/jobs`; `gh api repos/repoachhq/repoach/commits/79b9321` |
 | F3 | The repository setting `fork-pr-contributor-approval` is `all_external_contributors`, the strictest value. Owner decision 2026-11-17: **kept** — the repository is public with self-hosted runners, and the approval is the second barrier against fork code | `gh api repos/repoachhq/repoach/actions/permissions/fork-pr-contributor-approval`; owner, 2026-11-17 |
 | F4 | GitHub's documentation of that setting defines "all external contributors" as users who are not a member or owner of the repository or organisation; it says nothing about bots or GitHub Apps. That the Actions token's identity counts as external is **inferred from F2**, not documented; which actor is classed — the pull request author (the maintainer on #307, a member, yet held), the pusher of the head, or the run's `triggering_actor` — is not documented either. F2 already excludes the author alone | docs.github.com, "Approving workflow runs from public forks"; F2 |
@@ -140,15 +140,22 @@ Measured 2026-11-17 on `origin/develop` `5cea5a7`, re-read read-only on
   clause of D1 and the token of D5 land, a throwaway same-repo pull
   request is opened **and** its head pushed by the candidate identity
   (a one-line change under `docs/`, branch `tmp/identity-oracle-<date>`,
-  base `develop`), and its `CI` run is read with
-  `gh api repos/repoachhq/repoach/actions/runs?head_sha=<sha>` →
-  `workflow_runs[].{event, actor.login, triggering_actor.login,
-  conclusion, run_attempt}`. The verdict: `conclusion` is **not**
-  `action_required`. It is expected to be `skipped` (the allowlist of
-  F1 refuses that head, as it should: a pull request into `develop` by
-  the merge identity is admitted by nothing), and `skipped` is the
-  proof — attempt 2 of F2 shows the two barriers are read apart. The
-  pull request is then closed and its branch deleted. Fallbacks, in
+  base `develop`), and its `CI` run is read with these three
+  commands:
+  1. `gh api repos/repoachhq/repoach/actions/runs?head_sha=<sha>` →
+     `workflow_runs[].{event, actor.login, triggering_actor.login,
+     conclusion, run_attempt}`;
+  2. `gh api repos/repoachhq/repoach/actions/runs/<id>/approvals` →
+     empty when no approval was given;
+  3. `gh api repos/repoachhq/repoach/actions/runs/<id> --jq '{actor: .actor.login, triggering_actor: .triggering_actor.login}'`.
+
+  The verdict: `conclusion` is **not** `action_required`. For an
+  identity outside the allowlist of F1 (the App) it is expected to be
+  `skipped`: that pull request into `develop` is admitted by nothing,
+  and `skipped` is the proof — attempt 2 of F2 shows the two barriers
+  are read apart. For the owner's token the actor is on
+  `REPOACH_ALLOWED_ACTORS`, so the run executes. The pull request is
+  then closed and its branch deleted. Fallbacks, in
   order, each measured the same way and written in C1:
   1. App token, pull request opened and pushed by the App →
      `action_required`: the App is classed external. Switch to the
@@ -173,8 +180,10 @@ close/reopen; **and**, as of 0.3, its runs reach real job execution
 with **no owner approval click and no change to the approval policy**
 (`fork-pr-contributor-approval` stays `all_external_contributors`):
 the head was pushed by the `repoach-merge` App (or the owner's token,
-D7), a member-class identity, admitted by the allowlist only for the
-same-repo `develop` → `main` pull request. `repoach release gate` reads
+D7), a member-class identity. The App is admitted by the clause of D1
+only for the same-repo `develop` → `main` pull request; the owner,
+under the fallback, is on `REPOACH_ALLOWED_ACTORS` and is admitted on
+every `pull_request`, as today. `repoach release gate` reads
 `ci_green: true` on the first try. The allowlist still refuses every
 other actor on `pull_request`; `github-actions[bot]` is admitted
 nowhere it was not before. The identity choice is written in C1 with
@@ -238,12 +247,13 @@ identity, `base.ref == 'main'` excludes a pull request into `develop`.
 And the identity is the fourth: `vars.REPOACH_MERGE_ACTOR`, one login
 the owner set, so a second App or a renamed bot is admitted by nobody
 until the variable says so. T1 holds all four present in every job of
-both files.
+both files that carries the clause, and `wheel-smoke` is covered through
+its `needs`.
 
 ## Goals
 
 - G1: the release pull request's `CI` and `ShellCheck` run on its head, `pull_request` event, without a manual toggle and without an approval click, under the unchanged approval policy.
-- G2: the allowlist admits nothing else new: a test enumerates the clause's conjuncts in every job, and the identity is one configured login.
+- G2: the allowlist admits nothing else new: a test enumerates the clause's conjuncts in every job that carries it, and the identity is one configured login.
 - G3: the identity is measured before it is trusted (D7), and the measurement is written in C1.
 - G4: the token is a repository secret with two write permissions on one repository, reaching the two merge steps and nothing else.
 
@@ -305,7 +315,7 @@ run (the identity is member-class, measured by D7); `CI` and
 ### Edge cases
 - a fork whose branch is named `develop` opens a pull request into `main` → `head.repo.full_name` differs → skipped, as today (and held for approval first, F3).
 - the coder bot pushes a feature branch → `github-actions[bot]`, admitted by nothing new → today's rule (`action_required`, released by the loop).
-- the merge identity pushes a feature branch (it never does; a misuse) → `head.ref != 'develop'` → skipped.
+- the merge identity pushes a feature branch (it never does; a misuse) → `head.ref != 'develop'`, so the clause admits nothing: `skipped` for an identity outside the allowlist; under the owner's token it runs, admitted by the allowlist.
 - the owner pushes `develop` by hand → admitted by the allowlist, as today.
 - `REPOACH_MERGE_ACTOR` unset → the clause admits nobody; the release pull request's runs are `skipped`, named red by the release gate (F9), never green.
 - the App token cannot be minted (secret rotated, App uninstalled) → the merge step fails before `gh pr merge`, a red `merge-on-ci` run naming the mint step; no merge happens under another identity.
@@ -318,15 +328,15 @@ run (the identity is member-class, measured by D7); `CI` and
 
 | # | File | Test | Mutation that turns it red |
 |---|---|---|---|
-| T1 | `tests/unit/test_ci_admits_the_release_head.py` | every job of `ci.yml` and `shellcheck.yml` has an `if` whose text, whitespace-normalised, holds the allowlist clause and the four conjuncts of D1 (`vars.REPOACH_MERGE_ACTOR`, `head.repo.full_name`, `head.ref == 'develop'`, `base.ref == 'main'`) | drop `head.repo.full_name` from one job |
+| T1 | `tests/unit/test_ci_admits_the_release_head.py` | every job of `ci.yml` and `shellcheck.yml` that has no `needs` on a gated job, and every job with an `if` of its own (today `test` and `wheel-build`), has an `if` whose text, whitespace-normalised, holds the allowlist clause and the four conjuncts of D1 (`vars.REPOACH_MERGE_ACTOR`, `head.repo.full_name`, `head.ref == 'develop'`, `base.ref == 'main'`); `wheel-smoke`, with no `if`, is covered through `needs: [gate, wheel-build]` | drop `head.repo.full_name` from one job |
 | T2 | same | the `if` holds exactly three `\|\|` alternatives and no literal `[bot]` login | add `\|\| github.actor == 'github-actions[bot]'` |
 | T3 | same | the literals `'develop'` and `'main'` equal `[repoach].integration_branch` of `repoach.toml` and the release branch `docs/releasing.md` names | change one literal |
 | T4 | same | in `merge-on-ci.yml` and `auto-review.yml`, the minted token (or `secrets.REPOACH_MERGE_TOKEN`) is the `GH_TOKEN` of exactly the two merge steps; every other `GH_TOKEN` is `secrets.GITHUB_TOKEN`; the mint step is pinned by a 40-hex SHA and declares exactly `permission-contents` and `permission-pull-requests` | give the token to the ledger step; add a permission |
-| T5 | same | `docs/releasing.md` holds no "close" + "reopen" procedure line, no "approve the run" line, names this spec, and carries the three `gh api` commands of D7 | restore a line |
+| T5 | same | `docs/releasing.md` holds no "close" + "reopen" procedure line, no "approve the run" line, names this spec, and carries the three `gh api` commands listed in D7 | restore a line |
 
 ## Success conditions
 
-- C1 (external oracle: the forge, the identity): the throwaway pull request of D7, opened and pushed by the chosen identity, has `gh api repos/repoachhq/repoach/actions/runs?head_sha=<sha> --jq '.workflow_runs[] | {event, actor: .actor.login, triggering_actor: .triggering_actor.login, conclusion, run_attempt}'` showing, for `CI` and `ShellCheck`, `event: pull_request`, `actor` = the identity, `run_attempt: 1`, `conclusion` not `action_required` (expected `skipped`), with **no** approval given (`gh api …/runs/<id>/approvals` empty, or the run's `conclusion` reached without the maintainer as `triggering_actor` on attempt 1). The identity, the sha, the run ids and the three fields are written beside this line; a fallback taken is written with its own measurement.
+- C1 (external oracle: the forge, the identity): the throwaway pull request of D7, opened and pushed by the chosen identity, has `gh api repos/repoachhq/repoach/actions/runs?head_sha=<sha> --jq '.workflow_runs[] | {event, actor: .actor.login, triggering_actor: .triggering_actor.login, conclusion, run_attempt}'` showing, for `CI` and `ShellCheck`, `event: pull_request`, `actor` = the identity, `run_attempt: 1`, `conclusion` not `action_required` (`skipped` for an identity outside the allowlist; under the owner's token the run executes), with **no** approval given (`gh api …/runs/<id>/approvals` empty, or the run's `conclusion` reached without the maintainer as `triggering_actor` on attempt 1). The identity, the sha, the run ids and the three fields are written beside this line; a fallback taken is written with its own measurement.
 - C2 (external oracle: the forge, the release): the first release pull request after this lands has `gh run list --commit <head> --workflow CI --event pull_request --json conclusion,attempt` showing `success` on attempt 1, `gh api repos/repoachhq/repoach/actions/runs/<id> --jq '{actor: .actor.login, triggering_actor: .triggering_actor.login}'` naming the merge identity on both, and `gh api repos/repoachhq/repoach/issues/<n>/events --jq '.[].event'` holding no `closed`/`reopened` pair; `gh api repos/repoachhq/repoach/actions/permissions/fork-pr-contributor-approval` still answers `all_external_contributors`. The pull request number and run id are written beside this line.
 - C3 (external oracle: the forge, the negative): a fork pull request, or a `github-actions[bot]`-pushed feature branch's `pull_request` run after the change, is held or `skipped` as before (`gh run list --commit <head> --json conclusion`); the verifier cites one such run, or writes that none occurred and judges T2 instead.
 - C4 (the secret never leaves): `gh run view <merge-on-ci run id> --log` of the first merge under the new identity, grepped for the token's prefix (`ghs_` for an App token, `github_pat_` for the fallback), finds `***` only; the App's installation page lists this repository and the two permissions; the verifier writes "none printed" and the installation's two permission names beside this line.
