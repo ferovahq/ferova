@@ -575,6 +575,39 @@ def test_a_billed_failed_hop_reaches_the_turn_cost(
     )
 
 
+def test_a_turn_with_a_billed_failover_and_a_refused_hop_sums_the_cost_and_keeps_the_latest_budget(
+    gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three metering events reach one ``/v1/agent`` turn and merge into one ``metering``.
+
+    The first hop is billed and fails over, the second has no price row
+    and is refused (an event with no cost), the third is billed and
+    serves: the turn's cost is the sum of both billed calls, the refusal
+    stays named and ``budget`` is the total after the last of them.
+    """
+    monkeypatch.setenv("REPOACH_BUDGET_USD", "100")
+    monkeypatch.setattr(
+        get_settings(),
+        "model_opus",
+        "anthropic/claude-opus-5-5,anthropic/claude-haiku-5-5,anthropic/claude-sonnet-5-5",
+    )
+    gateway["metered"] = FailingOnceProvider("raise")
+    gateway["metered"].output_tokens = 1000
+    body = _ask(gateway)
+    assert body["content"][0]["text"] == "metered answer"
+    assert gateway["metered"].requests == 2
+    rows = _rows(gateway)
+    assert sorted(row.model for row in rows) == ["claude-opus-5-5", "claude-sonnet-5-5"]
+    total = sum((row.cost_usd for row in rows), Decimal(0))
+    metering = body["metering"]
+    assert Decimal(metering["cost_usd"]) == total
+    assert metering["refusal"] == "unpriced_model"
+    assert metering["served_by"] == "anthropic/claude-sonnet-5-5"
+    assert metering["budget"]["spent_usd"] == str(
+        total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    )
+
+
 def request_prompt_tokens_of_the_walk() -> int:
     """The prompt estimate of :func:`_walk`'s request: the peek timed out before any usage."""
     request = MessagesRequest(
