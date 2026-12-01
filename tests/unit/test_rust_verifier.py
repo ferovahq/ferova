@@ -294,6 +294,28 @@ def test_cargo_test_present_matches_attribute_variants(
     assert selector_present(tmp_path, selector) is present
 
 
+def test_cargo_selector_names_no_promised_file(tmp_path: Path) -> None:
+    (tmp_path / "lib.rs").write_text("#[test]\nfn other() {}\nfn helper() {}\n")
+    selector = parse_selector("cargo test tests::helper")
+    assert selector is not None and selector.kind is SelectorKind.CARGO
+
+    assert promised_file(selector.raw) is None
+    assert not selector_present(tmp_path, selector)
+
+
+def test_cargo_selector_without_cargo_does_not_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    selector = parse_selector("cargo test tests::addition")
+    assert selector is not None
+
+    passed, tail = run_selector(tmp_path, selector, _config())
+
+    assert not passed
+    assert "command not found: cargo" in tail
+
+
 @pytest.mark.parametrize("directory", ["target", ".hidden"])
 def test_cargo_test_present_ignores_build_and_dot_directories(
     tmp_path: Path, directory: str
