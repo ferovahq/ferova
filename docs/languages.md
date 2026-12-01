@@ -28,6 +28,7 @@ command under `[gates].verifier_commands` in `repoach.toml`:
 cargo_check = "cargo check --workspace"
 ```
 
+An empty string is not an opt-in: the verifier stays skipped.
 An opted-in failure blocks the gate unless `cargo_check` is also listed
 in `[gates].advisory_verifiers`. `doctor --gates` shows whether the
 opt-in is set. The opt-in is read from the `repoach.toml` of the tree
