@@ -1,11 +1,11 @@
 ---
 id: SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR
 title: The release pull request's CI reaches real job execution without an approval click; its head is pushed by a configured member-class identity
-version: 0.8
+version: 0.9
 status: approved
 author: agent
 created: 2026-11-17
-updated: 2026-12-01
+updated: 2026-12-02
 
 owns:
   code: [tests/unit/test_ci_admits_the_release_head.py]
@@ -32,6 +32,8 @@ Amendment (0.6, 2026-12-01): D8 lists what holds for each of the two merge ident
 Amendment (0.7, 2026-12-01): wording only. The Context preamble names the later `develop` commits at which the `file:line` references of F1, F5, F7 and F9 were re-read; C4 words its log check as a grep for the token's prefix with no match and a masked `GH_TOKEN` line.
 
 Amendment (0.8, 2026-12-01): the App token carries every permission the merge step exercises, traced call by call from `review merge`: D6, D8 (a new row naming each identity's permissions), T4, G4, C4 and the Interface now name `contents: write`, `pull-requests: write`, `checks: read` and `statuses: read`. With the 0.7 pair alone the CI gate's read of `commits/<sha>/check-runs` and the merge's read of `statusCheckRollup` are refused, so every lane run would end `SKIP_CI` and nothing would merge.
+
+Amendment (0.9, 2026-12-02): D9 and T6 added, with a D8 row and the Interface. Under the App token, the merge-attempts comment is written by the merge identity. `GitHubForge._marked_raw` trusted only `review_bot_login`, so every attempt posted a new comment, and `review merge-attempts`, `review stranded` and `review retry` stopped seeing the App's attempts. The marker readers now also trust the configured merge identity, for that marker only.
 
 ## Intent
 
@@ -212,6 +214,53 @@ approval given" is read as D8 states it. The pull request is
   | `mergedBy` of a lane merge | `app/repoach-merge` | the owner's login, the same as a manual `gh pr merge` by the owner |
   | Permissions of the token | `contents: write`, `pull-requests: write`, `checks: read`, `statuses: read` (D6) | `Contents` and `Pull requests`, read and write (D6) |
   | Where the permissions are read | the App's installation page | the token's settings page |
+  | Author of the merge-attempts comment the lanes write (D9) | `<slug>[bot]`, trusted through `REPOACH_MERGE_ACTOR` | the owner's login, trusted through `REPOACH_MERGE_ACTOR` |
+
+- D9 (0.9). Marker comments under two identities. The merge step
+  writes the merge-attempts comment (`<!-- repoach-merge-attempts:v1 -->`,
+  `review/merge_wait.py` `upsert_attempt`) with its `GH_TOKEN`, so
+  under D5 its author is the merge identity. Until 0.9 the GitHub
+  forge's marker reader (`GitHubForge._marked_raw`,
+  `src/repoach/forge/github.py:1201-1233`) kept only comments by
+  `review_bot_login` (default `github-actions[bot]`,
+  `src/repoach/core/config.py:445`). After the switch every attempt
+  would post a new comment that the next attempt cannot find, so
+  `replace_last` breaks. And `review merge-attempts`, `review stranded`
+  (`merge_wait.py:602`) and `review retry` (`review_retry.py:142`)
+  would stop seeing the lanes' attempts.
+  - A setting `merge_actor` (env `REPOACH_MERGE_ACTOR`, empty by
+    default, user-level like `review_bot_login`, never read from a
+    project's `.repoach.env`) names the merge identity.
+  - For the merge-attempts marker only, the GitHub forge trusts a
+    comment authored by `review_bot_login` **or** by `merge_actor`, so
+    the attempts `github-actions[bot]` already posted stay visible and
+    the merge identity's are seen. When both authors' comments exist,
+    the upsert keeps the oldest, writes the merged body into it and
+    deletes the rest, as it does today for duplicates.
+  - Every other trust decision keeps `review_bot_login` alone: the
+    review archive and the nit digest markers, `is_trusted_author`,
+    `is_maintainer`, thread context and owner commands. The merge
+    identity never vouches for a review verdict.
+  - Every step that runs a reader or writer of that comment sets
+    `REPOACH_MERGE_ACTOR: ${{ vars.REPOACH_MERGE_ACTOR }}`:
+    - the two merge steps;
+    - `Dispatch the retry, or record the retry run` of `auto-review.yml`
+      (it writes the comment as `github-actions[bot]`);
+    - `Dispatch merge-on-ci for every stranded PR` of
+      `release-verify.yml`.
+
+    An unset variable gives an empty setting, which is today's
+    behaviour. The GitLab forge is unchanged: no merge identity merges
+    there.
+  - `merge-on-ci.yml` runs `main`'s code, so in that lane the reader
+    change takes effect with the release that carries it.
+  - Rejected: setting `REPOACH_REVIEW_BOT_LOGIN` to the merge identity
+    in the merge steps.
+    - It hides the attempts `github-actions[bot]` already posted
+      (history lost, a duplicate comment).
+    - It un-trusts the review archive in those steps.
+    - The retry step still writes as `github-actions[bot]`, so each
+      writer would see only its own comment.
 
 ## End state
 
@@ -311,8 +360,11 @@ its `needs`.
 
 ## Interface
 
-No Python interface. Two workflow files gain the clause of D1 in every
-job `if`; two merge steps change `GH_TOKEN` (D5); `docs/releasing.md`
+Two workflow files gain the clause of D1 in every job `if`. Two merge
+steps change `GH_TOKEN` (D5). Four steps gain `REPOACH_MERGE_ACTOR`
+(D9). One setting, `Settings.merge_actor`, and the merge-attempts
+marker constant moves to `repoach.forge.protocol`, so the GitHub forge
+can name it (`review.merge_wait` re-exports it). `docs/releasing.md`
 loses the close/reopen step and gains the owner's one-time setup (the
 credential and the variables of the chosen identity, D8) and the oracle's commands (D7).
 
@@ -343,6 +395,13 @@ def test_no_other_actor_is_admitted() -> None: ...          # exactly three `||`
 def test_the_branch_literals_match_the_config() -> None: ...  # 'develop' == [repoach].integration_branch; 'main' == the release branch named in docs/releasing.md
 def test_only_the_two_merge_steps_use_the_merge_token() -> None: ...  # the merge token appears as GH_TOKEN of exactly those steps; every other GH_TOKEN is secrets.GITHUB_TOKEN
 def test_releasing_doc_has_no_toggle_and_names_the_oracle() -> None: ...
+def test_every_merge_attempts_step_names_the_merge_identity() -> None: ...
+
+# src/repoach/core/config.py, env REPOACH_MERGE_ACTOR, user-level (D9)
+merge_actor: str = ""
+
+# tests/unit/test_forge_github.py
+def test_merge_attempts_marker_trusts_the_merge_identity_only() -> None: ...
 ```
 
 ## Behavior
@@ -376,6 +435,7 @@ run (the identity is member-class, measured by D7); `CI` and
 | T3 | same | the literals `'develop'` and `'main'` equal `[repoach].integration_branch` of `repoach.toml` and the release branch `docs/releasing.md` names | change one literal |
 | T4 | same | in `merge-on-ci.yml` and `auto-review.yml`, both files carry the same one of the two shapes of D8: either a mint step pinned by a 40-hex SHA that declares exactly `permission-contents: write`, `permission-pull-requests: write`, `permission-checks: read` and `permission-statuses: read`, its output being the `GH_TOKEN` of exactly the two merge steps; or no mint step, `secrets.REPOACH_MERGE_TOKEN` being the `GH_TOKEN` of exactly the two merge steps. In both shapes every other `GH_TOKEN` is `secrets.GITHUB_TOKEN` | give the token to the ledger step; add a permission to the mint step; use one shape in each file |
 | T5 | same | `docs/releasing.md` holds no "close" + "reopen" procedure line, no "approve the run" line, names this spec, and carries the three `gh api` commands listed in D7 | restore a line |
+| T6 | `tests/unit/test_forge_github.py`; `tests/unit/test_ci_admits_the_release_head.py` | (a) `test_merge_attempts_marker_trusts_the_merge_identity_only`: over a comment list by the review bot, the merge identity and a stranger, the merge-attempts marker reader returns the first two, oldest first; the archive marker reader returns the review bot's only; an empty `merge_actor` trusts nothing new. (b) `test_every_merge_attempts_step_names_the_merge_identity`: the four steps of D9 set `REPOACH_MERGE_ACTOR` to `${{ vars.REPOACH_MERGE_ACTOR }}` | trust the merge identity for every marker; drop the variable from one step |
 
 ## Success conditions
 
@@ -383,7 +443,7 @@ run (the identity is member-class, measured by D7); `CI` and
 - C2 (external oracle: the forge, the release): the first release pull request after this lands has `gh run list --commit <head> --workflow CI --event pull_request --json conclusion,attempt` showing `success` on attempt 1, `gh api repos/repoachhq/repoach/actions/runs/<id> --jq '{actor: .actor.login, triggering_actor: .triggering_actor.login}'` naming the merge identity on both, `gh api repos/repoachhq/repoach/actions/runs/<id>/approvals` empty (D8: the proof of no approval that holds for both identities), and `gh api repos/repoachhq/repoach/issues/<n>/events --jq '.[].event'` holding no `closed`/`reopened` pair; `gh api repos/repoachhq/repoach/actions/permissions/fork-pr-contributor-approval` still answers `all_external_contributors`. The pull request number and run id are written beside this line.
 - C3 (external oracle: the forge, the negative): a fork pull request, or a `github-actions[bot]`-pushed feature branch's `pull_request` run after the change, is held or `skipped` as before (`gh run list --commit <head> --json conclusion`); the verifier cites one such run, or writes that none occurred and judges T2 instead.
 - C4 (the secret never leaves): in `gh run view <merge-on-ci run id> --log` of the first merge under the new identity, a grep for the token's prefix (`ghs_` for an App token, `github_pat_` for the fallback) returns no match; the `GH_TOKEN` env line shows `***`; the place D8 names for the chosen identity (the App's installation page, or the owner's token's settings page) lists this repository and the permissions D8 lists for that identity; the verifier writes "none printed", the identity and those permission names beside this line.
-- C5: `pytest -q tests/unit/test_ci_admits_the_release_head.py tests/unit/test_affected_workflow_wiring.py tests/unit/test_ci_checkname_sync.py` green with T1–T5 in `-v`; the `ShellCheck` workflow green on the branch (no shell is edited, the YAML is); `repoach arch check --base origin/develop` → `edge-honesty: ok`.
+- C5: `pytest -q tests/unit/test_ci_admits_the_release_head.py tests/unit/test_forge_github.py tests/unit/test_affected_workflow_wiring.py tests/unit/test_ci_checkname_sync.py` green with T1–T6 in `-v`; the `ShellCheck` workflow green on the branch (no shell is edited, the YAML is); `repoach arch check --base origin/develop` → `edge-honesty: ok`.
 
 ## Architecture Impact
 - Adds dependency: SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR -> SP-CI-JOBS-NO-OP-WHEN-NOT-AFFECTED (`ci.yml` is that spec's file; this one edits its job conditions after it lands)
