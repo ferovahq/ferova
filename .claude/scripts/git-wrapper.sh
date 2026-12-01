@@ -28,7 +28,7 @@ git() {
 
     local protected=0
     case "$current_branch" in
-        develop | main)
+        develop | main | master)
             protected=1
             ;;
     esac

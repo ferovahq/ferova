@@ -78,7 +78,7 @@ def _run_push(
     return result, recorded
 
 
-@pytest.mark.parametrize("branch", ["develop", "main"])
+@pytest.mark.parametrize("branch", ["develop", "main", "master"])
 @pytest.mark.parametrize("flag", ["--no-verify", "-n"])
 def test_no_verify_push_is_refused_on_protected_branches(
     tmp_path: Path, branch: str, flag: str
@@ -90,7 +90,7 @@ def test_no_verify_push_is_refused_on_protected_branches(
     assert recorded == ""
 
 
-@pytest.mark.parametrize("branch", ["develop", "main"])
+@pytest.mark.parametrize("branch", ["develop", "main", "master"])
 def test_emergency_bypass_is_refused_without_a_tty(tmp_path: Path, branch: str) -> None:
     result, recorded = _run_push(tmp_path, branch, "--no-verify", "origin", branch, emergency=True)
     assert result.returncode == 1
@@ -99,7 +99,7 @@ def test_emergency_bypass_is_refused_without_a_tty(tmp_path: Path, branch: str) 
     assert not (tmp_path / ".push-audit.log").exists()
 
 
-@pytest.mark.parametrize("branch", ["develop", "main"])
+@pytest.mark.parametrize("branch", ["develop", "main", "master"])
 def test_plain_push_on_protected_branches_reaches_git(tmp_path: Path, branch: str) -> None:
     result, recorded = _run_push(tmp_path, branch, "origin", branch)
     assert result.returncode == 0
