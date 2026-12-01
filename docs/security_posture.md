@@ -104,10 +104,14 @@ branch.
 **Public since 2026-07-19:** the classic protection API returns **404 "Branch
 not protected"**, not 403, so the plan limitation is gone.
 
-**Now (2026-11-29): enforced by GitHub rulesets.** Two active repository
+**Now: enforced by GitHub rulesets.** Two active repository
 rulesets (`gh api repos/repoachhq/repoach/rulesets`), with no bypass actor,
 replace classic branch protection (which is why the protection endpoint above
-still answers 404):
+still answers 404). Both were created on 2026-10-22, active from the start
+with the `pull_request`, `non_fast_forward` and `deletion` rules; the
+`develop` ruleset gained its required status checks on 2026-11-29
+(`gh api repos/repoachhq/repoach/rulesets/<id>/history`). The table is the
+state read on 2026-11-29:
 
 | Ruleset | Branch | Rules (`gh api repos/repoachhq/repoach/rules/branches/<branch>`) |
 |---|---|---|
