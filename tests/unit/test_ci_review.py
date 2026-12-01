@@ -43,7 +43,7 @@ from repoach.ci_entry.gateway import (
     gateway_env,
     loopback_gateway,
 )
-from repoach.ci_entry.variables import PASSTHROUGH_VARS
+from repoach.ci_entry.variables import BUDGET_VARS, PASSTHROUGH_VARS
 from repoach.cli.main import app
 from repoach.forge import ForgeError
 from repoach.providers.errors import NO_PROVIDER_MESSAGE
@@ -748,6 +748,20 @@ class TestInProcessProviders:
     def test_the_loopback_gateway_reads_the_budget_from_the_environment_only(self) -> None:
         """SP-ANTHROPIC-BUDGET-GUARD D10: the gateway child is told to read no ``repoach.toml`` either."""
         child = gateway_env({**GITLAB_ENV, **DIRECT_VARS}, port=9999, auth_token="per-job")
+        assert child["REPOACH_BUDGET_ENV_ONLY"] == "1"
+
+    def test_gateway_env_forwards_budget_vars_and_env_only(self) -> None:
+        """SP-ANTHROPIC-BUDGET-GUARD D10: every set budget value travels stripped, a blank one never."""
+        forwarded = {name: f" value-of-{name} " for name in BUDGET_VARS}
+        parent = {**GITLAB_ENV, **DIRECT_VARS, **forwarded, "REPOACH_BUDGET_ENV_ONLY": "0"}
+        child = gateway_env(parent, port=9999, auth_token="per-job")
+        assert {name: child.get(name) for name in BUDGET_VARS} == {
+            name: f"value-of-{name}" for name in BUDGET_VARS
+        }
+        assert child["REPOACH_BUDGET_ENV_ONLY"] == "1"
+        blank = {**parent, **dict.fromkeys(BUDGET_VARS, "  ")}
+        child = gateway_env(blank, port=9999, auth_token="per-job")
+        assert [name for name in BUDGET_VARS if name in child] == []
         assert child["REPOACH_BUDGET_ENV_ONLY"] == "1"
 
     def test_the_budget_reaches_the_loopback_gateway(self) -> None:
