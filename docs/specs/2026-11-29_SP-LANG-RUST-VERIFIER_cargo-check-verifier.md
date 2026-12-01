@@ -72,9 +72,10 @@ Running a promised test executes the project's code in every language
 
 `run_verifiers(root, paths, config)` returns a `cargo_check` outcome. `parse_selector` accepts `cargo test <qualified-test-name>`, and `run_selector` runs it with Cargo’s exact matching.
 
-`CommandVerifier` gains `requires_opt_in: bool = False`. When true, the
-verifier runs only if `[gates].verifier_commands` names it; otherwise its
-outcome is `not_applicable` with the skip reason. `doctor --gates` shows the
+`CommandVerifier` gains `runs_project_code: str = ""`, naming what the
+checker executes from the checked tree. When non-empty, the verifier runs
+only if `[gates].verifier_commands` declares a non-empty command for it;
+otherwise its outcome is `not_applicable` with the skip reason. `doctor --gates` shows the
 same state for the verifier.
 
 ## Behavior
@@ -107,7 +108,7 @@ This spec extends the verifier and language contracts owned by SP-UNIVERSAL-GATE
 - [ ] AC1: With an opt-in, compilation passes for a valid crate and keeps diagnostics for a broken crate, blocking or advisory per policy. `tests/unit/test_rust_verifier.py::test_cargo_check_valid_and_invalid_crates`
 - [ ] AC2: An opted-in project command runs once even when several Rust files change. `tests/unit/test_rust_verifier.py::test_cargo_check_runs_a_project_command_once`
 - [ ] AC3: Doctor lists the Cargo verifier, its selector kind, the missing binary and the opt-in state. `tests/unit/test_rust_verifier.py::test_doctor_shows_cargo_check_availability`
-- [ ] AC4: A Cargo selector checks for a test in Rust source and runs the exact name. A missing or ignored test does not pass. `tests/unit/test_rust_verifier.py::test_cargo_selector_runs_the_exact_test`
+- [ ] AC4: A Cargo selector checks for a test in Rust source and runs the exact name. A missing or ignored test does not pass. `tests/unit/test_rust_verifier.py::test_cargo_selector_runs_the_exact_test` `tests/unit/test_rust_verifier.py::test_cargo_selector_with_zero_passing_tests_does_not_pass`
 - [ ] AC5: Cargo selectors reject extra arguments and unknown subcommands. `tests/unit/test_rust_verifier.py::test_cargo_selector_rejects_flags`
 - [ ] AC6: By default `cargo_check` starts no process, even with Cargo on `PATH`, and its `not_applicable` outcome names the reason and `[gates].verifier_commands`. `tests/unit/test_rust_verifier.py::test_cargo_check_is_skipped_without_opt_in`
 - [ ] AC7: An opted-in failure blocks with its diagnostics, and is advisory when listed in `[gates].advisory_verifiers`. `tests/unit/test_rust_verifier.py::test_cargo_check_opt_in_failure_blocks_unless_advisory`

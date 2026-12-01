@@ -145,6 +145,12 @@ class CommandVerifier:
             ``{file}``.
         env: ``(name, value)`` pairs set in the child environment, replacing
             inherited values, for the default and the overriding command.
+        runs_project_code: When non-empty, what in the checked tree the
+            checker executes (Cargo runs ``build.rs`` scripts and procedural
+            macros).  Such a verifier starts no process unless the project
+            declares its command in ``[gates].verifier_commands``; it reports
+            ``not_applicable`` naming this reason and the opt-in instead, so
+            running it on reviewed code is the project's decision.
     """
 
     name: str
@@ -154,6 +160,18 @@ class CommandVerifier:
     advisory_unless_declared: bool = False
     project_scoped: bool = False
     env: tuple[tuple[str, str], ...] = ()
+    runs_project_code: str = ""
+
+    def opted_in(self, config: GatesConfig) -> bool:
+        """Whether this verifier may start a process under ``config``."""
+        return not self.runs_project_code or bool(config.verifier_commands.get(self.name))
+
+    def opt_in_skip_reason(self) -> str:
+        """Return the skip detail naming why the verifier did not run and the opt-in."""
+        return (
+            f"skipped: {self.name} runs {self.runs_project_code}; "
+            f'opt in with {self.name} = "<command>" under [gates].verifier_commands'
+        )
 
 
 @dataclass(frozen=True)
@@ -583,8 +601,8 @@ VERIFIERS: dict[str, Verifier] = {
         Language.RUST,
         "cargo",
         ("check", "--workspace"),
-        advisory_unless_declared=True,
         project_scoped=True,
+        runs_project_code="the build scripts and procedural macros of the crate and its dependencies",
     ),
 }
 """Every verifier by name; the language table references these names."""
@@ -611,6 +629,16 @@ def _run_command_verifier(
     verifier: CommandVerifier, language: Language, root: Path, paths: list[str], config: GatesConfig
 ) -> list[VerifierOutcome]:
     """Run the command per file or once for the project."""
+    if not verifier.opted_in(config):
+        return [
+            _outcome(
+                verifier.name,
+                language,
+                VerifierStatus.NOT_APPLICABLE,
+                verifier.opt_in_skip_reason(),
+                paths,
+            )
+        ]
     template = _command_argv(verifier, config)
     binary = which(template[0]) if "/" not in template[0] else template[0]
     if binary is None:
@@ -780,6 +808,8 @@ def _availability(name: str, root: Path, config: GatesConfig) -> str:
         binary = _command_argv(verifier, config)[0]
         found = which(binary)
         state = f"found: {found}" if found else f"missing: {binary}"
+        if not verifier.opted_in(config):
+            state += " (skipped until declared in [gates].verifier_commands: runs project code)"
         if verifier.advisory_unless_declared and name not in config.verifier_commands:
             state += " (advisory until declared in [gates].verifier_commands)"
         return state

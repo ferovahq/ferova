@@ -1,3 +1,5 @@
+"""Tests for the ``cargo_check`` verifier and Cargo selectors (SP-LANG-RUST-VERIFIER)."""
+
 from __future__ import annotations
 
 import shutil
@@ -18,12 +20,41 @@ from repoach.gates.selectors import (
 )
 from repoach.gates.verifiers import VerifierStatus, run_verifiers
 
+_OPT_IN = "cargo check --workspace"
+"""The documented opt-in command."""
 
-def _config(command: str | None = None) -> GatesConfig:
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _config(
+    command: str | None = None,
+    *,
+    advisory: tuple[str, ...] = (),
+    disabled: tuple[str, ...] = (),
+) -> GatesConfig:
     overrides = {"cargo_check": command} if command is not None else {}
     return GatesConfig.from_mapping(
-        {"project": {"languages": ["rust"]}, "gates": {"verifier_commands": overrides}}
+        {
+            "project": {"languages": ["rust"]},
+            "gates": {
+                "verifier_commands": overrides,
+                "advisory_verifiers": list(advisory),
+                "disabled_verifiers": list(disabled),
+            },
+        }
     )
+
+
+def _fake_cargo(root: Path, monkeypatch: pytest.MonkeyPatch, script: str) -> list[str]:
+    """Put a shell ``cargo`` alone on ``PATH``; write two changed Rust files."""
+    fake_cargo = root / "cargo"
+    fake_cargo.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> calls\n{script}\n')
+    fake_cargo.chmod(0o755)
+    monkeypatch.setenv("PATH", str(root))
+    files = ["one.rs", "two.rs"]
+    for path in files:
+        (root / path).write_text("pub fn value() -> u32 { 2 }\n")
+    return files
 
 
 @pytest.fixture
@@ -40,44 +71,109 @@ def crate(tmp_path: Path) -> Path:
 
 def test_cargo_check_valid_and_invalid_crates(crate: Path) -> None:
     paths = ["src/lib.rs"]
-    valid = run_verifiers(crate, paths, _config())
+    valid = run_verifiers(crate, paths, _config(_OPT_IN))
     assert valid.outcomes[0].verifier == "cargo_check"
     assert valid.outcomes[0].status is VerifierStatus.PASS
 
     (crate / "src/lib.rs").write_text('pub fn value() -> u32 { "invalid" }\n')
-    invalid = run_verifiers(crate, paths, _config())
-    explicit = run_verifiers(crate, paths, _config("cargo check --workspace"))
+    advisory = run_verifiers(crate, paths, _config(_OPT_IN, advisory=("cargo_check",)))
+    blocking = run_verifiers(crate, paths, _config(_OPT_IN))
 
-    assert invalid.passed
-    assert invalid.outcomes[0].status is VerifierStatus.ADVISORY
-    assert not explicit.passed
-    assert explicit.outcomes[0].status is VerifierStatus.FAIL
-    assert "src/lib.rs:" in explicit.outcomes[0].detail
-    assert "mismatched types" in explicit.outcomes[0].detail
+    assert advisory.passed
+    assert advisory.outcomes[0].status is VerifierStatus.ADVISORY
+    assert not blocking.passed
+    assert blocking.outcomes[0].status is VerifierStatus.FAIL
+    assert "src/lib.rs:" in blocking.outcomes[0].detail
+    assert "mismatched types" in blocking.outcomes[0].detail
+
+
+def test_cargo_check_is_skipped_without_opt_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = _fake_cargo(tmp_path, monkeypatch, "exit 0")
+
+    report = run_verifiers(tmp_path, files, _config())
+
+    assert not (tmp_path / "calls").exists()
+    assert report.passed
+    [outcome] = report.outcomes
+    assert outcome.verifier == "cargo_check"
+    assert outcome.status is VerifierStatus.NOT_APPLICABLE
+    assert outcome.paths == tuple(files)
+    assert outcome.detail.startswith("skipped: cargo_check runs the build scripts")
+    assert "procedural macros" in outcome.detail
+    assert '"<command>" under [gates].verifier_commands' in outcome.detail
+
+
+def test_cargo_check_empty_override_is_not_an_opt_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = _fake_cargo(tmp_path, monkeypatch, "exit 0")
+
+    report = run_verifiers(tmp_path, files, _config(""))
+
+    assert not (tmp_path / "calls").exists()
+    assert report.outcomes[0].detail.startswith("skipped: cargo_check")
 
 
 def test_cargo_check_runs_a_project_command_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fake_cargo = tmp_path / "cargo"
-    fake_cargo.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> calls\n')
-    fake_cargo.chmod(0o755)
-    monkeypatch.setenv("PATH", str(tmp_path))
-    files = ["one.rs", "two.rs"]
-    for path in files:
-        (tmp_path / path).write_text("pub fn value() -> u32 { 2 }\n")
+    files = _fake_cargo(tmp_path, monkeypatch, "exit 0")
 
-    report = run_verifiers(tmp_path, files, _config())
+    report = run_verifiers(tmp_path, files, _config(_OPT_IN))
 
     assert report.outcomes[0].status is VerifierStatus.PASS
+    assert report.outcomes[0].paths == tuple(files)
     assert (tmp_path / "calls").read_text().splitlines() == ["check --workspace"]
 
 
-def test_doctor_shows_cargo_check_availability(
+def test_cargo_check_opt_in_failure_blocks_unless_advisory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    files = _fake_cargo(
+        tmp_path, monkeypatch, 'echo "src/lib.rs:1:25: mismatched types" >&2\nexit 101'
+    )
+
+    blocking = run_verifiers(tmp_path, files, _config(_OPT_IN))
+    advisory = run_verifiers(tmp_path, files, _config(_OPT_IN, advisory=("cargo_check",)))
+
+    assert not blocking.passed
+    assert blocking.outcomes[0].status is VerifierStatus.FAIL
+    assert "mismatched types" in blocking.outcomes[0].detail
+    assert advisory.passed
+    assert advisory.outcomes[0].status is VerifierStatus.ADVISORY
+    assert "mismatched types" in advisory.outcomes[0].detail
+
+
+def test_cargo_check_disabled_wins_over_opt_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = _fake_cargo(tmp_path, monkeypatch, "exit 0")
+
+    report = run_verifiers(tmp_path, files, _config(_OPT_IN, disabled=("cargo_check",)))
+
+    assert not (tmp_path / "calls").exists()
+    assert report.outcomes[0].status is VerifierStatus.NOT_APPLICABLE
+    assert report.outcomes[0].detail == "disabled by [gates].disabled_verifiers"
+
+
+@pytest.mark.parametrize(
+    ("toml", "opt_in_note"),
+    [
+        ('[project]\nlanguages = ["rust"]\n', True),
+        (
+            '[project]\nlanguages = ["rust"]\n'
+            f'[gates.verifier_commands]\ncargo_check = "{_OPT_IN}"\n',
+            False,
+        ),
+    ],
+)
+def test_doctor_shows_cargo_check_availability(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, toml: str, opt_in_note: bool
+) -> None:
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    (tmp_path / "repoach.toml").write_text('[project]\nlanguages = ["rust"]\n')
+    (tmp_path / "repoach.toml").write_text(toml)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     git = shutil.which("git")
@@ -92,6 +188,16 @@ def test_doctor_shows_cargo_check_availability(
     row = next(line for line in result.output.splitlines() if line.startswith("rust "))
     assert row.split()[1:4] == ["yes", ".rs", "cargo"]
     assert "cargo_check=missing: cargo" in row
+    note = "skipped until declared in [gates].verifier_commands: runs project code"
+    assert (note in row) is opt_in_note
+
+
+def test_languages_doc_states_the_cargo_opt_in() -> None:
+    doc = (_REPO_ROOT / "docs/languages.md").read_text(encoding="utf-8")
+
+    assert "| Rust | `.rs` | `cargo check` | `cargo test` | `cargo_check` |" in doc
+    assert "build scripts and procedural macros" in doc
+    assert "[gates].verifier_commands" in doc
 
 
 def test_cargo_selector_runs_the_exact_test(crate: Path) -> None:
@@ -128,6 +234,22 @@ mod tests {
         passed, tail = run_selector(crate, absent, config)
         assert not passed
         assert f"no passing Cargo test matched {name!r}" in tail
+
+
+def test_cargo_selector_with_zero_passing_tests_does_not_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_cargo(tmp_path, monkeypatch, 'echo "test result: ok. 0 passed; 0 failed"')
+    selector = parse_selector("cargo test tests::absent")
+    assert selector is not None
+
+    passed, tail = run_selector(tmp_path, selector, _config())
+
+    assert not passed
+    assert "no passing Cargo test matched 'tests::absent'" in tail
+    assert (tmp_path / "calls").read_text().splitlines() == [
+        "test --workspace tests::absent -- --exact"
+    ]
 
 
 @pytest.mark.parametrize(

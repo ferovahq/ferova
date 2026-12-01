@@ -16,5 +16,22 @@ takes.
 | Rust | `.rs` | `cargo check` | `cargo test` | `cargo_check` | experimental | — |
 | TypeScript | `.ts`, `.tsx`, `.mts`, `.cts` | eslint | vitest | `tsc`, `eslint`, `ts_imports`, `jsdoc` | stable | @jwfaye |
 
+`cargo_check` does not run Cargo by default. `cargo check` compiles and
+runs the build scripts and procedural macros of the crate and of every
+dependency, so on a reviewed change it executes code the change's
+author chose. Without an opt-in the verifier reports `not_applicable`
+with that reason and starts nothing. A project opts in by declaring the
+command under `[gates].verifier_commands` in `repoach.toml`:
+
+```toml
+[gates.verifier_commands]
+cargo_check = "cargo check --workspace"
+```
+
+An opted-in failure blocks the gate unless `cargo_check` is also listed
+in `[gates].advisory_verifiers`. `doctor --gates` shows whether the
+opt-in is set. Promised `cargo test <name>` selectors run the project's
+tests, like every other test selector.
+
 A language proposed with no linter available ships with `lint: none`
 and `status: experimental`.
