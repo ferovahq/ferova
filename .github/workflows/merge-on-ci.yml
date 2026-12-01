@@ -209,11 +209,28 @@ jobs:
           fi
           echo "db_ready=yes" >> "$GITHUB_OUTPUT"
 
+      # SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR D5/D6: the merge pushes
+      # develop as the repoach-merge App, a member-class identity, so the
+      # release pull request it synchronises is not held for approval.
+      # The token is minted for this job only, masked by the action, and
+      # reaches the merge step alone; every other step keeps GITHUB_TOKEN.
+      - name: Mint the merge identity's token
+        id: merge_token
+        if: steps.resolve.outputs.pr_number != '' && steps.ledger.outputs.db_ready == 'yes'
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        with:
+          app-id: ${{ vars.REPOACH_MERGE_APP_ID }}
+          private-key: ${{ secrets.REPOACH_MERGE_APP_PRIVATE_KEY }}
+          owner: repoachhq
+          repositories: repoach
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Run the merge gate at head
         if: steps.resolve.outputs.pr_number != '' && steps.ledger.outputs.db_ready == 'yes'
         working-directory: ${{ runner.temp }}/head-tree
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.merge_token.outputs.token }}
           REPOACH_DB_PATH: ${{ runner.temp }}/repoach_review.db
           # This lane runs MAIN's code, whose Settings still refuses to
           # build without a gateway URL until the release carrying the

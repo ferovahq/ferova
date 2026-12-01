@@ -1353,9 +1353,23 @@ jobs:
           name: findings-ledger-${{ needs.review.outputs.pr_number }}
           path: ${{ runner.temp }}
 
+      # SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR D5/D6: the merge pushes
+      # develop as the repoach-merge App, as merge-on-ci.yml does; the
+      # minted token reaches the merge step alone.
+      - name: Mint the merge identity's token
+        id: merge_token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        with:
+          app-id: ${{ vars.REPOACH_MERGE_APP_ID }}
+          private-key: ${{ secrets.REPOACH_MERGE_APP_PRIVATE_KEY }}
+          owner: repoachhq
+          repositories: repoach
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Run auto-merge
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.merge_token.outputs.token }}
           REPOACH_DB_PATH: ${{ runner.temp }}/repoach_review.db
           REPOACH_LOGS_DIR: ${{ github.workspace }}/logs
           # SP-AUTOMERGE-EVENT-DRIVEN (G4): single CI evaluation, no
