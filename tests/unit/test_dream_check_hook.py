@@ -4,7 +4,8 @@ The SessionStart hook used to inject the full consolidation prompt,
 which an in-project ``claude -p`` session would EXECUTE — abandoning
 its task and rewriting the operator's durable memory (brain-swap
 experiment, 2026-06-09). The hook now only emits a short reminder; the
-consolidation lives in the deliberate ``/dream`` command. These tests
+consolidation lives in the maintainer's global ``/dream`` command
+(``~/.claude/commands/dream.md``), outside the repository. These tests
 load the hook module by path and lock that contract so the
 auto-trigger cannot quietly return.
 """
@@ -21,7 +22,7 @@ from pathlib import Path
 
 _REPO = Path(__file__).resolve().parents[2]
 _HOOK = _REPO / ".claude" / "hooks" / "dream_check.py"
-_COMMAND = _REPO / ".claude" / "commands" / "dream.md"
+_PROJECT_COMMAND = _REPO / ".claude" / "commands" / "dream.md"
 
 
 def _load_hook():
@@ -48,16 +49,22 @@ def test_hook_keeps_its_trigger_thresholds() -> None:
     assert hook.MIN_SESSIONS_BETWEEN_DREAMS == 5
 
 
-def test_dream_command_exists_with_consolidation_steps() -> None:
-    text = _COMMAND.read_text(encoding="utf-8")
-    assert "Dream Mode" in text
-    assert "never automatically" in text
-    for token in ("MEMORY.md", ".dream_state.json", "feedback_", "CLAUDE.md"):
-        assert token in text
+def test_reminder_points_at_the_global_dream_procedure() -> None:
+    """The procedure is the maintainer's global command; the repo keeps no copy to drift."""
+    hook = _load_hook()
+    rendered = hook.DREAM_REMINDER.format(new_sessions=9, last_dream="X", memory_files=42)
+    assert "~/.claude/commands/dream.md" in rendered
+    assert not _PROJECT_COMMAND.exists()
 
 
-def _run_main(home: Path, *, sessions: int, state: str | None) -> subprocess.CompletedProcess[str]:
+def _run_main(
+    home: Path, *, sessions: int, state: str | None, command: bool = True
+) -> subprocess.CompletedProcess[str]:
     """Run the hook subprocess against a fabricated HOME + project slug."""
+    if command:
+        commands = home / ".claude" / "commands"
+        commands.mkdir(parents=True)
+        (commands / "dream.md").write_text("# dream\n", encoding="utf-8")
     memory = home / ".claude" / "projects" / "-fake-proj" / "memory"
     memory.mkdir(parents=True)
     if state is not None:
@@ -80,6 +87,13 @@ def test_main_emits_reminder_when_due(tmp_path: Path) -> None:
     assert result.returncode == 0
     assert "[dream-mode]" in result.stdout
     assert "/dream" in result.stdout
+
+
+def test_main_stays_silent_without_the_global_dream_command(tmp_path: Path) -> None:
+    """A clone whose HOME lacks ~/.claude/commands/dream.md gets no dangling reminder."""
+    result = _run_main(tmp_path, sessions=6, state=None, command=False)
+    assert result.returncode == 0
+    assert result.stdout == ""
 
 
 def test_main_stays_silent_after_a_recent_dream(tmp_path: Path) -> None:

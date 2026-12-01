@@ -3,7 +3,9 @@
 
 When the user signals we are stopping ("on s'arrête", "fin de session", "that's
 it for today", etc.), this hook adds a system reminder restating the 4-step
-end-of-session protocol from CLAUDE.md so Claude runs it BEFORE summarizing.
+end-of-session protocol from the "End of session" section of the
+maintainer's global ``~/.claude/CLAUDE.md`` so Claude runs it BEFORE
+summarizing.
 
 The memory directory is computed at runtime from $CLAUDE_PROJECT_DIR — same
 slug logic as dream_check.py.
@@ -48,7 +50,7 @@ def _resolve_memory_dir() -> str:
 
 def _build_reminder() -> str:
     memory_dir = _resolve_memory_dir()
-    return f"""END-OF-SESSION PROTOCOL (from CLAUDE.md) — run BEFORE your summary:
+    return f"""END-OF-SESSION PROTOCOL (from ~/.claude/CLAUDE.md, "End of session") — run BEFORE your summary:
 
 1. Update memory at {memory_dir}/
    - Record non-obvious decisions, blockers, or load-bearing context from this session

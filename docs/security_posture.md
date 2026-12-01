@@ -4,13 +4,14 @@ Closes **SP-CI-SUPPLY-CHAIN-HARDEN** G3 (documentation goal). G1 (pin every
 third-party action to an immutable commit SHA) and G2 (gate `ci.yml`'s
 PR-triggered job to the maintainer allowlist) are already implemented in the
 workflows themselves; this document records the residual-trust design, the
-compensating controls, and — importantly — how the branch-protection gap the
-original spec described has since become closeable server-side.
+compensating controls, and how the branch-protection gap the original spec
+described was closed server-side by GitHub rulesets.
 
 ## Residual-trust design (unchanged — SP-CI-SUPPLY-CHAIN-HARDEN NG1)
 
-Pull-request CI runs on a **self-hosted runner** so the review-bot team can
-work without burning Anthropic quota. Untrusted PR code therefore executes on
+Pull-request CI runs on a **self-hosted runner**, chosen so the review-bot team
+could work without burning Anthropic quota (since #321 its chains lead with
+the metered Anthropic API). Untrusted PR code therefore executes on
 the maintainer's machine. Two controls contain that trust:
 
 1. **Actor allowlist.** Every job that runs PR code — the `ci.yml` `test`
@@ -84,7 +85,7 @@ before enabling PR CI: an empty or wrong `REPOACH_ALLOWED_ACTORS` on a
 self-hosted runner would either lock the maintainer out or admit untrusted PR
 execution.
 
-## H2 — branch protection: the gap, and how it is now closeable
+## H2 — branch protection: the gap, and how it was closed
 
 **When the spec was written (2026-07-13, private free plan):**
 `gh api repos/repoachhq/repoach/branches/develop/protection` returned **403** —
@@ -100,32 +101,30 @@ and the actor gate only constrains *PR* execution, not what a trusted actor
 pushes directly. A trusted-but-mistaken push could still reach a protected
 branch.
 
-**Now (public since 2026-07-19):** the same API call returns **404 "Branch not
-protected"**, not 403. On a **public** repository, GitHub Free *does* offer
-branch-protection rules — so the gap is no longer a plan limitation. It is
-simply **unconfigured**. `private: false, visibility: public` is confirmed via
-`gh api repos/repoachhq/repoach`.
+**Public since 2026-07-19:** the classic protection API returns **404 "Branch
+not protected"**, not 403, so the plan limitation is gone.
 
-### Upgrade path (operator action — SP-CI-SUPPLY-CHAIN-HARDEN NG3)
+**Now: enforced by GitHub rulesets.** Two active repository
+rulesets (`gh api repos/repoachhq/repoach/rulesets`), with no bypass actor,
+replace classic branch protection (which is why the protection endpoint above
+still answers 404). Both were created on 2026-10-22, active from the start
+with the `pull_request`, `non_fast_forward` and `deletion` rules; the
+`develop` ruleset gained its required status checks on 2026-11-29
+(`gh api repos/repoachhq/repoach/rulesets/<id>/history`). The table is the
+state read on 2026-11-29:
 
-Server-side protection is now available and *recommended*; enabling it is an
-outward-facing operator decision (it changes how every merge is enforced), so
-it is documented here rather than applied in code. To restore real server-side
-enforcement on `develop` and `main`:
+| Ruleset | Branch | Rules (`gh api repos/repoachhq/repoach/rules/branches/<branch>`) |
+|---|---|---|
+| `develop: pull requests only, never rewritten` | `develop` | `pull_request` (thread resolution required, squash or merge), `non_fast_forward`, `deletion`, `required_status_checks`: `gate`, `Test suite (Python 3.11)`, `Test suite (Python 3.13)` (since 2026-11-29) |
+| `main: releases land as merge commits` | `main` | `pull_request` (thread resolution required, merge commits only), `non_fast_forward`, `deletion` |
 
-- **Require status checks to pass** before merging — the `Test suite (Python
-  3.11)` and `Test suite (Python 3.13)` CI jobs (and `ShellCheck`). This makes
-  the green-CI merge gate server-enforced instead of convention.
-- **Require a pull request** before merging (no direct pushes) — this is what
-  the client-side pre-push hook approximates today, made unbypassable.
-- **Restrict who can push** to the protected branches.
-- Keep bots barred from auto-merging into `main` (they only auto-merge
-  `develop` on APPROVE + green CI); server-side protection makes that a hard
-  guarantee, not a policy.
-
-Until that is enabled, the client-side controls above remain the only
-enforcement, with the `--no-verify` bypass an accepted, documented residual
-risk for the single trusted maintainer.
+A direct push, a force-push or a deletion of either branch is refused by the
+forge, whatever the client does; `--no-verify` no longer reaches a protected
+branch. The `main` ruleset enforces no status check: by convention a release
+pull request comes from `develop`, whose ruleset requires the checks above on
+the pull requests that land there, but nothing on `main` re-checks the head it
+merges. The client-side hooks
+stay as the fast first refusal.
 
 ## Scope notes
 
