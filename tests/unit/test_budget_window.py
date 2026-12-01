@@ -246,6 +246,30 @@ def test_repoach_budget_and_doctor_name_the_window(clone: Path) -> None:
     assert f"budget=spent 0.25 / 1.00 USD, 25 %, {window}; on_exhausted=next_hop" in lines
 
 
+def test_doctor_names_the_setting_of_a_zero_budget(
+    clone: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("REPOACH_BUDGET_USD")
+    reset_budget_process_state()
+    lines, problems = budget_report(clone, Settings())
+    assert lines == [
+        "budget=0 USD (every metered call is refused -- set REPOACH_BUDGET_USD or [budget].usd)"
+    ]
+    assert problems == []
+
+
+def test_doctor_reports_an_unreadable_budget_configuration_as_a_problem(
+    clone: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("REPOACH_BUDGET_PERIOD", "monthly")
+    monkeypatch.setenv("REPOACH_BUDGET_SINCE", SINCE.isoformat())
+    reset_budget_process_state()
+    lines, problems = budget_report(clone, Settings())
+    assert lines == ["budget=unreadable (ProviderConfigError)"]
+    assert len(problems) == 1
+    assert problems[0].startswith("budget configuration invalid: ")
+
+
 def test_budget_cmd_exits_2_on_unreadable_config(
     clone: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
