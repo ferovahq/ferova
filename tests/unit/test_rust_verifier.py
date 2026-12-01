@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -280,6 +281,9 @@ def test_cargo_selector_with_zero_passing_tests_does_not_pass(
         ("#[test]\npub fn target() {}\n", True),
         ("#[test]\npub(crate) fn target() {}\n", True),
         ("#[tokio::test]\npub(in crate::tests) async fn target() {}\n", True),
+        ('#[test]\n#[should_panic(expected = "a]b")]\nfn target() {}\n', True),
+        ("#[test]\n#[rstest(case(vec![1]))]\nfn target() {}\n", True),
+        ("#[test] #[ignore]\nfn target() {}\n", True),
         ("#[test]\n// fn target() {}\nfn other() {}\n", False),
         ("pub fn target() {}\n", False),
     ],
@@ -292,6 +296,28 @@ def test_cargo_test_present_matches_attribute_variants(
     assert selector is not None
 
     assert selector_present(tmp_path, selector) is present
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "#[test]\n" + "#[]" * 3000 + "x",
+        "#[test(" + ")" * 3000,
+        "\n" * 200000,
+        "#[test]" + "//x\n" * 20000,
+    ],
+)
+def test_cargo_test_present_is_linear_on_hostile_sources(tmp_path: Path, source: str) -> None:
+    (tmp_path / "lib.rs").write_text(source)
+    selector = parse_selector("cargo test tests::target")
+    assert selector is not None
+
+    started = time.perf_counter()
+    present = selector_present(tmp_path, selector)
+    elapsed = time.perf_counter() - started
+
+    assert not present
+    assert elapsed < 2.0
 
 
 def test_cargo_selector_names_no_promised_file(tmp_path: Path) -> None:

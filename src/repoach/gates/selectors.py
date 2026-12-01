@@ -169,10 +169,18 @@ def selector_file(text: str) -> str:
 
 
 def _cargo_test_present(root: Path, name: str) -> bool:
-    """Look for a Rust test declaration by its trailing name without running Cargo."""
+    """Look for a Rust test declaration by its trailing name without running Cargo.
+
+    Only the function name is matched; the module path is ignored. Sources
+    under ``target/`` or a dot directory, symlinked sources and unreadable
+    sources are skipped. An attribute between ``#[test]`` and ``fn`` is
+    matched token by token (plain characters, string literals, one level of
+    brackets), so a hostile source cannot make the search backtrack
+    exponentially.
+    """
     pattern = re.compile(
-        r"(?m)^\s*#\[\s*(?:\w+::)*test\s*(?:\([^\n]*\))?\s*\]"
-        r"\s*(?:(?:#\[[^\n]*\]|//[^\n]*\n)\s*)*"
+        r"(?m)^[ \t]*#\[\s*(?:\w+::)*test\s*(?:\([^\n]*\))?\s*\]"
+        r'\s*(?:(?:#\[(?:[^\[\]"\n]|"(?:[^"\\\n]|\\.)*"|\[[^\[\]\n]*\])*\]|//[^\n]*\n)\s*)*'
         r"(?:pub(?:\s*\([^)\n]*\))?\s+)?(?:async\s+)?fn\s+" + re.escape(name) + r"\s*\("
     )
     for directory, dirs, files in os.walk(root):
