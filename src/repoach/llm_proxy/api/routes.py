@@ -202,11 +202,16 @@ async def health(
       with ``ref``, ``reason``, ``ttl_remaining_s``, and
       ``consecutive_failures``; empty when nothing is tripped.
     * ``credits`` — the OpenRouter account balance (SP-CREDITS-CHECK)
-    * ``budget`` — the metered Anthropic spend against the budget, as
-      ``spent 41.20 / 108.00 USD, 38 %, since 2026-11-15``
-      (SP-ANTHROPIC-BUDGET-GUARD D7)
       when ``open_router_api_key`` is configured and a snapshot is
       available; ``null`` when the key is absent or the fetch fails.
+    * ``budget`` — the metered Anthropic spend against the budget
+      (SP-ANTHROPIC-BUDGET-GUARD D7), always an object: ``line`` (``spent
+      41.20 / 108.00 USD, 38 %, since 2026-11-15``, or ``…, window
+      2026-12-01..2026-12-31 (monthly)``), ``on_exhausted`` and the
+      figures (``spent_usd``, ``budget_usd``, ``since``, ``ratio``,
+      ``period``, ``until``); only ``line``, ``unavailable (<error
+      type>)``, when the budget configuration or the spend table cannot
+      be read.
 
     Every caller also gets ``instance`` when the process was started with
     ``REPOACH_PROXY_INSTANCE`` (SP-JOB-PROXY-IS-PRIVATE-TO-ITS-JOB): an
