@@ -28,6 +28,7 @@ from repoach.project.config import (
     _decode_error_line,
     load_project_config,
     parse_project_config,
+    resolve_budget_section,
 )
 from repoach.project.measure import census, layout, measure_defaults
 from repoach.project.resolve import effective_rows, resolve_project_config
@@ -489,6 +490,42 @@ class TestAsMapping:
         assert "docstring_exempt" not in mapping["gates"]
         assert "require_frontmatter" not in mapping["arch"]
         assert "forge" not in mapping["repoach"]
+
+
+@pytest.mark.parametrize(
+    ("origin", "setting", "value"),
+    [
+        ("env", "REPOACH_BUDGET_USD", "-1"),
+        ("env", "REPOACH_BUDGET_USD", "nope"),
+        ("env", "REPOACH_BUDGET_WARN_RATIO", "0"),
+        ("env", "REPOACH_BUDGET_WARN_RATIO", "1.5"),
+        ("env", "REPOACH_BUDGET_SINCE", "not-a-date"),
+        ("env", "REPOACH_BUDGET_PERIOD", "weekly"),
+        ("file", "usd", "-1"),
+        ("file", "usd", "true"),
+        ("file", "warn_ratio", "1.5"),
+        ("file", "since", '"x"'),
+    ],
+)
+def test_resolve_budget_section_names_the_origin_of_an_invalid_value(
+    origin: str, setting: str, value: str, tmp_path: Path
+) -> None:
+    """SP-ANTHROPIC-BUDGET-GUARD D4: an invalid budget value is refused by the name it came from.
+
+    An environment value reaches :func:`resolve_budget_section`, which
+    names the variable. A ``repoach.toml`` value is refused earlier, by
+    :func:`load_project_config`, as ``key 'budget.<key>'``: a section that
+    reaches the resolver is already valid.
+    """
+    if origin == "env":
+        with pytest.raises(ValueError) as env_info:
+            resolve_budget_section({setting: value})
+        assert str(env_info.value).startswith(f"{setting}: ")
+    else:
+        (tmp_path / "repoach.toml").write_text(f"[budget]\n{setting} = {value}\n", encoding="utf-8")
+        with pytest.raises(ConfigError) as file_info:
+            load_project_config(tmp_path)
+        assert f"key 'budget.{setting}'" in str(file_info.value)
 
 
 def test_undeclared_commands_are_skipped_with_a_reason_on_a_foreign_repo(
