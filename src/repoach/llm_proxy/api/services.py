@@ -853,6 +853,11 @@ class ClaudeProxyService:
         budget ran out, the caller gets a loud ``504`` carrying a
         per-hop breakdown instead of the ordinary ``502``/re-raised
         exhaustion path.
+
+        SP-ANTHROPIC-BUDGET-GUARD: the dispatch guard judges a candidate
+        after every other pre-dispatch skip (tripped breaker, blocked rate
+        limiter, spent dispatch deadline), so the estimate it holds is
+        always for a call that is sent.
         """
         dispatch_id = f"disp_{uuid.uuid4().hex[:12]}"
         deadline = time.monotonic() + self._settings.dispatch_total_budget_s
@@ -862,6 +867,7 @@ class ClaudeProxyService:
         budget_exhausted = False
         first_refusal: GuardRefusal | None = None
         for attempt_index, candidate in enumerate(chain):
+            slot.settle()
             candidate_ref = ModelRef.parse(candidate.provider_model_ref)
             if get_breaker().is_down(candidate_ref, time.monotonic()):
                 logger.info(
@@ -873,29 +879,6 @@ class ClaudeProxyService:
                 continue
 
             provider = self._provider_getter(candidate.provider_id)
-            slot.settle()
-            if self._dispatch_guard is not None:
-                slot.call, refusal = self._dispatch_guard.judge(
-                    candidate_ref, provider, original_request, dispatch_id=dispatch_id
-                )
-                if refusal is not None:
-                    prior_failures.append((candidate.provider_model_ref, refusal.reason))
-                    hop_breakdown.append(
-                        {
-                            "provider_model_ref": candidate.provider_model_ref,
-                            "reason": refusal.reason,
-                            "elapsed_s": 0.0,
-                        }
-                    )
-                    if refusal.refuse:
-                        yield format_error_event(
-                            refusal.reason,
-                            f"{refusal.stop_message()} (dispatch_id={dispatch_id})",
-                        )
-                        return
-                    if first_refusal is None:
-                        first_refusal = refusal
-                    continue
             limiter = provider.rate_limiter
             if limiter is not None and limiter.is_blocked():
                 blocked_until_iso = _rate_limit_blocked_until_iso(limiter)
@@ -943,6 +926,29 @@ class ClaudeProxyService:
                 continue
             else:
                 effective_timeout = remaining
+
+            if self._dispatch_guard is not None:
+                slot.call, refusal = self._dispatch_guard.judge(
+                    candidate_ref, provider, original_request, dispatch_id=dispatch_id
+                )
+                if refusal is not None:
+                    prior_failures.append((candidate.provider_model_ref, refusal.reason))
+                    hop_breakdown.append(
+                        {
+                            "provider_model_ref": candidate.provider_model_ref,
+                            "reason": refusal.reason,
+                            "elapsed_s": 0.0,
+                        }
+                    )
+                    if refusal.refuse:
+                        yield format_error_event(
+                            refusal.reason,
+                            f"{refusal.stop_message()} (dispatch_id={dispatch_id})",
+                        )
+                        return
+                    if first_refusal is None:
+                        first_refusal = refusal
+                    continue
 
             request_id = f"req_{uuid.uuid4().hex[:12]}"
             attempt_request = original_request.model_copy(

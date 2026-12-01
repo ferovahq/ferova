@@ -32,6 +32,7 @@ from repoach.llm_proxy.config.settings import Settings as ProxySettings
 from repoach.llm_proxy.config.settings import get_settings
 from repoach.llm_proxy.providers.base import BaseProvider, ProviderConfig
 from repoach.llm_proxy.providers.exceptions import UpstreamStatusError
+from repoach.llm_proxy.providers.rate_limit import GlobalRateLimiter
 from repoach.llm_proxy.routing import reset_breaker
 from repoach.llm_proxy.routing.budget_gate import BudgetDispatchGuard, request_prompt_tokens
 from repoach.providers.budget import (
@@ -449,6 +450,47 @@ def test_an_upstream_error_status_records_nothing(
 
     asyncio.run(drain())
     assert _rows(gateway) == []
+
+
+@pytest.mark.parametrize("skip", ["rate_limited", "dispatch_deadline"])
+def test_a_metered_hop_skipped_before_dispatch_books_no_spend(
+    gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch, skip: str
+) -> None:
+    """A metered hop the walk skips after the guard admitted it was never sent: no row, the hold released."""
+    metered = StreamingToolProvider("complete")
+    tail = StreamingToolProvider("complete")
+    if skip == "rate_limited":
+        metered._global_rate_limiter = GlobalRateLimiter()
+        metered._global_rate_limiter.set_blocked(600)
+    service = _walk_service(gateway, monkeypatch, metered)
+    if skip == "dispatch_deadline":
+        monkeypatch.setattr(service._settings, "dispatch_total_budget_s", 0.0)
+    service._provider_getter = {"anthropic": metered, "claude_code": tail}.__getitem__
+    request = MessagesRequest(
+        model="claude-opus-4",
+        max_tokens=1000,
+        messages=[AnthropicMessage(role="user", content="review")],
+    )
+    chain = [
+        ResolvedModel(
+            original_model="claude-opus-4",
+            provider_id=provider_id,
+            provider_model=model,
+            provider_model_ref=f"{provider_id}/{model}",
+        )
+        for provider_id, model in (("anthropic", "claude-opus-5-5"), ("claude_code", "opus"))
+    ]
+
+    async def drain() -> list[str]:
+        return [
+            chunk async for chunk in service._stream_with_failover(request, chain, input_tokens=5)
+        ]
+
+    asyncio.run(drain())
+    assert (metered.requests, tail.requests) == (0, 1)
+    assert _rows(gateway) == []
+    config = load_budget_config(gateway["repo"], gateway["state_db"])
+    assert budget_state(config).spent_usd == Decimal(0)
 
 
 def request_prompt_tokens_of_the_walk() -> int:
