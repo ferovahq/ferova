@@ -5,7 +5,7 @@ version: 0.9
 status: approved
 author: agent
 created: 2026-11-17
-updated: 2026-12-02
+updated: 2026-12-01
 
 owns:
   code: [tests/unit/test_ci_admits_the_release_head.py]
@@ -33,7 +33,7 @@ Amendment (0.7, 2026-12-01): wording only. The Context preamble names the later 
 
 Amendment (0.8, 2026-12-01): the App token carries every permission the merge step exercises, traced call by call from `review merge`: D6, D8 (a new row naming each identity's permissions), T4, G4, C4 and the Interface now name `contents: write`, `pull-requests: write`, `checks: read` and `statuses: read`. With the 0.7 pair alone the CI gate's read of `commits/<sha>/check-runs` and the merge's read of `statusCheckRollup` are refused, so every lane run would end `SKIP_CI` and nothing would merge.
 
-Amendment (0.9, 2026-12-02): D9 and T6 added, with a D8 row and the Interface. Under the App token, the merge-attempts comment is written by the merge identity. `GitHubForge._marked_raw` trusted only `review_bot_login`, so every attempt posted a new comment, and `review merge-attempts`, `review stranded` and `review retry` stopped seeing the App's attempts. The marker readers now also trust the configured merge identity, for that marker only.
+Amendment (0.9, 2026-12-01): D9 and T6 added, with a D8 row and the Interface. Under the App token, the merge-attempts comment is written by the merge identity. `GitHubForge._marked_raw` trusted only `review_bot_login`, so every attempt posted a new comment, and `review merge-attempts`, `review stranded` and `review retry` stopped seeing the App's attempts. The marker readers now also trust the configured merge identity, for that marker only.
 
 ## Intent
 
