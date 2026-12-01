@@ -167,8 +167,11 @@ class Metering(BaseModel):
     """What the budget guard said about one turn (SP-ANTHROPIC-BUDGET-GUARD G3, G5).
 
     ``cost_usd`` (a decimal string) and ``price_source`` are set when a
-    metered hop served the turn, ``budget`` is the running total after it
-    (``spent_usd``, ``budget_usd``, ``since``, ``ratio``); ``refusal``,
+    metered hop served the turn (the sum over every metered attempt of
+    the turn, a billed one that failed over included), ``budget`` is the
+    running total after it (``spent_usd``, ``budget_usd``, ``since``,
+    ``ratio``, ``period`` and ``until``, the window's last day under
+    ``monthly``, else None; D9); ``refusal``,
     ``served_by`` and ``note`` are set when a metered hop was refused
     before dispatch and the chain's next hop (``served_by``) answered,
     ``note`` being the sentence the review prints.
