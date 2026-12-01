@@ -28,7 +28,7 @@ Review of PR #339, round 6 (orchestrator decision 2026-12-01: keep
 parallel review, do not serialise metered calls). The four reviewers
 run in a thread pool (`review/orchestrator.py:862`) and admission
 compares `spent + held + estimate` with the budget
-(`providers/budget.py:621-633`), so when real usage exceeds the
+(`providers/budget.py:623-635`), so when real usage exceeds the
 estimate every call admitted before the first row lands can cross the
 budget together. The stated bound "at most one call" held only for
 calls run one at a time: CI on Python 3.11 admitted all four reviewers
@@ -517,7 +517,7 @@ estimated call by call, each admitted, each recorded from the real
 | `tests/unit/test_budget_window.py::test_budget_cmd_prints_no_recent_calls` | D7: an empty table prints `recent: no metered call recorded` and no `recent: last` | remove `budget_cmds.py:76-78` |
 | `tests/unit/test_chain_status.py::test_chain_status_prints_budget_line_when_health_reports_it` | D7: a `/health` `budget.line` is printed as `  budget:  <line>` right after `  proxy: reachable` | remove `chain_status.py:161-163` |
 | `tests/unit/test_chain_status.py::test_chain_status_ignores_a_non_dict_budget` | D7: a string, a list, `{}` or `{"line": ""}` as `budget` prints no `budget:` line and the breaker lines still render | remove the `isinstance` check |
-| `tests/unit/test_budget_gate_dispatch.py::test_each_refusal_under_refuse_reaches_the_client_as_its_named_error` | under `on_exhausted=refuse`, `budget_exhausted`, `unpriced_model` and `budget_ledger_unwritable` reach `ProxyGatewayClient` through the real gateway app as `REFUSAL_ERRORS[code]`, and neither fake upstream receives a request | drop a code from `BUDGET_ERROR_CODES` (`agent_dispatcher.py:72-74`) or from `REFUSAL_ERRORS` (`budget.py:279-283`) |
+| `tests/unit/test_budget_gate_dispatch.py::test_each_refusal_under_refuse_reaches_the_client_as_its_named_error` | under `on_exhausted=refuse`, `budget_exhausted`, `unpriced_model` and `budget_ledger_unwritable` reach `ProxyGatewayClient` through the real gateway app as `REFUSAL_ERRORS[code]`, and neither fake upstream receives a request | drop a code from `BUDGET_ERROR_CODES` (`agent_dispatcher.py:72-74`) or from `REFUSAL_ERRORS` (`budget.py:281-285`) |
 
 ## Success conditions
 
