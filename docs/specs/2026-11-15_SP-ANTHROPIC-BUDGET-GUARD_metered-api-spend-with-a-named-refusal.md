@@ -1,11 +1,11 @@
 ---
 id: SP-ANTHROPIC-BUDGET-GUARD
 title: Every metered Anthropic call is priced, summed against a configured budget, and refused by name when the budget is reached
-version: 0.3
+version: 0.4
 status: approved
 author: agent
 created: 2026-11-15
-updated: 2026-11-16
+updated: 2026-12-01
 
 owns:
   code: [src/repoach/providers/budget.py, src/repoach/llm_proxy/routing/budget_gate.py, src/repoach/cli/budget_cmds.py, tests/unit/test_budget_guard.py, tests/unit/test_budget_gate_dispatch.py, tests/unit/test_prices_current_models.py, tests/unit/test_anthropic_key_kind.py, tests/integration/test_budget_exhausted_names_the_refusal.py]
@@ -21,6 +21,16 @@ constraints:
 ---
 
 # Every metered Anthropic call is priced, summed against a budget, and refused by name when the budget is reached
+
+## Amendment (0.4, 2026-11-16): claude-haiku-5-5 stays unpriced
+
+The vendor page lists no cache price for `claude-haiku-5-5`, so D5, G4,
+AC2 and the end state now price three current ids (`claude-opus-5-5`,
+`claude-sonnet-5-5`, `claude-fable-5-1`) and keep `claude-haiku-5-5`
+refused by name with `unpriced_model` until a row is written for it
+(owner decision 2026-11-16). The prices test is renamed
+`test_current_anthropic_ids_are_priced_and_dated`; nothing else of 0.3
+changes.
 
 ## Amendment (0.3, 2026-11-16): the one prompt-token estimator
 
