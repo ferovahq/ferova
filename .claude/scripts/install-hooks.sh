@@ -3,7 +3,7 @@
 #
 # Sourcing the wrapper from ~/.bashrc enables non-bypassable
 # `git push --no-verify` enforcement on protected branches
-# (spec/*, develop, main).
+# (develop, main, master).
 #
 # Idempotent — safe to re-run.
 
@@ -45,5 +45,5 @@ fi
 
 echo ""
 echo "Installation complete."
-echo "  --no-verify on spec/*, develop, main -> refused (exit 1)"
+echo "  --no-verify on develop, main, master -> refused (exit 1)"
 echo "  Emergency bypass: EMERGENCY_PUSH=1 git push ... (audited to ~/.push-audit.log)"

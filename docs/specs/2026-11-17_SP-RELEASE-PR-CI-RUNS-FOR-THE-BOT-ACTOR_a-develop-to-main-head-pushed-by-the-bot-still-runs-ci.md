@@ -1,11 +1,11 @@
 ---
 id: SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR
 title: The release pull request's CI reaches real job execution without an approval click; its head is pushed by a member-class identity the allowlist admits only for the same-repo develop head into main
-version: 0.3
+version: 0.4
 status: approved
 author: agent
 created: 2026-11-17
-updated: 2026-11-17
+updated: 2026-12-01
 
 owns:
   code: [tests/unit/test_ci_admits_the_release_head.py]
@@ -20,6 +20,10 @@ constraints:
 ---
 
 # The release pull request's CI runs, with no approval click
+
+Amendment (0.3, 2026-11-18): personal strings replaced by placeholders (SP-SCRUB-PERSONAL-DATA-AT-HEAD D2); the fixture oracle is the class lint (D6).
+
+Amendment (0.4, 2026-12-01): the member-class identity amendment the owner approved on 2026-11-17, drafted as 0.3 (the `0.3` labels below), is merged with the 0.3 above; its personal strings are replaced by the same placeholders.
 
 ## Intent
 
@@ -51,14 +55,14 @@ Measured 2026-11-17 on `origin/develop` `5cea5a7`, re-read read-only on
 
 | # | Fact | Where |
 |---|---|---|
-| F1 | Every job of `ci.yml` and the one job of `shellcheck.yml` carries `if: github.event_name != 'pull_request' \|\| contains(fromJSON(vars.REPOACH_ALLOWED_ACTORS \|\| '["jwfaye"]'), github.actor)`; the comment: "Untrusted PR code runs on a self-hosted runner: gate pull_request events to the maintainer allowlist" | `.github/workflows/ci.yml:29-35,120-122`; `.github/workflows/shellcheck.yml:24-32` |
-| F2 | Release PR #307 (`develop` → `main`, head `79b9321`, author `jwfaye`): `CI` run 44071742332 and `ShellCheck` run 44071742312, event `pull_request`, **attempt 1**: `actor` = `triggering_actor` = `github-actions[bot]` (type Bot), conclusion `action_required` — held for approval. **Attempt 2**, re-run by `jwfaye`: conclusion `skipped`, `actor` still `github-actions[bot]`, every job skipped by the allowlist of F1 with `steps: 0`; the check runs read `skipped` under unexpanded names. After the owner's close/reopen (actor `jwfaye`), runs 44081266335 and 44081266349 (12:14Z) concluded `success`. The head commit is the squash merge of #308 (`web-flow`); the push to `develop` that synchronised #307 was the gate's merge | `gh api repos/repoachhq/repoach/actions/runs/44071742332` (`event`, `actor.login`, `triggering_actor.login`, `conclusion`, `run_attempt`); `…/runs/44071742332/attempts/1`; `…/runs/44071742332/jobs`; `gh api repos/repoachhq/repoach/commits/79b9321` |
+| F1 | Every job of `ci.yml` and the one job of `shellcheck.yml` carries `if: github.event_name != 'pull_request' \|\| contains(fromJSON(vars.REPOACH_ALLOWED_ACTORS \|\| '["<maintainer's handle>"]'), github.actor)`; the comment: "Untrusted PR code runs on a self-hosted runner: gate pull_request events to the maintainer allowlist" | `.github/workflows/ci.yml:29-35,120-122`; `.github/workflows/shellcheck.yml:24-32` |
+| F2 | Release PR #307 (`develop` → `main`, head `79b9321`, author: the maintainer): `CI` run 44071742332 and `ShellCheck` run 44071742312, event `pull_request`, **attempt 1**: `actor` = `triggering_actor` = `github-actions[bot]` (type Bot), conclusion `action_required` — held for approval. **Attempt 2**, re-run by the maintainer: conclusion `skipped`, `actor` still `github-actions[bot]`, every job skipped by the allowlist of F1 with `steps: 0`; the check runs read `skipped` under unexpanded names. After the owner's close/reopen (actor: the maintainer), runs 44081266335 and 44081266349 (12:14Z) concluded `success`. The head commit is the squash merge of #308 (`web-flow`); the push to `develop` that synchronised #307 was the gate's merge | `gh api repos/repoachhq/repoach/actions/runs/44071742332` (`event`, `actor.login`, `triggering_actor.login`, `conclusion`, `run_attempt`); `…/runs/44071742332/attempts/1`; `…/runs/44071742332/jobs`; `gh api repos/repoachhq/repoach/commits/79b9321` |
 | F3 | The repository setting `fork-pr-contributor-approval` is `all_external_contributors`, the strictest value. Owner decision 2026-11-17: **kept** — the repository is public with self-hosted runners, and the approval is the second barrier against fork code | `gh api repos/repoachhq/repoach/actions/permissions/fork-pr-contributor-approval`; owner, 2026-11-17 |
-| F4 | GitHub's documentation of that setting defines "all external contributors" as users who are not a member or owner of the repository or organisation; it says nothing about bots or GitHub Apps. That the Actions token's identity counts as external is **inferred from F2**, not documented; which actor is classed — the pull request author (`jwfaye` on #307, a member, yet held), the pusher of the head, or the run's `triggering_actor` — is not documented either. F2 already excludes the author alone | docs.github.com, "Approving workflow runs from public forks"; F2 |
+| F4 | GitHub's documentation of that setting defines "all external contributors" as users who are not a member or owner of the repository or organisation; it says nothing about bots or GitHub Apps. That the Actions token's identity counts as external is **inferred from F2**, not documented; which actor is classed — the pull request author (the maintainer on #307, a member, yet held), the pusher of the head, or the run's `triggering_actor` — is not documented either. F2 already excludes the author alone | docs.github.com, "Approving workflow runs from public forks"; F2 |
 | F5 | Both merge lanes merge as the Actions token: `merge-on-ci.yml` (`GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}` on the merge step) and the `auto_merge` job of `auto-review.yml` (`Run auto-merge`, same token); `GitHubForge.merge` runs `gh pr merge <n> --<method>`, so the identity is the token's and no Python changes | `.github/workflows/merge-on-ci.yml:214-240`; `.github/workflows/auto-review.yml:1354-1372`; `src/repoach/forge/github.py:1896-1923` |
 | F6 | `merge-on-ci.yml` admits `github-actions[bot]` as the actor of a completed run for the same reason, with the same argument: the merge is re-verified at head, never trusted from the event | `.github/workflows/merge-on-ci.yml:68-77` |
 | F7 | After SP-CI-JOBS-NO-OP-WHEN-NOT-AFFECTED (owner decision O2), `ci.yml` runs on `push` to `main` and `develop` with the full set; every commit of `develop` therefore runs on the self-hosted runner on the day it lands, as a trusted `push` event | `docs/specs/2026-11-16_SP-PR-RUNS-AFFECTED-JOBS_*.md`, decision g; `.github/workflows/ci.yml:4-9` |
-| F8 | `docs/releasing.md` and the delivery state record the workaround: "fix = gh pr close + reopen (actor jwfaye) gives real runs" | the delivery state of 2026-11-17, section 8 |
+| F8 | `docs/releasing.md` and the delivery state record the workaround: "fix = gh pr close + reopen (actor: the maintainer) gives real runs" | the delivery state of 2026-11-17, section 8 |
 | F9 | The release gate reads `ci_green` as a fact; since SP-SKIPPED-REQUIRED-CHECK-IS-NOT-GREEN (#312, `92cd241`) a skipped run is `required_check_failed`, so without this spec every release pull request opens red until a close/reopen | `src/repoach/cli/release_cmds.py:176`; SP-SKIPPED-REQUIRED-CHECK-IS-NOT-GREEN D1 |
 | F10 | The release pull request is opened by the owner with `gh pr create` (a member-class identity already); the owner approves nothing else in the release procedure but the `pypi` environment | `docs/releasing.md`, "Each release" |
 
@@ -70,7 +74,7 @@ Measured 2026-11-17 on `origin/develop` `5cea5a7`, re-read read-only on
   ```yaml
   if: >-
     github.event_name != 'pull_request'
-    || contains(fromJSON(vars.REPOACH_ALLOWED_ACTORS || '["jwfaye"]'), github.actor)
+    || contains(fromJSON(vars.REPOACH_ALLOWED_ACTORS || '["<maintainer's handle>"]'), github.actor)
     || (github.actor == vars.REPOACH_MERGE_ACTOR
         && github.event.pull_request.head.repo.full_name == github.repository
         && github.event.pull_request.head.ref == 'develop'
@@ -322,7 +326,7 @@ run (the identity is member-class, measured by D7); `CI` and
 
 ## Success conditions
 
-- C1 (external oracle: the forge, the identity): the throwaway pull request of D7, opened and pushed by the chosen identity, has `gh api repos/repoachhq/repoach/actions/runs?head_sha=<sha> --jq '.workflow_runs[] | {event, actor: .actor.login, triggering_actor: .triggering_actor.login, conclusion, run_attempt}'` showing, for `CI` and `ShellCheck`, `event: pull_request`, `actor` = the identity, `run_attempt: 1`, `conclusion` not `action_required` (expected `skipped`), with **no** approval given (`gh api …/runs/<id>/approvals` empty, or the run's `conclusion` reached without a `jwfaye` `triggering_actor` on attempt 1). The identity, the sha, the run ids and the three fields are written beside this line; a fallback taken is written with its own measurement.
+- C1 (external oracle: the forge, the identity): the throwaway pull request of D7, opened and pushed by the chosen identity, has `gh api repos/repoachhq/repoach/actions/runs?head_sha=<sha> --jq '.workflow_runs[] | {event, actor: .actor.login, triggering_actor: .triggering_actor.login, conclusion, run_attempt}'` showing, for `CI` and `ShellCheck`, `event: pull_request`, `actor` = the identity, `run_attempt: 1`, `conclusion` not `action_required` (expected `skipped`), with **no** approval given (`gh api …/runs/<id>/approvals` empty, or the run's `conclusion` reached without the maintainer as `triggering_actor` on attempt 1). The identity, the sha, the run ids and the three fields are written beside this line; a fallback taken is written with its own measurement.
 - C2 (external oracle: the forge, the release): the first release pull request after this lands has `gh run list --commit <head> --workflow CI --event pull_request --json conclusion,attempt` showing `success` on attempt 1, `gh api repos/repoachhq/repoach/actions/runs/<id> --jq '{actor: .actor.login, triggering_actor: .triggering_actor.login}'` naming the merge identity on both, and `gh api repos/repoachhq/repoach/issues/<n>/events --jq '.[].event'` holding no `closed`/`reopened` pair; `gh api repos/repoachhq/repoach/actions/permissions/fork-pr-contributor-approval` still answers `all_external_contributors`. The pull request number and run id are written beside this line.
 - C3 (external oracle: the forge, the negative): a fork pull request, or a `github-actions[bot]`-pushed feature branch's `pull_request` run after the change, is held or `skipped` as before (`gh run list --commit <head> --json conclusion`); the verifier cites one such run, or writes that none occurred and judges T2 instead.
 - C4 (the secret never leaves): `gh run view <merge-on-ci run id> --log` of the first merge under the new identity, grepped for the token's prefix (`ghs_` for an App token, `github_pat_` for the fallback), finds `***` only; the App's installation page lists this repository and the two permissions; the verifier writes "none printed" and the installation's two permission names beside this line.

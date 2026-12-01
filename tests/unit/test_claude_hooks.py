@@ -176,6 +176,7 @@ def test_end_of_session_injects_protocol_on_trigger() -> None:
     context = out["hookSpecificOutput"]["additionalContext"]
     assert out["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
     assert "END-OF-SESSION PROTOCOL" in context
+    assert "~/.claude/CLAUDE.md" in context
 
 
 def test_end_of_session_passes_normal_prompts() -> None:

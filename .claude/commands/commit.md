@@ -17,7 +17,9 @@ Create a clean git commit for the current staged + tracked-modified state.
    - Any files that should NOT be committed (`.env`, `credentials.json`, large binaries)?
 
 3. Draft message:
-   - Conventional Commits style if the project uses it (`feat(scope): …`, `fix: …`)
+   - Conventional Commits header, refused otherwise by `.githooks/commit-msg`:
+     `type(scope): subject`, type one of `feat fix perf refactor docs test build ci
+     chore style revert` (no `wip`), lowercase after the colon, no trailing period
    - First line ≤ 72 chars, imperative mood
    - Body explains *why*, not *what* (the diff already shows what)
    - No sprint codes, US numbers, week numbers, or ticket IDs in the message body —
@@ -40,7 +42,9 @@ Create a clean git commit for the current staged + tracked-modified state.
 
 ## Constraints
 
-- NEVER include `Co-Authored-By` lines unless explicitly requested.
+- NEVER add AI attribution (`Co-Authored-By` naming a model, "Generated with");
+  `.githooks/commit-msg` strips it and CI fails a PR that still carries it. A human
+  co-author's trailer is fine.
 - NEVER use `--no-verify` — pre-commit hooks exist for a reason.
 - If a hook fails, fix the underlying issue and create a NEW commit (not amend).
 - Don't push without being asked.

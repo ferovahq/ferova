@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """PostToolUse hook: warn on comment-policy violations in edited files.
 
-Repoach adaptation of the sharp-agent original, two layers:
+Two layers:
 
 1. The repo's own SP-NO-INLINE-COMMENTS-GATE scanner
    (repoach.lint.no_inline_comments) runs on edited ``.py`` files under
    src/, tests/, scripts/ — the same scanner pre-commit and CI run, so
    inline-comment and ``noqa`` violations surface at edit time instead
    of commit time.
-2. The generic useless-comment patterns from the original hook
+2. Generic useless-comment patterns
    (tracking codes, banner separators, bare TODOs, dated comments)
    for every scanned file.
 

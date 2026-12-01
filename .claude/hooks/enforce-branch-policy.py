@@ -1,21 +1,20 @@
 #!/usr/bin/env python3
 """PreToolUse hook: enforce repoach's PR-only protected-branch policy.
 
-Repoach adaptation of the sharp-agent original (operator-approved
-2026-07-02). Rules — mirrors .githooks/pre-push, but fires at the
-Claude tool layer even when core.hooksPath is not configured:
-  1. NO direct commit on main / master / develop. Create a feature
-     branch first (`git checkout -b feat/<spec-id>`, `fix/<name>`,
-     `chore/<name>`...) and land it via PR against develop.
+Rules — mirrors .githooks/pre-push and the GitHub rulesets on develop
+and main, but fires at the Claude tool layer even when core.hooksPath
+is not configured:
+  1. NO direct commit on main / master / develop. Create a work
+     branch first (`git checkout -b <type>/<slug>`, any Conventional
+     Commits type) and land it via PR against develop.
   2. NO push whose refspec mentions main / master / develop, from any
      branch (`git push origin develop`, `HEAD:main`, ...), and no bare
      `git push` while standing on a protected branch.
   3. NO hard reset to a protected branch ref.
 
-Bypass: set ``ALLOW_MAIN_COMMIT=1`` in the environment (rare hot-fix
-cases — same convention as the sharp-agent original; also clears the
-false positive of a feature branch whose name contains a protected
-word).
+Bypass: set ``ALLOW_MAIN_COMMIT=1`` in the environment, on the owner's
+explicit order only (rare hot-fix cases; also clears the false positive
+of a feature branch whose name contains a protected word).
 
 Exit codes:
   0 = allow
