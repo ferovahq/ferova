@@ -30,7 +30,9 @@ cargo_check = "cargo check --workspace"
 
 An opted-in failure blocks the gate unless `cargo_check` is also listed
 in `[gates].advisory_verifiers`. `doctor --gates` shows whether the
-opt-in is set. Promised `cargo test <name>` selectors run the project's
+opt-in is set. The opt-in is read from the `repoach.toml` of the tree
+being verified, so verify only a tree whose configuration you are ready
+to execute. Promised `cargo test <name>` selectors run the project's
 tests, like every other test selector.
 
 A language proposed with no linter available ships with `lint: none`
