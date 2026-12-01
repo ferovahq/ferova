@@ -103,7 +103,7 @@ Only layout and convention knobs (branch names, kill-switches, budgets).
 Anything that is a secret, an endpoint, a filesystem location, an
 executable or a trust identity -- the gateway URL and token, the
 agentmemory URL, routine credentials, ``db_path``/``logs_dir``,
-``coder_pythons``, ``review_bot_login`` -- is user-level only
+``coder_pythons``, ``review_bot_login``, ``merge_actor`` -- is user-level only
 (``~/.config/repoach/env`` or the process environment): a cloned
 repository must never be able to redirect the user's token or code to
 a host or binary of its choosing (SP-UNIVERSAL-INSTALL)."""
@@ -454,6 +454,18 @@ class Settings(BaseSettings):
             "sentinel, the review-archive HTML marker) are honoured only on "
             "comments whose ``user.login`` matches this value "
             "(SP-EVIDENCE-SENTINEL-AUTHOR) — any other author is untrusted."
+        ),
+    )
+
+    merge_actor: str = Field(
+        default="",
+        validation_alias=AliasChoices("REPOACH_MERGE_ACTOR"),
+        description=(
+            "GitHub login of the merge identity the merge lanes push develop "
+            "with (the repoach-merge App's ``<slug>[bot]``, or the owner's "
+            "login). Its comments are trusted for the merge-attempts marker "
+            "only, beside ``review_bot_login``; empty trusts nobody new "
+            "(SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR D9)."
         ),
     )
 

@@ -73,6 +73,12 @@ These steps need the owner's accounts; no agent can do them.
      key. Repository variable `REPOACH_MERGE_APP_ID`: the App id.
      Repository variable `REPOACH_MERGE_ACTOR`: the App's bot login,
      `<slug>[bot]`. Nothing of this goes into a file of the tree.
+   - The steps that read or write the merge-attempts comment (the two
+     merge steps, the review retry step, the stranded sweep) pass that
+     variable as `REPOACH_MERGE_ACTOR`, so the comment the App writes is
+     trusted beside `github-actions[bot]`'s, for that marker only (D9).
+     To read it locally with `repoach review merge-attempts`, set
+     `REPOACH_MERGE_ACTOR` in your user environment.
    - Each merge job mints a token with
      `actions/create-github-app-token` (pinned by commit SHA), limited to
      this repository and those four permissions; the action masks it. Only
