@@ -1,7 +1,7 @@
 ---
 id: SP-CODER-PROXY-OWN-CHAIN
 title: The Coder runs only on its own coder proxy, and every gateway client checks the proxy's chain role
-version: "0.6"
+version: "0.7"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -35,9 +35,8 @@ constraints: {}
 
 ## Intent
 
-Amended (0.6, 2026-12-01, review findings and owner mandate): the Coder
-client is built in `Coder.__init__`; the Coder job gets a `review` proxy
-for the judge; the proxy side moved to slice S3e.
+Amended (0.7, 2026-12-01, review findings): the client role is an inline
+literal; AC12b pins the workflow guard.
 
 Slice S3b of SP-CHAINS-PER-USER: the Coder's own proxy (D12), client side.
 The umbrella holds the full decisions and the rationale, and is normative.
@@ -46,8 +45,8 @@ The umbrella holds the full decisions and the rationale, and is normative.
 
 - S3e (SP-PROXY-REPORTS-CHAIN-ROLE) has merged: `/health` reports
   `chain_role` and the `coder` unit ships.
-- S2 made `scripts/job_proxy.sh` and its two embedded copies (F18) export
-  both gateway URLs for the `coder` role.
+- S2 made `job_proxy.sh` and its copies (F18) export both gateway URLs
+  for the `coder` role.
 - `review fix` also runs a review-side client after its push, the judge
   `make_refuter_judge`, called by `reverify_resolution_for_pr`; the
   `auto_fix` job then runs `review pr`, and starts one proxy.
@@ -126,12 +125,12 @@ The client (`agent_loop.py`; the other keywords of `AgentLoop` are
 unchanged):
 
 ```python
-ChainRole = Literal["review", "coder"]
-
 class AgentLoop:
-    def __init__(self, *, chain_role: ChainRole = "review") -> None: ...
+    def __init__(
+        self, *, chain_role: Literal["review", "coder"] = "review"
+    ) -> None: ...
 def _gateway_client(
-    timeout_s: float, route, chain_role: ChainRole = "review"
+    timeout_s: float, route, chain_role: Literal["review", "coder"] = "review"
 ) -> ProxyGatewayClient: ...
 class Coder:
     def __init__(self, *, loop: AgentLoop | None = None, logs_dir: Path | None = None) -> None: ...
@@ -184,6 +183,7 @@ Other names this slice cites (untouched keywords omitted):
 class ChainsFileError(ValueError): ...
 class ChainsUnconfiguredError(RuntimeError): ...
 class GatewayConfigError(ValueError): ...
+class Settings: ...
 class ProxyGatewayClient: ...
 def require_configured(route, gateway_url: str | None) -> None: ...
 def run_coder_fix_from_findings(pr_number: int): ...
@@ -204,13 +204,13 @@ Modules and owners:
 | `Coder` | `src/repoach/review/reviewer.py` | SP-RETRY-BACKOFF-DEDUP |
 | `run_coder_fix_from_findings`, `reverify_resolution_for_pr` | `src/repoach/review/coder_findings.py` | SP-DEDUP-CLASSIFICATION-CONSTANTS |
 | `make_refuter_judge` | `src/repoach/review/refuter.py` | SP-REFUTER-JUDGES-WHAT-IT-CAN |
-| `coder_llm_proxy_base_url`, `require_coder_llm_proxy_base_url`, `GatewayConfigError` | `src/repoach/core/config.py` | SP-DB-PATH-XDG |
+| `Settings`, `coder_llm_proxy_base_url`, `require_coder_llm_proxy_base_url`, `GatewayConfigError` | `src/repoach/core/config.py` | SP-DB-PATH-XDG |
 | `repoach review fix` | `src/repoach/cli/review_cmds.py` | unowned |
 | `job_proxy.sh start` | `scripts/job_proxy.sh` | SP-JOB-PROXY-IS-PRIVATE-TO-ITS-JOB |
 | workflow steps and embedded copies | `.github/workflows/auto-review.yml` | unowned |
 | review chain | `.github/review-chains.env` | SP-CI-USER-CHAINS-FILES |
 | `_hermetic_xdg_dirs` | `tests/conftest.py` | SP-STRUCTLOG-CACHE-TEST-FIXTURE |
-| `ChainRole`, `ChainsFileError`, `ChainsUnconfiguredError` | `src/repoach/llm_proxy/config/settings.py` | SP-PROXY-FIRST-BYTE-DEADLINE |
+| `ChainsFileError`, `ChainsUnconfiguredError` | `src/repoach/llm_proxy/config/settings.py` | SP-PROXY-FIRST-BYTE-DEADLINE |
 
 ## Behavior
 
@@ -222,8 +222,8 @@ table "State after each slice".
 
 ### Edge cases
 
-- No review gateway while findings need the judge → the judge's client
-  fails as any review-side client does, after the push.
+- No review gateway when the judge is needed → its client fails like any
+  review-side one, after the push.
 
 ### Failure scenarios
 
@@ -266,6 +266,8 @@ See the umbrella.
 - [ ] AC12b: repository facts, the Coder job. `auto_fix` has the two
   review proxy steps of the Interface, in that order around the `review
   fix` and `review pr` steps, with that guard, `env:` and base-ref file.
+  The guard's path is `Settings`' module and its string a key of
+  `Settings.model_fields`: a rename or move turns the test red.
   The S2 test `test_chains_per_user_workflow.py` (AC7b) reads the `coder`
   step only and stays untouched.
   `tests/unit/test_coder_job_review_proxy.py`
