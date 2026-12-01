@@ -21,7 +21,10 @@ from structlog.testing import capture_logs
 from repoach.agent_engine.agent_loop import AgentLoop
 from repoach.core import config as core_config
 from repoach.llm.capability import CapabilityTier
-from repoach.llm_proxy.core.anthropic.tokens import ENCODER
+from repoach.llm_proxy.api.models.anthropic import Message as AnthropicMessage
+from repoach.llm_proxy.api.models.anthropic import MessagesRequest
+from repoach.llm_proxy.api.models.anthropic import Tool as AnthropicTool
+from repoach.llm_proxy.core.anthropic.tokens import ENCODER, get_token_count
 from repoach.llm_proxy.routing.budget_gate import SpendMeter, record_metered
 from repoach.llm_proxy.routing.refs import ModelRef
 from repoach.providers import budget as budget_module
@@ -29,6 +32,7 @@ from repoach.providers import direct as direct_module
 from repoach.providers import prices as prices_module
 from repoach.providers import usage as usage_module
 from repoach.providers.budget import (
+    ESTIMATOR_NAME,
     BudgetConfig,
     BudgetExhaustedError,
     BudgetLedgerUnwritableError,
@@ -41,6 +45,8 @@ from repoach.providers.budget import (
     recent_spend,
     record_spend,
     render_budget_line,
+    request_max_tokens,
+    request_prompt_tokens,
     reserve,
     reset_budget_process_state,
 )
@@ -175,6 +181,57 @@ def test_estimate_is_an_upper_bound_on_the_fixture_prompts() -> None:
         text = path.read_text(encoding="utf-8")
         counted = len(ENCODER.encode(text))
         assert estimate_prompt_tokens(len(text)) >= counted, path.name
+
+
+def _fixture_request(**fields: Any) -> MessagesRequest:
+    text = (REPO_ROOT / "chains.env").read_text(encoding="utf-8")
+    return MessagesRequest(
+        model=MODEL,
+        messages=[AnthropicMessage(role="user", content=text)],
+        **fields,
+    )
+
+
+def test_request_prompt_tokens_counts_system_messages_and_tools() -> None:
+    """Every part a request sends raises the estimate, which stays above the gateway's own count."""
+    bare = _fixture_request()
+    system = _fixture_request(system="You review the diff of a pull request.")
+    tools = _fixture_request(
+        tools=[AnthropicTool(name="read_file", description="Read one file", input_schema={})]
+    )
+    more = _fixture_request()
+    more.messages.append(AnthropicMessage(role="assistant", content="one more turn"))
+    base = request_prompt_tokens(bare)
+    assert request_prompt_tokens(system) > base
+    assert request_prompt_tokens(tools) > base
+    assert request_prompt_tokens(more) > base
+    full = _fixture_request(
+        system="You review the diff of a pull request.",
+        tools=[AnthropicTool(name="read_file", description="Read one file", input_schema={})],
+    )
+    assert request_prompt_tokens(full) >= get_token_count(full.messages, full.system, full.tools)
+
+
+def test_request_max_tokens_falls_back_to_the_default() -> None:
+    assert request_max_tokens(_fixture_request(max_tokens=700), default=4096) == 700
+    assert request_max_tokens(_fixture_request(max_tokens=None), default=4096) == 4096
+    assert request_max_tokens(object(), default=4096) == 4096
+
+
+def test_estimator_name_states_the_shipped_rule() -> None:
+    assert ESTIMATOR_NAME == "ceil(chars / 3.2)"
+    assert [estimate_prompt_tokens(n) for n in (0, 32, 33, -5)] == [0, 10, 11, 0]
+
+
+def test_the_estimator_rule_has_one_home() -> None:
+    """G8: the rule's literal lives in ``providers/budget.py`` alone across the package."""
+    package = REPO_ROOT / "src/repoach"
+    homes = sorted(
+        str(path.relative_to(package))
+        for path in package.rglob("*.py")
+        if "/ 3.2" in path.read_text(encoding="utf-8")
+    )
+    assert homes == ["providers/budget.py"]
 
 
 def test_real_usage_is_recorded_not_the_estimate(

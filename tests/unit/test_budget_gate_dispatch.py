@@ -34,11 +34,12 @@ from repoach.llm_proxy.providers.base import BaseProvider, ProviderConfig
 from repoach.llm_proxy.providers.exceptions import UpstreamStatusError
 from repoach.llm_proxy.providers.rate_limit import GlobalRateLimiter
 from repoach.llm_proxy.routing import reset_breaker
-from repoach.llm_proxy.routing.budget_gate import BudgetDispatchGuard, request_prompt_tokens
+from repoach.llm_proxy.routing.budget_gate import BudgetDispatchGuard
 from repoach.providers.budget import (
     budget_state,
     load_budget_config,
     recent_spend,
+    request_prompt_tokens,
     reset_budget_process_state,
 )
 from tests.unit.test_universal_install import _repo

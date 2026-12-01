@@ -48,7 +48,6 @@ from repoach.providers.budget import (
     BudgetState,
     Reservation,
     admit,
-    estimate_prompt_tokens,
     fallback_sentence,
     load_budget_config,
     price_spend,
@@ -56,6 +55,8 @@ from repoach.providers.budget import (
     refusal_head,
     refused_sentence,
     render_budget_line,
+    request_max_tokens,
+    request_prompt_tokens,
     reserve,
     state_json,
 )
@@ -106,27 +107,6 @@ def candidate_host(provider: Any) -> str:
     return urlparse(base_url).hostname or ""
 
 
-def request_prompt_tokens(request: Any) -> int:
-    """Estimate a request's prompt as ``len(text) / 3.2`` over its messages, system and tools."""
-    parts: list[Any] = [
-        getattr(request, "system", None),
-        getattr(request, "messages", None),
-        getattr(request, "tools", None),
-    ]
-    text = json.dumps(
-        [part.model_dump() if hasattr(part, "model_dump") else _dump(part) for part in parts],
-        default=str,
-        ensure_ascii=False,
-    )
-    return estimate_prompt_tokens(len(text))
-
-
-def _dump(value: Any) -> Any:
-    if isinstance(value, list):
-        return [item.model_dump() if hasattr(item, "model_dump") else item for item in value]
-    return value
-
-
 def skip_for_budget(
     candidate: ModelRef, config: BudgetConfig, request: Any, *, host: str
 ) -> tuple[BudgetSkip | None, Reservation | None]:
@@ -151,7 +131,7 @@ def skip_for_budget(
     """
     if not is_metered(candidate):
         return None, None
-    max_tokens = int(getattr(request, "max_tokens", None) or ANTHROPIC_DEFAULT_MAX_TOKENS)
+    max_tokens = request_max_tokens(request, default=ANTHROPIC_DEFAULT_MAX_TOKENS)
     try:
         reservation = reserve(
             config,
@@ -455,9 +435,7 @@ class BudgetDispatchGuard:
                 host=host,
                 dispatch_id=dispatch_id,
                 prompt_tokens=request_prompt_tokens(request),
-                max_tokens=int(
-                    getattr(request, "max_tokens", None) or ANTHROPIC_DEFAULT_MAX_TOKENS
-                ),
+                max_tokens=request_max_tokens(request, default=ANTHROPIC_DEFAULT_MAX_TOKENS),
             ),
             None,
         )
@@ -485,7 +463,7 @@ class BudgetDispatchGuard:
                     "x-repoach-budget-refusal": REFUSAL_LEDGER_UNWRITABLE,
                     "x-repoach-budget-note": _ascii(str(exc)[:300]),
                 }
-            max_tokens = int(getattr(request, "max_tokens", None) or ANTHROPIC_DEFAULT_MAX_TOKENS)
+            max_tokens = request_max_tokens(request, default=ANTHROPIC_DEFAULT_MAX_TOKENS)
             try:
                 state = admit(
                     config,
@@ -597,6 +575,5 @@ __all__ = [
     "metering_event",
     "record_metered",
     "record_upper_bound",
-    "request_prompt_tokens",
     "skip_for_budget",
 ]

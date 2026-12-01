@@ -11,8 +11,8 @@ both name the same ``REPOACH_BUDGET_DB_PATH``.
 
 A call is judged before it is sent (D2): :func:`admit` estimates it as an
 upper bound (the prompt at the input price plus ``max_tokens`` at the
-output price, the prompt counted as ``len(text) / 3.2`` rounded up when
-the route offers no count) and refuses it when the running total plus
+output price, the prompt counted by :func:`request_prompt_tokens`, the
+rule :data:`ESTIMATOR_NAME`) and refuses it when the running total plus
 the estimate would pass the budget (``budget_exhausted``), when the model
 has no price row on the day (``unpriced_model``, D5), or when the table
 cannot be read (``budget_ledger_unwritable``: a guard that cannot count
@@ -36,6 +36,7 @@ No key value, prefix included, ever reaches a log or an error
 from __future__ import annotations
 
 import calendar
+import json
 import math
 import os
 import threading
@@ -91,7 +92,15 @@ METERED_PROVIDERS: frozenset[str] = frozenset({"anthropic"})
 """Providers whose calls the guard prices, admits and sums."""
 
 CHARS_PER_TOKEN = Decimal("3.2")
-"""Characters per prompt token assumed when the route offers no count (an upper bound on code)."""
+"""Characters per prompt token the estimate assumes (above the ``cl100k_base`` count on code and prose)."""
+
+ESTIMATOR_NAME = "ceil(chars / 3.2)"
+"""The name of the one prompt-token estimator of repoach (D2), computed by :func:`estimate_prompt_tokens`.
+
+The guard needs an upper bound, so the rule is a character ratio pinned
+above the ``cl100k_base`` count on five repository files; no
+``count_tokens`` round-trip is made.
+"""
 
 DEFAULT_WARN_RATIO = 0.8
 
@@ -378,8 +387,40 @@ def load_budget_config(root: Path, default_db_path: Path) -> BudgetConfig:
 
 
 def estimate_prompt_tokens(text_length: int) -> int:
-    """Return ``ceil(text_length / 3.2)``: the prompt count used when the route gives none."""
+    """Return the prompt count :data:`ESTIMATOR_NAME` gives for ``text_length`` characters (0 when negative)."""
     return math.ceil(Decimal(max(text_length, 0)) / CHARS_PER_TOKEN)
+
+
+def request_prompt_tokens(request: Any) -> int:
+    """Estimate a request's prompt over the JSON of its ``system``, ``messages`` and ``tools`` (D2).
+
+    Duck-typed: any object carrying those attributes (a gateway
+    ``MessagesRequest``, the direct route's translated request) is
+    counted, an absent part as ``null``; pydantic parts are dumped first.
+    """
+    parts: list[Any] = [
+        getattr(request, "system", None),
+        getattr(request, "messages", None),
+        getattr(request, "tools", None),
+    ]
+    text = json.dumps(
+        [part.model_dump() if hasattr(part, "model_dump") else _dump(part) for part in parts],
+        default=str,
+        ensure_ascii=False,
+    )
+    return estimate_prompt_tokens(len(text))
+
+
+def _dump(value: Any) -> Any:
+    """A list's pydantic items dumped to plain data; anything else unchanged."""
+    if isinstance(value, list):
+        return [item.model_dump() if hasattr(item, "model_dump") else item for item in value]
+    return value
+
+
+def request_max_tokens(request: Any, *, default: int) -> int:
+    """Return the request's ``max_tokens``, else ``default`` when it is unset or absent."""
+    return int(getattr(request, "max_tokens", None) or default)
 
 
 def estimate_call_usd(
@@ -877,6 +918,7 @@ def require_usable_key(key: str, workspace_id: str) -> None:
 
 __all__ = [
     "BUDGET_REFUSALS",
+    "ESTIMATOR_NAME",
     "METERED_PROVIDERS",
     "REFUSAL_BUDGET_EXHAUSTED",
     "REFUSAL_ERRORS",
@@ -909,6 +951,8 @@ __all__ = [
     "refusal_head",
     "refused_sentence",
     "render_budget_line",
+    "request_max_tokens",
+    "request_prompt_tokens",
     "require_usable_key",
     "reserve",
     "reset_budget_process_state",

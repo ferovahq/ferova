@@ -27,7 +27,7 @@ import time
 from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, NamedTuple, TypeVar
 from urllib.parse import urlparse
 
 from ..core.config import get_settings
@@ -58,12 +58,13 @@ from .budget import (
     BudgetConfig,
     BudgetRefusedError,
     Reservation,
-    estimate_prompt_tokens,
     load_budget_config,
     price_spend,
     record_spend,
     refusal_head,
     refused_sentence,
+    request_max_tokens,
+    request_prompt_tokens,
     reserve,
     state_json,
 )
@@ -120,6 +121,15 @@ class MeteredChatTransport(GenericOpenAIProvider):
         body = super()._build_request_body(request)
         body["stream_options"] = {"include_usage": True}
         return body
+
+
+class _Held(NamedTuple):
+    """A metered call's admission: the budget, its held estimate and the figures it was judged on."""
+
+    config: BudgetConfig
+    reservation: Reservation
+    prompt_tokens: int
+    max_tokens: int
 
 
 def _maybe_billed(exc: BaseException) -> bool:
@@ -284,23 +294,23 @@ class DirectProvider:
             thinking=thinking,
         )
         messages_request = translate_request(request, model)
-        budget = self._admit(model, messages_request, max_tokens)
+        held = self._admit(model, messages_request, max_tokens)
         try:
-            return self._call(capability, model, messages_request, budget)
+            return self._call(capability, model, messages_request, held)
         except BaseException as exc:
-            if budget is not None and _maybe_billed(exc):
-                self._record_upper_bound(budget[0], model, messages_request, max_tokens)
+            if held is not None and _maybe_billed(exc):
+                self._record_upper_bound(held, model)
             raise
         finally:
-            if budget is not None:
-                budget[1].release()
+            if held is not None:
+                held.reservation.release()
 
     def _call(
         self,
         capability: CapabilityTier,
         model: str,
         messages_request: Any,
-        budget: tuple[BudgetConfig, Reservation] | None,
+        held: _Held | None,
     ) -> AgentResponse:
         """Stream one translated request and build the answer (the budget is held by the caller)."""
         started = time.monotonic()
@@ -328,7 +338,7 @@ class DirectProvider:
             usage=usage,
             elapsed_ms=elapsed_ms,
             trace=[TraceEntry(model=model_used, outcome="ok", elapsed_ms=elapsed_ms, usage=usage)],
-            metering=self._record(budget[0] if budget is not None else None, model, usage),
+            metering=self._record(held.config if held is not None else None, model, usage),
         )
         _log.debug(
             "direct_provider.call_ok",
@@ -342,9 +352,7 @@ class DirectProvider:
     def _host(self) -> str:
         return urlparse(self.base_url).hostname or ""
 
-    def _admit(
-        self, model: str, messages_request: Any, max_tokens: int
-    ) -> tuple[BudgetConfig, Reservation] | None:
+    def _admit(self, model: str, messages_request: Any, max_tokens: int) -> _Held | None:
         """Judge a metered call before it is sent and hold its estimate; None when unmetered.
 
         Raises:
@@ -354,19 +362,20 @@ class DirectProvider:
         if self.name not in METERED_PROVIDERS or self._budget_root is None:
             return None
         config = load_budget_config(self._budget_root, Path(get_settings().db_path))
-        prompt = messages_request.model_dump_json(include={"system", "messages", "tools"})
+        prompt_tokens = request_prompt_tokens(messages_request)
+        output_cap = request_max_tokens(messages_request, default=max_tokens)
         try:
             reservation = reserve(
                 config,
                 host=self._host(),
                 model=model,
-                prompt_tokens=estimate_prompt_tokens(len(prompt)),
-                max_tokens=int(getattr(messages_request, "max_tokens", None) or max_tokens),
+                prompt_tokens=prompt_tokens,
+                max_tokens=output_cap,
                 on=datetime.now(UTC).date(),
             )
         except BudgetRefusedError as exc:
             raise type(exc)(refused_sentence(refusal_head(exc)), state=exc.state) from exc
-        return config, reservation
+        return _Held(config, reservation, prompt_tokens, output_cap)
 
     def _record(self, config: BudgetConfig | None, model: str, usage: Usage) -> Metering | None:
         """Record a metered call's real usage and return what the review reports of it."""
@@ -391,20 +400,18 @@ class DirectProvider:
             cost_usd=str(row.cost_usd), price_source=row.price_source, budget=state_json(state)
         )
 
-    def _record_upper_bound(
-        self, config: BudgetConfig, model: str, messages_request: Any, max_tokens: int
-    ) -> None:
+    def _record_upper_bound(self, held: _Held, model: str) -> None:
         """Record a metered call that failed after it was sent at its upper bound.
 
         A timeout, an interrupt or a reply past its cap leaves the real
         usage unknown; the call may have produced up to ``max_tokens``.
         """
-        prompt = messages_request.model_dump_json(include={"system", "messages", "tools"})
+        config = held.config
         row = price_spend(
             host=self._host(),
             model=model,
-            input_tokens=estimate_prompt_tokens(len(prompt)),
-            output_tokens=int(getattr(messages_request, "max_tokens", None) or max_tokens),
+            input_tokens=held.prompt_tokens,
+            output_tokens=held.max_tokens,
             cache_read_tokens=0,
             cache_write_tokens=0,
             on=datetime.now(UTC).date(),
