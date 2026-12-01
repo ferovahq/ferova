@@ -1,7 +1,7 @@
 ---
 id: SP-CHAINS-PER-USER
 title: Umbrella — each user owns their capability chains in a file outside the repository
-version: "0.23"
+version: "0.24"
 status: proposed
 author: jfaye
 created: 2026-11-29
@@ -16,6 +16,7 @@ depends_on:
   - SP-CI-JOBS-READ-CI-CHAINS
   - SP-USER-CHAINS-FILE-RESOLVER
   - SP-CHAINS-INIT-AND-WRITERS
+  - SP-PROXY-REPORTS-CHAIN-ROLE
   - SP-CODER-PROXY-OWN-CHAIN
   - SP-LEGACY-CHAINS-MIGRATION
   - SP-CHAINS-ENV-LEAVES-THE-REPO
@@ -25,6 +26,14 @@ constraints: {}
 ---
 
 # Umbrella — each user owns their capability chains in a file outside the repository
+
+Amendment (0.24, 2026-12-01, review findings and owner mandate): the
+Coder client is built in `Coder.__init__`, not in the Coder loop; `repoach
+review fix` keeps judging on the review chain, so the Coder job also
+starts a `review` proxy (D5, D12); the Coder ignores direct providers.
+Under the budget the proxy side of D12 (`/health`, the `coder` unit, the
+new AC12c) is the new slice S3e (SP-PROXY-REPORTS-CHAIN-ROLE), before
+S3b; S3b gains AC12b.
 
 Amendment (0.23, 2026-12-01, review findings): the S3c bullet of the
 delivery slices says it follows S3b.
@@ -447,9 +456,20 @@ working directory without naming it: `scripts/job_proxy.sh:135`
     PR therefore cannot change the chain that fixes it. `job_proxy.sh`
     then exports `REPOACH_CODER_LLM_PROXY_BASE_URL` for the Coder step
     (D12).
-  - *No fallback.* If the job's file is missing (absent from the base
+  - *Review proxy of the Coder job* (S3b). `repoach review fix` judges
+    findings after its push, and the job re-reviews the pushed head: both
+    are review-side clients (D12). The job therefore starts a second,
+    `review` proxy on the base ref's `.github/review-chains.env`, read by
+    `git show` like the Coder's file, in its own `JOB_PROXY_DIR`, and
+    stops it before its last step. The step does nothing on a checkout
+    whose `core/config.py` has no `coder_llm_proxy_base_url`, so an older
+    branch still fails (D12). The review chain pays for the judge and the
+    re-review. A workflow edit, with the owner's approval. Rejected:
+    `review fix` no longer judging (changes its convergence counts), and
+    judging on the Coder chain (D12).
+  - *No fallback.* If a job's file is missing (absent from the base
     ref, `git show` fails), the step fails and the job stops red. The
-    Coder job never falls back to `.github/review-chains.env`, to the
+    `coder` proxy never falls back to `.github/review-chains.env`, to the
     workspace copy, or to a `chains.env`; the review job never falls back
     to anything either. The proxy's own refusal (D2) is the second line.
   - Until S3a lands, both steps also run
@@ -621,6 +641,14 @@ working directory without naming it: `scripts/job_proxy.sh:135`
     `require_llm_proxy_base_url`. The Coder builds its gateway client
     from it only; when it is unset, the Coder refuses (D2) and never uses
     `llm_proxy_base_url`.
+  - The client is built in `Coder.__init__` (`review/reviewer.py`) as
+    `AgentLoop(chain_role="coder")`, which takes the gateway whatever
+    `[provider].kind` says. Behaviour change: `review fix` no longer runs
+    its Coder on a direct provider (SP-UNIVERSAL-PROVIDERS); the S3b PR
+    body says so.
+  - The judge of `review fix` (`make_refuter_judge`) stays review-side:
+    it never runs on the `coder` proxy (D5 starts it a `review` one in
+    CI).
   - The proxy's authenticated `/health` answer carries `chain_role`, the
     role it started with. The check has one home,
     `require_gateway_chain_role` (Interface). The
@@ -696,8 +724,8 @@ working directory without naming it: `scripts/job_proxy.sh:135`
 - NG2: No change to how `.env` / `$FCC_ENV_FILE` are located. They stay
   relative (F3); a follow-up may anchor them.
 - NG3: No change to which ref each CI job checks out as its workspace
-  (F11). Only the CI user's Coder chain is read from the base ref,
-  through its own file (D5).
+  (F11). Only the Coder job reads chain files from the base ref: its
+  Coder's and its review proxy's (D5).
 - NG4: No change to per-tier `DEFAULT` routing when a present file lacks
   a tier.
 - NG5: Historical specs and plans under `docs/specs/` and `docs/plans/`
@@ -811,12 +839,14 @@ It sends the authenticated `GET /health` and raises
 `GatewayChainRoleError` when `chain_role` differs from `expected` or is
 absent (D12; the message names the URL, both roles and, when absent, the
 proxy restart). It takes the role as a literal, so the client side
-imports nothing from `llm_proxy`. Callers: `agent_loop._gateway_client`
-calls it with `"review"`, once per process and base URL, for every
-`AgentLoop` (the reviewers, planner, refuter and Developer), and only
-when the route is the gateway (not `claude_code` or `anthropic`);
-`repoach review fix` calls it with `"coder"` before any LLM call.
-Both callers exit 2 on the error. The proxy side is `api/routes.py`'s
+imports nothing from `llm_proxy`. Its one caller is
+`agent_loop._gateway_client(timeout_s, route, chain_role="review")`, once
+per process, base URL and role. `AgentLoop(chain_role="review")`, the
+default (the reviewers, planner, refuter and Developer), reaches it only
+on the gateway route (never a direct one); `AgentLoop(chain_role="coder")`,
+built by `Coder.__init__`, reaches it whatever the route, with the base
+URL of `require_coder_llm_proxy_base_url`. The callers exit 2 on the
+error. The proxy side (S3e) is `api/routes.py`'s
 authenticated `/health`, which adds `chain_role` from
 `app.state.chain_role`, the role the proxy started with, set once by
 `AppRuntime.startup` as `app.state.provider_registry` is.
@@ -832,8 +862,9 @@ CLI (`src/repoach/cli/`):
 - `repoach autopilot` / `regenerate-chains`: `--role` default `review`;
   `--chains-path` default `None` = resolved user file of that role;
   exit 2 on a tracked, template, unsafe or absent target.
-- `repoach review fix`: exit 2 without `REPOACH_CODER_LLM_PROXY_BASE_URL`
-  or against a gateway whose `chain_role` is not `coder`.
+- `repoach review fix`: with an open blocking finding, exit 2 without
+  `REPOACH_CODER_LLM_PROXY_BASE_URL` or against a gateway whose
+  `chain_role` is not `coder`.
 - `repoach chains-audit` / `chain-status`: exit 2 without the user chains
   file.
 - `repoach migrate-config`: third step, `migrate_chains`; exit 2 on an
@@ -872,7 +903,9 @@ Modules and owners:
 |---|---|---|
 | resolver names, `settings_for_role`, `chains_file_is_unsafe`, `legacy_chains_file` | `src/repoach/llm_proxy/config/settings.py` | SP-PROXY-FIRST-BYTE-DEADLINE |
 | `GatewayChainRoleError`, `require_gateway_chain_role` | `src/repoach/agent_engine/adapters.py` | SP-UNIVERSAL-PROVIDERS |
-| `_gateway_client` | `src/repoach/agent_engine/agent_loop.py` | SP-UNIVERSAL-PROVIDERS |
+| `AgentLoop`, `_gateway_client` | `src/repoach/agent_engine/agent_loop.py` | SP-UNIVERSAL-PROVIDERS |
+| `Coder` | `src/repoach/review/reviewer.py` | SP-RETRY-BACKOFF-DEDUP |
+| `make_refuter_judge` | `src/repoach/review/refuter.py` | SP-REFUTER-JUDGES-WHAT-IT-CAN |
 | `coder_llm_proxy_base_url`, `require_coder_llm_proxy_base_url` | `src/repoach/core/config.py` | SP-DB-PATH-XDG |
 | `AppRuntime.startup` | `src/repoach/llm_proxy/api/runtime.py` | unowned |
 | `/health` (`health`) | `src/repoach/llm_proxy/api/routes.py` | unowned |
@@ -944,7 +977,7 @@ the base ref's `.github/coder-chains.env`.
 ### Failure scenarios
 
 - No user chains file → proxy exits 2 with the D2 line. Both proxy units
-  carry `RestartPreventExitStatus=2` (S3a on the existing unit, S3b on the
+  carry `RestartPreventExitStatus=2` (S3a on the existing unit, S3e on the
   `coder` unit), so systemd does not loop on a configuration error.
 - `migrate-config` with both files present and different → exit 2,
   nothing moved.
@@ -995,14 +1028,17 @@ carries exactly the selectors of the slice it implements.
   `write_chains_env`, and the template it creates and owns,
   `src/repoach/llm_proxy/config/chains.example.env`, a copy of `chains.env`
   under a template header (D3). It follows S3a.
-- S3b — the Coder's own proxy (D12): core setting, `chain_role` in
-  `/health` and its client check `require_gateway_chain_role`,
+- S3e — the proxy side of D12, inert: `chain_role` in `/health` and the
+  `coder` unit it owns, with `RestartPreventExitStatus=2`. It follows S3d.
+- S3b — the Coder's own proxy (D12), client side: core setting, the check
+  `require_gateway_chain_role`, the Coder client of `Coder.__init__`,
   `job_proxy.sh` and its embedded copies dropping the old export for the
-  `coder` role (a workflow edit, owner's approval), the `coder` unit it
-  owns, with `RestartPreventExitStatus=2`, and conftest `delenv` of the
-  Coder URL. The PR body tells users to run `repoach chains-init --role
-  coder` (or to write `coder-chains.env` by hand) before running the Coder
-  locally, and tells branches cut before S3b to merge `develop` (D12).
+  `coder` role, the Coder job's review proxy (D5) (workflow edits,
+  owner's approval), and conftest `delenv` of the Coder URL. The PR body
+  states the direct-provider behaviour change, tells users to run
+  `repoach chains-init --role coder` (or to write `coder-chains.env` by
+  hand) before running the Coder locally, and tells branches cut before
+  S3b to merge `develop` (D12). It follows S3e.
 - S3c — the legacy path (D7) and the `doctor` lines (D8):
   `legacy_chains_file`, the deprecation line, `migrate_chains` in
   `migrate-config`, tested while `chains.env` is still tracked, and
@@ -1047,7 +1083,8 @@ merged, for every run that uses the merged code.
 | S2 | as S1; the CI jobs also `source` their `.github/` file into `os.environ`, which wins (A2 of that spec), and the role variables are inert | as S1 | as S1 | tracked, read | none | none |
 | S3a | the user chains file of D1 (`$REPOACH_CHAINS_FILE`, else XDG `chains.env`); absent: exit 2 (D2) | the Coder chains file of D1, loaded by a `coder` proxy only (the CI Coder job's); the Coder client still calls `REPOACH_LLM_PROXY_BASE_URL`, so a local Coder runs on whichever proxy that names | the user chains file of the proxy's role (S3a re-targets the pins, AC8a); G2 unchanged | tracked, read by nothing; only S3a's own `pull_request` run still reads it (D5, C2) | a checkout `chains.env` is not read; no line and no migration command yet | no legacy file |
 | S3d | as S3a; the writers rewrite the user chains file by default | as S3a | as S3a | as S3a | as S3a | as S3a |
-| S3b | as S3d | the Coder chains file, through a `coder` proxy at `REPOACH_CODER_LLM_PROXY_BASE_URL` only; the client loads no file and checks `chain_role` (D12) | as S3a | as S3a | as S3a | as S3a |
+| S3e | as S3d; `/health` reports `chain_role`, read by nothing | as S3a | as S3a | as S3a | as S3a | as S3a |
+| S3b | as S3d; clients check `chain_role`, and the CI Coder job also runs a `review` proxy on the base ref's review chain (D5) | the Coder chains file, through a `coder` proxy at `REPOACH_CODER_LLM_PROXY_BASE_URL` only; the client loads no file and checks `chain_role` (D12) | as S3a | as S3a | as S3a | as S3a |
 | S3c | as S3b | as S3b | as S3b | as S3b | a checkout `chains.env` is not read; one deprecation line; `migrate_chains` (D7) | no legacy file: `legacy_chains_file` returns `None`, no line, `migrate_chains` never creates a Coder file |
 | S4 | as S3c | as S3c | as S3c; `owns.code` of that spec drops `chains.env`, its only change | untracked and ignored | as S3c, for a copy still on disk | as S3c |
 
@@ -1064,14 +1101,15 @@ needs no extra case; after S3a merges nothing reads the root file.
 | S2 | SP-CI-JOBS-READ-CI-CHAINS | none (the workflow is frontier; `scripts/job_proxy.sh` belongs to SP-JOB-PROXY-IS-PRIVATE-TO-ITS-JOB) | AC7b (workflow steps and `affected-jobs.toml`); added in 0.8: AC7f (the transitional Coder URL export) |
 | S3a | SP-USER-CHAINS-FILE-RESOLVER | none | AC2, AC3, AC7c (`.env.example`, the three chain variables), AC8a (seven re-targeted pins), AC10, AC11; added in 0.5: AC13 (no `source` step in the workflow) |
 | S3d | SP-CHAINS-INIT-AND-WRITERS | `src/repoach/llm_proxy/config/chains.example.env` | AC1, AC4, AC5; added in 0.5: AC7e (the template); added in 0.18: AC11c (the writers' unsafe-target refusal, split from AC11) |
-| S3b | SP-CODER-PROXY-OWN-CHAIN | `deploy/systemd/repoach-llm-proxy-coder.service` | AC12; added in 0.16: AC7g (`.env.example`, the Coder URL, split from AC7c) |
+| S3e | SP-PROXY-REPORTS-CHAIN-ROLE | `deploy/systemd/repoach-llm-proxy-coder.service` | added in 0.24: AC12c (the proxy side, split from AC12) |
+| S3b | SP-CODER-PROXY-OWN-CHAIN | none | AC12; added in 0.16: AC7g (`.env.example`, the Coder URL, split from AC7c); added in 0.24: AC12b (the Coder job's review proxy) |
 | S3c | SP-LEGACY-CHAINS-MIGRATION | none | AC6, AC9; added in 0.5: AC6b; added in 0.17: AC2b (the deprecation line, split from AC2), AC11b (the `migrate-config` refusal, split from AC11) |
 | S4 | SP-CHAINS-ENV-LEAVES-THE-REPO | none (it removes `chains.env`; `.gitignore` and the jail are frontier or shared) | AC7d (`chains.env` untracked and ignored, template still tracked, no root `chains.env` entry in `affected-jobs.toml`), AC8b (three re-targeted pins) |
 
 No slice spec owns a test file (the original spec owned none, and an
 owned test importing source would add import edges). The 19 selectors of
-0.3 are all carried (0.5 adds three selectors, 0.8 one, and 0.16 and 0.17 the
-lettered criteria listed in the table): AC7's single
+0.3 are all carried (0.5 adds three selectors, 0.8 one, and 0.16, 0.17 and
+0.24 the lettered criteria listed in the table): AC7's single
 `test_chains_per_user_tracking.py` is split into three files, one per
 slice that owns a part of it (S1, S2, S4), because a file belongs to at
 most one spec. AC9 named the same file as AC3; since 0.17 it has its own,
@@ -1079,7 +1117,7 @@ most one spec. AC9 named the same file as AC3; since 0.17 it has its own,
 
 ## Architecture Impact
 
-- Edges: this umbrella owns no code, so it declares only its seven
+- Edges: this umbrella owns no code, so it declares only its eight
   children (front-matter `depends_on`) and adds no other dependency. The
   edges below are declared by the slice spec that holds the coupling, and
   each is stated in that slice's Architecture Impact:
@@ -1111,13 +1149,18 @@ most one spec. AC9 named the same file as AC3; since 0.17 it has its own,
     SP-CHAINPILOT-APPLY-WRITE and SP-MFC-GENERATE (it redirects their write
     target at the CLI; their contracts are unchanged), and
     SP-PROXY-FIRST-BYTE-DEADLINE (`settings.py`, called).
+  - S3e, SP-PROXY-REPORTS-CHAIN-ROLE -> SP-PROXY-FIRST-BYTE-DEADLINE
+    (`settings.py`, called).
   - S3b, SP-CODER-PROXY-OWN-CHAIN -> SP-PROXY-FIRST-BYTE-DEADLINE
-    (`settings.py`, called), SP-UNIVERSAL-INSTALL (the
-    `core.config.Settings` gateway fields that D12 extends with
+    (`settings.py`, called), SP-CI-USER-CHAINS-FILES (the review chain),
+    SP-CI-JOBS-READ-CI-CHAINS (the Coder job steps), SP-UNIVERSAL-INSTALL
+    (the `core.config.Settings` gateway fields that D12 extends with
     `coder_llm_proxy_base_url`), SP-UNIVERSAL-PROVIDERS
-    (`agent_engine/adapters.py`, `agent_loop.py`), SP-DB-PATH-XDG
-    (`core/config.py`), SP-CI-STATUS-CLIENT-CLASSIFY
-    (`review/coder_loop.py`), SP-JOB-PROXY-IS-PRIVATE-TO-ITS-JOB (it drops
+    (`agent_engine/adapters.py`, `agent_loop.py`, `providers/select.py`),
+    SP-DB-PATH-XDG (`core/config.py`), SP-RETRY-BACKOFF-DEDUP
+    (`review/reviewer.py`), SP-DEDUP-CLASSIFICATION-CONSTANTS
+    (`review/coder_findings.py`), SP-REFUTER-JUDGES-WHAT-IT-CAN
+    (`review/refuter.py`), SP-JOB-PROXY-IS-PRIVATE-TO-ITS-JOB (it drops
     the old `job_proxy.sh` export, D12) and
     SP-STRUCTLOG-CACHE-TEST-FIXTURE (`tests/conftest.py`).
   - S3c, SP-LEGACY-CHAINS-MIGRATION -> SP-USER-CHAINS-FILE-RESOLVER (the
@@ -1139,8 +1182,9 @@ most one spec. AC9 named the same file as AC3; since 0.17 it has its own,
     SP-CHAINPILOT-AUDIT-LOG, SP-CHAINPILOT-LOOP, SP-CHAINPILOT-PLAN and
     SP-CHAINPILOT-CHAIN-REWRITE (files in S4's Architecture Impact).
   - Each slice after S1 -> the previous slice (ordering), in the order
-    S1, S2, S3a, S3d, S3b, S3c, S4: S3d depends on S3a, S3b on S3a and
-    S3d, S3c on S3a, S3d and S3b, and S4 on S3d, S3b and S3c.
+    S1, S2, S3a, S3d, S3e, S3b, S3c, S4: S3d depends on S3a, S3e on S3a
+    and S3d, S3b on S3a, S3d and S3e, S3c on S3a, S3d and S3b, and S4 on
+    S3d, S3b and S3c.
 - New / changed coupling: `settings.py` (owned by
   SP-PROXY-FIRST-BYTE-DEADLINE) gains the resolver functions. That adds
   no import edge: `settings.py` already imports `core.paths`
@@ -1151,9 +1195,9 @@ most one spec. AC9 named the same file as AC3; since 0.17 it has its own,
     `.github/review-chains.env`, not a root file. They do not constrain
     `.github/coder-chains.env` or any user's chains: the CI Coder chain
     starts from the same values but is the CI user's own Coder setting.
-  - The Coder loop (`review/coder_loop.py`) builds its gateway client
+  - `Coder.__init__` (`review/reviewer.py`) builds its gateway client
     from `require_coder_llm_proxy_base_url` instead of
-    `require_llm_proxy_base_url` (D12).
+    `require_llm_proxy_base_url`, whatever the provider route (D12).
   - SP-BYO-PROVIDERS ("a third party still authors their own
     `chains.env`") becomes the default path.
 
@@ -1175,22 +1219,24 @@ flowchart TD
     I -->|0600| XC
     W[autopilot / regenerate-chains --role] -->|untracked, safe target only, .bak beside| X
     W --> XC
-    D[repoach review fix] -->|REPOACH_CODER_LLM_PROXY_BASE_URL, chain_role coder| P
+    D[Coder of repoach review fix] -->|REPOACH_CODER_LLM_PROXY_BASE_URL, chain_role coder| P
+    J[judge of repoach review fix] -->|review gateway, chain_role review| P
     C[CI user review chain: .github/review-chains.env at base] -->|REPOACH_CHAINS_FILE| A
     K[CI user Coder chain: base ref .github/coder-chains.env via git show] -->|REPOACH_CODER_CHAINS_FILE| AC
 ```
 
 ## Acceptance Criteria
 
-- [ ] AC1: the seven slice specs (SP-CI-USER-CHAINS-FILES,
+- [ ] AC1: the eight slice specs (SP-CI-USER-CHAINS-FILES,
   SP-CI-JOBS-READ-CI-CHAINS, SP-USER-CHAINS-FILE-RESOLVER,
-  SP-CHAINS-INIT-AND-WRITERS, SP-CODER-PROXY-OWN-CHAIN,
+  SP-CHAINS-INIT-AND-WRITERS, SP-PROXY-REPORTS-CHAIN-ROLE,
+  SP-CODER-PROXY-OWN-CHAIN,
   SP-LEGACY-CHAINS-MIGRATION, SP-CHAINS-ENV-LEAVES-THE-REPO) are
   implemented and merged in that order; each implementation PR carries
   every selector of its own spec and moves it to `approved`; `repoach arch check --base origin/develop`
   → `edge-honesty: ok` at each merge.
 - [ ] AC2: every acceptance criterion of 0.3, or every lettered
-  sub-criterion of one split between slices (AC2, AC7, AC8, AC11), lives in
+  sub-criterion of one split between slices (AC2, AC7, AC8, AC11, AC12), lives in
   exactly one slice spec (the table in Delivery slices); this umbrella names no test selector and owns no code,
   so no PR is graded against a selector of another slice.
 - [ ] AC3 (end state, written beside this line by the verifier after S4):
@@ -1215,7 +1261,7 @@ it does (D5, S3a AC13).
 Design approved by the owner on 2026-11-30 (owner decisions). The same
 day the owner decided to set this spec back to `proposed` and to split
 it into four slice specs (five since 0.16, six since 0.17, seven since
-0.18), one per delivery slice, so that each
+0.18, eight since 0.24), one per delivery slice, so that each
 implementation PR carries exactly the selectors of its own slice (see the
 Amendment above). The decisions below are unchanged:
 
@@ -1236,6 +1282,9 @@ Amendment above). The decisions below are unchanged:
   `chains-init`, no fallback, loud refusal when missing (D1, D4, D12). In
   CI the runner is one more user; its Coder chain is
   `.github/coder-chains.env`, read from the base ref (D5).
+- Decision (2026-12-01, 0.24, same mandate): the Coder job also runs a
+  `review` proxy for the judge, billed to the review chain; the Coder
+  always needs a `coder` proxy (D5, D12).
 - Decision (2026-11-30, 0.18, same mandate): each slice scopes its own
   Goals, Non-Goals and Assumptions; S3d takes the write path.
 - Decision (2026-11-30, 0.17, same mandate): the slice contract of the

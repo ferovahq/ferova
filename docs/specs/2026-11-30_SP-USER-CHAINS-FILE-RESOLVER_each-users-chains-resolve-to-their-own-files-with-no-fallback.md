@@ -1,7 +1,7 @@
 ---
 id: SP-USER-CHAINS-FILE-RESOLVER
 title: Each user's review and Coder chains resolve to files outside the repository, with no fallback
-version: "0.19"
+version: "0.20"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -30,6 +30,8 @@ constraints: {}
 # Each user's chains resolve to the user's own files, and a missing file is refused
 
 ## Intent
+
+Amended (0.20, 2026-12-01, owner mandate): the `coder` unit is S3e's.
 
 Amended (0.19, 2026-12-01, review findings): every cited name is declared.
 
@@ -83,7 +85,8 @@ variables of AC7c; `RestartPreventExitStatus=2` on
 ## Non-Goals
 
 - No `chains-init`, writer flag, writer guard or template (S3d).
-- No Coder gateway URL, `chain_role` check or `coder` unit (S3b).
+- No Coder gateway URL or `chain_role` check (S3b), no `coder` unit
+  (S3e).
 - No deprecation line, migration or `doctor` line (S3c).
 - No untracking of `chains.env`, Coder-jail change or `test_routing_*`
   re-target (S4).

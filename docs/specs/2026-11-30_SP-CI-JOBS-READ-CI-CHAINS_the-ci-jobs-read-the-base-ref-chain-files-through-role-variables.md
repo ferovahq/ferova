@@ -1,7 +1,7 @@
 ---
 id: SP-CI-JOBS-READ-CI-CHAINS
 title: The review and Coder jobs read the CI user's chains from .github through the role variables
-version: "0.9"
+version: "0.10"
 status: proposed
 author: jfaye
 created: 2026-11-30
@@ -23,6 +23,9 @@ constraints: {}
 # The CI jobs take their chains from the base ref's CI chain files
 
 ## Intent
+
+Amended (0.10, 2026-12-01, owner mandate): AC7b reads the Coder job's
+`coder` proxy step, since S3b adds a second proxy step.
 
 Amended (0.9, 2026-12-01, review findings): the Interface names the
 module and owning spec of every signature.
@@ -190,7 +193,9 @@ N/A: workflow steps.
   file, so S3a leaves it untouched (AC13 of SP-USER-CHAINS-FILE-RESOLVER
   has its own test). The review job's proxy-start step sets
   `REPOACH_CHAINS_FILE` to `.github/review-chains.env`; the Coder job's
-  sets `REPOACH_PROXY_CHAIN_ROLE` to `coder` and
+  step "Start LLM proxy sidecar", the only one of that job the test
+  reads (S3b adds a review proxy step naming the review chain, AC12b of
+  SP-CODER-PROXY-OWN-CHAIN), sets `REPOACH_PROXY_CHAIN_ROLE` to `coder` and
   `REPOACH_CODER_CHAINS_FILE` to a `runner.temp` file produced by
   `git show` of `.github/coder-chains.env` from the base ref, and its
   chain-file references never name `.github/review-chains.env` nor the root
