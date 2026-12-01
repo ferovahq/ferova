@@ -153,9 +153,14 @@ FIXTURE_PROMPTS: tuple[Path, ...] = (
     REPO_ROOT / "src/repoach/llm_proxy/api/services.py",
     REPO_ROOT / "tests/provider_fakes.py",
     REPO_ROOT / "chains.env",
-    REPO_ROOT / "docs/merge_gate.md",
+    REPO_ROOT / "prompts/review/architect_0.5.1.md",
 )
-"""Five prompts of the shapes a review sends: Python source, tests, configuration, prose."""
+"""Five prompts of the shapes a review sends: Python source, tests, configuration, prose.
+
+Every path sits under a prefix of the ``test`` job's row in
+``.github/affected-jobs.toml``, so a change to one of them runs this
+suite (``tests/unit/test_affected_tree_judges.py``).
+"""
 
 
 def test_estimate_is_an_upper_bound_on_the_fixture_prompts() -> None:

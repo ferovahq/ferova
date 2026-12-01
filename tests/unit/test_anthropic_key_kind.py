@@ -71,7 +71,9 @@ def test_key_kind_names_the_kind_only() -> None:
     assert key_kind("something-else") == "unknown"
 
 
-def _gateway_boot_refusal(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> str:
+def _gateway_boot_refusal(
+    state_db: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> str:
     """Ask the real gateway for a turn on ``anthropic/…`` and return why it refused to boot the provider."""
     reset_breaker()
     monkeypatch.setenv("REPOACH_ANTHROPIC_AUTH_TOKEN", "test-token")
@@ -80,9 +82,7 @@ def _gateway_boot_refusal(monkeypatch: pytest.MonkeyPatch, request: pytest.Fixtu
     request.addfinalizer(get_settings.cache_clear)
     monkeypatch.setattr(get_settings(), "anthropic_auth_token", "test-token")
     monkeypatch.setattr(get_settings(), "breaker_state_persist_enabled", False)
-    monkeypatch.setattr(
-        get_settings(), "breaker_probe_seed_db", str(Path.cwd().parent / "gateway-state.db")
-    )
+    monkeypatch.setattr(get_settings(), "breaker_probe_seed_db", str(state_db))
     app = create_app()
     with TestClient(app, raise_server_exceptions=False) as client:
         response = client.post(
@@ -108,7 +108,7 @@ def test_user_level_key_without_workspace_id_is_refused_by_name_without_the_key(
     assert str(direct.value) == USER_KEY_MESSAGE
     assert "user-level" in str(direct.value)
 
-    gateway = _gateway_boot_refusal(monkeypatch, request)
+    gateway = _gateway_boot_refusal(clone.parent / "gateway-state.db", monkeypatch, request)
     assert USER_KEY_MESSAGE in gateway
 
     lines, problems = budget_report(clone, Settings())
