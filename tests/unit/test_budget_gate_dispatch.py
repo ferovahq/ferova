@@ -22,9 +22,13 @@ import pytest
 from fastapi.testclient import TestClient
 from loguru import logger
 
+from repoach.agent_engine import adapters
+from repoach.agent_engine.adapters import ProxyGatewayClient
 from repoach.core import config as core_config
+from repoach.llm.capability import CapabilityTier
 from repoach.llm_proxy.api.app import create_app
 from repoach.llm_proxy.api.model_router import ResolvedModel
+from repoach.llm_proxy.api.models.agent_v1 import Message as AgentMessage
 from repoach.llm_proxy.api.models.anthropic import Message as AnthropicMessage
 from repoach.llm_proxy.api.models.anthropic import MessagesRequest
 from repoach.llm_proxy.api.services import ClaudeProxyService
@@ -42,6 +46,11 @@ from repoach.llm_proxy.routing import reset_breaker
 from repoach.llm_proxy.routing.budget_gate import DEFAULT_HOST, BudgetDispatchGuard
 from repoach.providers import prices as prices_module
 from repoach.providers.budget import (
+    REFUSAL_BUDGET_EXHAUSTED,
+    REFUSAL_ERRORS,
+    REFUSAL_LEDGER_UNWRITABLE,
+    REFUSAL_UNPRICED_MODEL,
+    BudgetRefusedError,
     admit,
     budget_state,
     load_budget_config,
@@ -226,6 +235,68 @@ def test_refuse_setting_exhausts_the_chain_with_the_figures(
     assert body["error"]["message"].startswith(
         f"budget exhausted: 0.00 of 0.00 USD since {SINCE.isoformat()}; next hop not taken"
     )
+
+
+class _ClientShim:
+    """Stands for ``httpx.Client(...)`` in the adapter: the open gateway test client."""
+
+    def __init__(self, client: TestClient) -> None:
+        self._client = client
+
+    def __enter__(self) -> TestClient:
+        return self._client
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+
+@pytest.mark.parametrize(
+    "code", [REFUSAL_BUDGET_EXHAUSTED, REFUSAL_UNPRICED_MODEL, REFUSAL_LEDGER_UNWRITABLE]
+)
+def test_each_refusal_under_refuse_reaches_the_client_as_its_named_error(
+    gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, code: str
+) -> None:
+    """Under ``refuse`` every refusal code crosses ``/v1/agent`` and the client raises its own class.
+
+    The real gateway app answers the real :class:`ProxyGatewayClient`;
+    ``budget_exhausted`` from a budget of 0.001, ``unpriced_model`` from a
+    chain led by ``claude-haiku-5-5`` (no price row), and
+    ``budget_ledger_unwritable`` from a spend table under a regular file.
+    """
+    monkeypatch.setenv("REPOACH_BUDGET_ON_EXHAUSTED", "refuse")
+    monkeypatch.setenv("REPOACH_BUDGET_USD", "0.001" if code == REFUSAL_BUDGET_EXHAUSTED else "100")
+    if code == REFUSAL_UNPRICED_MODEL:
+        monkeypatch.setattr(
+            get_settings(), "model_opus", "anthropic/claude-haiku-5-5,claude_code/opus"
+        )
+    if code == REFUSAL_LEDGER_UNWRITABLE:
+        blocker = tmp_path / "not-a-directory"
+        blocker.write_text("a regular file")
+        monkeypatch.setenv("REPOACH_BUDGET_DB_PATH", str(blocker / "spend.db"))
+    app = create_app()
+    with TestClient(app) as client:
+        app.state.provider_registry = FakeRegistry(
+            {"anthropic": gateway["metered"], "claude_code": gateway["tail"]}
+        )
+        monkeypatch.setattr(adapters.httpx, "Client", lambda **_kw: _ClientShim(client))
+        gateway_client = ProxyGatewayClient(
+            base_url="http://testserver", api_key="test-token", timeout_s=30.0
+        )
+        with pytest.raises(BudgetRefusedError) as raised:
+            gateway_client.call(
+                capability=CapabilityTier.OPUS,
+                system=None,
+                messages=[
+                    AgentMessage.model_validate(
+                        {"role": "user", "content": [{"type": "text", "text": "review"}]}
+                    )
+                ],
+                tools=[],
+                max_tokens=1000,
+                temperature=0.0,
+            )
+    assert type(raised.value) is REFUSAL_ERRORS[code]
+    assert (gateway["metered"].requests, gateway["tail"].requests) == (0, 0)
 
 
 def test_metered_total_keeps_counting_after_the_fallback(
