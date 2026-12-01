@@ -1,7 +1,7 @@
 ---
 id: SP-ANTHROPIC-BUDGET-GUARD
 title: Every metered Anthropic call is priced, summed against a configured budget, and refused by name when the budget is reached
-version: 0.6
+version: 0.7
 status: approved
 author: agent
 created: 2026-11-15
@@ -21,6 +21,17 @@ constraints:
 ---
 
 # Every metered Anthropic call is priced, summed against a budget, and refused by name when the budget is reached
+
+## Amendment (0.7, 2026-12-01): in CI the budget comes from the environment only
+
+Review of PR #339 (sentinel): in `anthropic` mode `repoach ci review`
+read `[budget]` from the pull request's own checkout whenever
+`REPOACH_BUDGET_USD` was unset, and so did the in-process provider of
+the review it starts (`budget_root` is the checkout). A pull request
+could then raise `usd`, change `period` or set `on_exhausted` and spend
+the job's key past the owner's cap. D10 (orchestrator decision
+2026-12-01) closes it; D4, the Interface, the Tests table and AC7 carry
+it. Outside CI nothing changes.
 
 ## Amendment (0.6, 2026-12-01): two edge cases of the month rollover
 
@@ -154,7 +165,10 @@ configured in USD.
   `refuse`). A
   budget of 0 (the default) means every metered call is refused: the
   owner states a budget before the key spends. `repoach doctor` says
-  which it is.
+  which it is. One resolver, `resolve_budget_section` in
+  `project/config.py`, lays the variables over an optional `[budget]`
+  section; the guard and the CI preflight both call it. In CI the
+  section is never passed (D10).
 - D5. Price rows for three current ids (F6), `claude-opus-5-5`,
   `claude-sonnet-5-5` and `claude-fable-5-1`, are added to `prices.py`
   with `read_on` set to the day they are read from the vendor page;
@@ -204,6 +218,18 @@ configured in USD.
   doctor` and `repoach budget` print it, and `repoach ci review` stops
   with `config_error` before the job runs. Neither is ever resolved by a
   silent pick.
+- D10 (amendment 0.7, orchestrator decision 2026-12-01). In CI the
+  budget settings come only from the environment (the job's repository
+  variables); the `[budget]` section of the checked-out tree is never
+  trusted there, since the pull request under review writes it.
+  `repoach ci review` never reads it for its preflight, and sets
+  `REPOACH_BUDGET_ENV_ONLY=1` in the environment of every process it
+  starts (the review and the loopback gateway); `load_budget_config`
+  reads no `repoach.toml` when that variable is `1`. A checkout whose
+  `[budget]` raises `usd`, changes `period` or sets `on_exhausted`
+  therefore changes neither the CI verdict nor the budget the review's
+  calls are admitted against. The variable only narrows what is read:
+  setting it by hand outside CI is allowed and means the same.
 
 ## End state
 
@@ -288,6 +314,8 @@ class BudgetState(BaseModel):
 
 def budget_window(config: BudgetConfig, on: date) -> tuple[date, date | None]: ...   # D9
 def budget_period_problem(period: str | None, since: str | None) -> str | None: ...  # project/config.py, the named refusal
+def resolve_budget_section(env: Mapping[str, str], section: BudgetSection | None = None) -> BudgetSection: ...  # project/config.py, D4/D10
+BUDGET_ENV_ONLY_VAR = "REPOACH_BUDGET_ENV_ONLY"   # project/config.py; "1": load_budget_config reads no repoach.toml (D10)
 
 class BudgetExhaustedError(GatewayError):
     retryable = False
@@ -311,7 +339,7 @@ def skip_for_budget(candidate: ModelRef, config: BudgetConfig, request) -> str |
 # src/repoach/cli/budget_cmds.py: `repoach budget [--json]`
 ```
 
-Inputs: `REPOACH_BUDGET_USD`, `REPOACH_BUDGET_PERIOD`, `REPOACH_BUDGET_SINCE`, `REPOACH_BUDGET_WARN_RATIO`, `REPOACH_BUDGET_ON_EXHAUSTED`, `REPOACH_ANTHROPIC_WORKSPACE_ID`, `[budget]` in `repoach.toml`.
+Inputs: `REPOACH_BUDGET_USD`, `REPOACH_BUDGET_PERIOD`, `REPOACH_BUDGET_SINCE`, `REPOACH_BUDGET_WARN_RATIO`, `REPOACH_BUDGET_ON_EXHAUSTED`, `REPOACH_ANTHROPIC_WORKSPACE_ID`, `REPOACH_BUDGET_ENV_ONLY` (D10), `[budget]` in `repoach.toml` (never in CI).
 
 Outputs: table `anthropic_spend`; review JSON keys `cost.review_usd`, `cost.budget` (`BudgetState`), `provider.served_by`, `provider.refusal`; log events `budget_refused`, `budget_warn`, `budget_recorded`.
 
@@ -366,6 +394,8 @@ estimated call by call, each admitted, each recorded from the real
 | `::test_repoach_budget_and_doctor_name_the_window` | D7: `repoach budget --json` (`period`, `until`, line) and `doctor`'s `budget=` line | drop the window from the CLI |
 | `tests/unit/test_budget_gate_dispatch.py::test_a_messages_client_reads_the_monthly_window_in_the_headers` | D7: `x-repoach-budget` names the window | header without the window |
 | `tests/unit/test_ci_review.py::TestInProcessProviders::test_a_metered_job_with_a_conflicting_period_is_refused_before_it_runs` | D9: `config_error` with the sentence, nothing started | run the job |
+| `tests/unit/test_ci_review.py::TestInProcessProviders::test_the_checkout_budget_section_never_changes_the_ci_verdict` | D10: a checkout `repoach.toml` with a higher `usd`, another `period` or `on_exhausted = "refuse"` leaves the preflight verdict as the environment alone gives it, and every child started carries `REPOACH_BUDGET_ENV_ONLY=1` | read `[budget]` from the checkout when `REPOACH_BUDGET_USD` is unset |
+| `tests/unit/test_budget_window.py::test_env_only_ignores_the_checkout_budget_section` | D10: under `REPOACH_BUDGET_ENV_ONLY=1` `load_budget_config` takes `usd`, `period` and `on_exhausted` from the environment and the defaults, never from `repoach.toml` | read the file whatever the variable |
 
 ## Success conditions
 
@@ -403,6 +433,7 @@ flowchart TD
 - [ ] AC4: `repoach arch check --base origin/develop` → `edge-honesty: ok`.
 - [ ] AC5: `docs/merge_gate.md` gains a `budget exhausted` row in its refusal table and `README.md:51` names the budget variables next to the key.
 - [ ] AC6 (2026-12-01): `pytest -q tests/unit/test_budget_window.py tests/unit/test_budget_gate_dispatch.py::test_a_messages_client_reads_the_monthly_window_in_the_headers "tests/unit/test_ci_review.py::TestInProcessProviders::test_a_metered_job_with_a_conflicting_period_is_refused_before_it_runs"` → green: month and year rollover, both default resolutions, both named refusals, the window in the refusal, the line, `repoach budget`, `doctor` and the headers. Today (0.4 tree): `test_month_rollover_resets_the_window` fails, since the window is `since` the first recorded day and never resets. `src/repoach/project/repoach.toml.template`, `repoach.toml`, the README budget rows, `ci_entry/variables.py` and the CI refusal sentence of `ci_entry/advisory.py` name `REPOACH_BUDGET_PERIOD`.
+- [ ] AC7 (0.7): `pytest -q "tests/unit/test_ci_review.py::TestInProcessProviders::test_the_checkout_budget_section_never_changes_the_ci_verdict" tests/unit/test_budget_window.py::test_env_only_ignores_the_checkout_budget_section` → green: the D10 rows of the Tests table. Today (0.6 tree, `ec8000c`): the first fails, since a checkout `[budget] usd = "500"` turns the `config_error` of an unset `REPOACH_BUDGET_USD` into a review (`advisory.py:726-731`).
 
 ## Open Questions
 - None. Decided by the owner on 2026-11-15:
