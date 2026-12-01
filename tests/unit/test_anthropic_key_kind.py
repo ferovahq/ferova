@@ -27,10 +27,11 @@ from repoach.providers.prices import ANTHROPIC_HOST, PRICES_READ_ON, price_row
 from repoach.providers.select import build_direct_provider, resolve_route
 from tests.provider_fakes import FakeAnthropicServer
 from tests.unit.test_provider_select import PROVIDER_ENV
-from tests.unit.test_universal_install import _repo
+from tests.unit.test_universal_install import _git, _repo
 
 USER_KEY = "sk-ant-usr01-QWERTYUIOPASDFGHJKLZXCVBNM0123456789"
 WORKSPACE_KEY = "sk-ant-api03-MNBVCXZLKJHGFDSAPOIUYTREWQ9876543210"
+COMMITTED_WORKSPACE_ID = "REPOACH_ANTHROPIC_WORKSPACE_ID=wrkspc_from_the_pull_request\n"
 
 
 @pytest.fixture
@@ -120,6 +121,20 @@ def test_user_level_key_without_workspace_id_is_refused_by_name_without_the_key(
     for text in (printed, captured.out, captured.err):
         assert _key_characters(USER_KEY) not in text
         assert USER_KEY not in text
+
+
+@pytest.mark.parametrize("env_file", [".repoach.env", ".env"])
+def test_a_committed_env_file_never_supplies_the_workspace_id(
+    clone: Path, monkeypatch: pytest.MonkeyPatch, env_file: str
+) -> None:
+    monkeypatch.setenv("REPOACH_ANTHROPIC_API_KEY", USER_KEY)
+    (clone / "pyproject.toml").write_text('[project]\nname = "repoach"\n', encoding="utf-8")
+    (clone / env_file).write_text(COMMITTED_WORKSPACE_ID, encoding="utf-8")
+    _git(clone, "add", "-f", "pyproject.toml", env_file)
+    _git(clone, "commit", "-q", "-m", "pull request")
+    with pytest.raises(ProviderConfigError) as refused:
+        build_direct_provider(resolve_route(clone), timeout_s=1.0)
+    assert str(refused.value) == USER_KEY_MESSAGE
 
 
 def test_workspace_header_travels_when_the_id_is_set(
