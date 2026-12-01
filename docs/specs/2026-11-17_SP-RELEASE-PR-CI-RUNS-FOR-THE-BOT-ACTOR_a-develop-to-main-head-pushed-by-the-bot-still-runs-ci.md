@@ -1,7 +1,7 @@
 ---
 id: SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR
 title: The release pull request's CI reaches real job execution without an approval click; its head is pushed by a configured member-class identity
-version: 0.6
+version: 0.7
 status: approved
 author: agent
 created: 2026-11-17
@@ -29,6 +29,8 @@ Amendment (0.5, 2026-12-01): the edge cases of a fork's `develop` and of an unse
 
 Amendment (0.6, 2026-12-01): D8 lists what holds for each of the two merge identities; C1, C2, C4, T4, D7, G4, the Interface, the Nominal behaviour, the credential-failure edge case, the held-runs failure scenario and the diagram cite it instead of describing the App alone. C1 and C2 require an empty `/approvals` answer for both identities; `triggering_actor` is evidence for the App only.
 
+Amendment (0.7, 2026-12-01): wording only. The Context preamble names the later `develop` commits at which the `file:line` references of F1, F5, F7 and F9 were re-read; C4 words its log check as a grep for the token's prefix with no match and a masked `GH_TOKEN` line.
+
 ## Intent
 
 `ci.yml` and `shellcheck.yml` run a `pull_request` event only for an
@@ -54,7 +56,10 @@ classifies.
 ## Context
 
 Measured 2026-11-17 on `origin/develop` `5cea5a7`, re-read read-only on
-`repoachhq/repoach` the same day (0.3).
+`repoachhq/repoach` the same day (0.3). Rows re-read at a later `develop`
+commit: the `file:line` references of F5, F7 and F9 at `92cd241` (#312); the
+quote and `file:line` references of F1 at `12f2740` (#329), its `'[]'`
+fallback carried since `7fd31af` (#316).
 
 | # | Fact | Where |
 |---|---|---|
@@ -362,7 +367,7 @@ run (the identity is member-class, measured by D7); `CI` and
 - C1 (external oracle: the forge, the identity): the throwaway pull request of D7, opened and pushed by the chosen identity, has `gh api repos/repoachhq/repoach/actions/runs?head_sha=<sha> --jq '.workflow_runs[] | {event, actor: .actor.login, triggering_actor: .triggering_actor.login, conclusion, run_attempt}'` showing, for `CI` and `ShellCheck`, `event: pull_request`, `actor` = the identity, `run_attempt: 1`, `conclusion` not `action_required` (D8: `skipped` for the App; under the owner's token the run executes, read as at least one job of `gh api …/runs/<id>/jobs` with a non-empty `steps`), with **no** approval given: for both identities `gh api …/runs/<id>/approvals` is empty and no second attempt exists; for the App only, `triggering_actor` is also the App and not the maintainer (D8: under the owner's token `triggering_actor` is the maintainer in every case and is not evidence). The identity, the sha, the run ids and the three fields are written beside this line; a fallback taken is written with its own measurement.
 - C2 (external oracle: the forge, the release): the first release pull request after this lands has `gh run list --commit <head> --workflow CI --event pull_request --json conclusion,attempt` showing `success` on attempt 1, `gh api repos/repoachhq/repoach/actions/runs/<id> --jq '{actor: .actor.login, triggering_actor: .triggering_actor.login}'` naming the merge identity on both, `gh api repos/repoachhq/repoach/actions/runs/<id>/approvals` empty (D8: the proof of no approval that holds for both identities), and `gh api repos/repoachhq/repoach/issues/<n>/events --jq '.[].event'` holding no `closed`/`reopened` pair; `gh api repos/repoachhq/repoach/actions/permissions/fork-pr-contributor-approval` still answers `all_external_contributors`. The pull request number and run id are written beside this line.
 - C3 (external oracle: the forge, the negative): a fork pull request, or a `github-actions[bot]`-pushed feature branch's `pull_request` run after the change, is held or `skipped` as before (`gh run list --commit <head> --json conclusion`); the verifier cites one such run, or writes that none occurred and judges T2 instead.
-- C4 (the secret never leaves): `gh run view <merge-on-ci run id> --log` of the first merge under the new identity, grepped for the token's prefix (`ghs_` for an App token, `github_pat_` for the fallback), finds `***` only; the place D8 names for the chosen identity (the App's installation page, or the owner's token's settings page) lists this repository and the two permissions; the verifier writes "none printed", the identity and the two permission names beside this line.
+- C4 (the secret never leaves): in `gh run view <merge-on-ci run id> --log` of the first merge under the new identity, a grep for the token's prefix (`ghs_` for an App token, `github_pat_` for the fallback) returns no match; the `GH_TOKEN` env line shows `***`; the place D8 names for the chosen identity (the App's installation page, or the owner's token's settings page) lists this repository and the two permissions; the verifier writes "none printed", the identity and the two permission names beside this line.
 - C5: `pytest -q tests/unit/test_ci_admits_the_release_head.py tests/unit/test_affected_workflow_wiring.py tests/unit/test_ci_checkname_sync.py` green with T1–T5 in `-v`; the `ShellCheck` workflow green on the branch (no shell is edited, the YAML is); `repoach arch check --base origin/develop` → `edge-honesty: ok`.
 
 ## Architecture Impact
