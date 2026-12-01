@@ -152,6 +152,36 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
 
+      # The real-toolchain cargo tests (tests/unit/test_rust_verifier.py)
+      # skip when cargo is absent. A runner that already carries rustup
+      # under CARGO_HOME (the self-hosted host) reuses it without a
+      # network install, since the runner service PATH omits that
+      # directory; any other runner installs the stable toolchain with
+      # rustup's minimal profile through the pinned action.
+      - name: Locate Rust toolchain
+        id: rust
+        if: needs.gate.outputs.job_test == 'true'
+        run: |
+          cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+          if command -v cargo > /dev/null ; then
+              echo "found=true" >> "$GITHUB_OUTPUT"
+          elif [[ -x "$cargo_bin/cargo" ]] ; then
+              echo "$cargo_bin" >> "$GITHUB_PATH"
+              echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+              echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Rust toolchain (stable, minimal profile)
+        if: needs.gate.outputs.job_test == 'true' && steps.rust.outputs.found != 'true'
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - name: Rust toolchain version
+        if: needs.gate.outputs.job_test == 'true'
+        run: cargo --version
+
       - name: Install package + dev deps
         if: needs.gate.outputs.job_test == 'true'
         run: |
