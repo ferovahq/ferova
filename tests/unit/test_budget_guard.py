@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Coroutine
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
 from structlog.testing import capture_logs
@@ -23,6 +25,7 @@ from repoach.llm_proxy.core.anthropic.tokens import ENCODER
 from repoach.llm_proxy.routing.budget_gate import SpendMeter, record_metered
 from repoach.llm_proxy.routing.refs import ModelRef
 from repoach.providers import budget as budget_module
+from repoach.providers import direct as direct_module
 from repoach.providers import prices as prices_module
 from repoach.providers import usage as usage_module
 from repoach.providers.budget import (
@@ -42,7 +45,11 @@ from repoach.providers.budget import (
     reset_budget_process_state,
 )
 from repoach.providers.direct import DirectProvider
-from repoach.providers.errors import GatewayTransportError, ProviderRequestError
+from repoach.providers.errors import (
+    GatewayTransportError,
+    ProviderAuthError,
+    ProviderRequestError,
+)
 from repoach.providers.prices import ANTHROPIC_HOST, PRICES_READ_ON, price_row
 from repoach.providers.usage import record_call, run_budget_json, usage_run
 from tests.provider_fakes import FakeAnthropicServer, messages_stream
@@ -276,6 +283,66 @@ def test_a_direct_call_that_fails_after_it_was_sent_is_recorded_at_its_upper_bou
     (row,) = recent_spend(config)
     assert row.output == 500
     assert row.price_source.endswith("upper bound, call failed after send")
+    _assert_no_hold_left(config, max_tokens=500)
+
+
+def _assert_no_hold_left(config: BudgetConfig, *, max_tokens: int) -> None:
+    """Admit one more call into a budget with room for it alone, so any estimate still held refuses it."""
+    on = datetime.now(UTC).date()
+    row = price_row(ANTHROPIC_HOST, MODEL, on=on)
+    assert row is not None
+    room = Decimal(max_tokens) * row.output_per_mtok / Decimal(1_000_000)
+    tight = config.model_copy(update={"budget_usd": budget_state(config).spent_usd + room})
+    admit(tight, host=ANTHROPIC_HOST, model=MODEL, prompt_tokens=0, max_tokens=max_tokens, on=on)
+
+
+@pytest.mark.parametrize(
+    ("failure", "raised", "billed"),
+    [
+        (401, ProviderAuthError, False),
+        (500, GatewayTransportError, True),
+        (TimeoutError("no answer"), GatewayTransportError, True),
+        (KeyboardInterrupt(), KeyboardInterrupt, True),
+    ],
+    ids=["401", "500", "timeout", "interrupt"],
+)
+def test_direct_failed_call_billing_by_status(
+    clone: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: int | BaseException,
+    raised: type[BaseException],
+    billed: bool,
+) -> None:
+    """A refused call books nothing, any other failure books the upper bound; no hold survives.
+
+    A status comes from the loopback Messages API; a timeout and an
+    interrupt are raised by the wait on the shared loop, where the caller
+    meets them.
+    """
+    monkeypatch.setenv("REPOACH_BUDGET_USD", "5")
+    monkeypatch.setenv("REPOACH_TRANSPORT_RETRY_WINDOW_S", "0")
+    if isinstance(failure, BaseException):
+
+        def broken_wait(coro: Coroutine[Any, Any, Any], *, timeout_s: float) -> Any:
+            coro.close()
+            raise failure
+
+        monkeypatch.setattr(direct_module._LOOP, "run", broken_wait)
+    status = failure if isinstance(failure, int) else 200
+    with FakeAnthropicServer(status=status) as server:
+        monkeypatch.setenv("REPOACH_ANTHROPIC_BASE_URL", server.base_url)
+        with pytest.raises(raised):
+            AgentLoop(capability=CapabilityTier.SONNET, max_tokens=500).run_oneshot("x")
+    config = load_budget_config(clone, tmp_path / "review.db")
+    rows = recent_spend(config)
+    if billed:
+        (row,) = rows
+        assert row.output == 500
+        assert row.price_source.endswith("upper bound, call failed after send")
+    else:
+        assert rows == []
+    _assert_no_hold_left(config, max_tokens=500)
 
 
 def test_a_direct_call_the_upstream_refused_is_not_recorded(
@@ -287,7 +354,9 @@ def test_a_direct_call_the_upstream_refused_is_not_recorded(
         with pytest.raises(ProviderRequestError):
             AgentLoop(capability=CapabilityTier.SONNET, max_tokens=500).run_oneshot("x")
     assert len(server.requests) == 1
-    assert recent_spend(load_budget_config(clone, tmp_path / "review.db")) == []
+    config = load_budget_config(clone, tmp_path / "review.db")
+    assert recent_spend(config) == []
+    _assert_no_hold_left(config, max_tokens=500)
 
 
 def test_a_call_recorded_and_released_during_a_judgement_is_still_counted(
