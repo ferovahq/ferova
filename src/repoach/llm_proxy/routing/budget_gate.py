@@ -9,11 +9,16 @@ cannot be read is skipped with zero dispatch cost and a named reason.
 What happens next is ``[budget].on_exhausted``: the next hop of the
 chain (``next_hop``, the default) or the end of the chain (``refuse``).
 
-A metered candidate that ran is recorded from the ``usage`` its own
-stream reported (:class:`SpendMeter`), never from the estimate, and the
-stream gains one ``repoach_metering`` event (:func:`metering_event`)
-carrying the call's cost and the running total, which the capability
-gateway hands to the review process (:class:`~repoach.llm_proxy.api.models.agent_v1.Metering`).
+A metered candidate whose stream completed is recorded from the
+``usage`` that stream reported (:class:`SpendMeter`); a complete stream
+reporting no token records nothing.  An incomplete one (disconnect,
+cancel, mid-stream failure, peek timeout) is recorded at the upper bound
+(:func:`record_upper_bound`): the reported prompt count, else the
+estimate, and an output of at least ``max_tokens``.  A call the upstream
+refused with an error status is not recorded.  Each recorded call adds
+one ``repoach_metering`` event (:func:`metering_event`) carrying its
+cost and the running total, which the capability gateway hands to the
+review process (:class:`~repoach.llm_proxy.api.models.agent_v1.Metering`).
 
 The table lives in the gateway's state database
 (``settings.breaker_probe_seed_db``, SP-PROXY-STATE-PERSIST) unless
