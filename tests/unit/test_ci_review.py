@@ -46,7 +46,9 @@ from repoach.ci_entry.gateway import (
 )
 from repoach.ci_entry.variables import BUDGET_VARS, PASSTHROUGH_VARS
 from repoach.cli.main import app
+from repoach.core.anthropic_keys import WORKSPACE_ID_VAR
 from repoach.forge import ForgeError
+from repoach.project.config import BUDGET_ENV_NAMES
 from repoach.providers.errors import NO_PROVIDER_MESSAGE
 
 GITLAB_ENV: dict[str, str] = {
@@ -799,6 +801,12 @@ class TestInProcessProviders:
         child = gateway_env(blank, port=9999, auth_token="per-job")
         assert [name for name in BUDGET_VARS if name in child] == []
         assert child["REPOACH_BUDGET_ENV_ONLY"] == "1"
+
+    def test_budget_vars_carry_every_resolver_variable(self) -> None:
+        """SP-ANTHROPIC-BUDGET-GUARD D4: the gateway receives every variable the one resolver reads."""
+        assert set(BUDGET_ENV_NAMES.values()) <= set(BUDGET_VARS)
+        assert WORKSPACE_ID_VAR in BUDGET_VARS
+        assert "REPOACH_BUDGET_DB_PATH" in BUDGET_VARS
 
     def test_the_budget_reaches_the_loopback_gateway(self) -> None:
         env = {**GITLAB_ENV, **DIRECT_VARS, "REPOACH_BUDGET_SINCE": "2026-11-15"}
