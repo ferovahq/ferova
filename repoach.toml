@@ -59,6 +59,7 @@ kind = "gateway"
 # Budget in USD per calendar month (100 EUR a month, owner decision
 # 2026-12-01); the window resets at 00:00 UTC on the 1st. Set `since`
 # (and period = "since") instead for one budget counted from a fixed day.
+# REPOACH_BUDGET_PERIOD (monthly or since) overrides `period`.
 # usd = 108
 # period = "monthly"
 # Share of the budget past which the budget line says WARN.
