@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, MutableMapping
 
-from repoach.core.anthropic_keys import USER_KEY_MESSAGE, USER_KEY_PREFIX, WORKSPACE_ID_VAR
+from repoach.core.anthropic_keys import WORKSPACE_ID_VAR
 from repoach.llm_proxy.config.settings import Settings
 from repoach.llm_proxy.providers.base import BaseProvider, ProviderConfig
 from repoach.llm_proxy.providers.catalog import (
@@ -95,20 +95,18 @@ def _build_generic_anthropic(
 
 
 def _create_anthropic(config: ProviderConfig, _settings: Settings) -> BaseProvider:
-    """The metered Messages API: a user-level key boots only with its workspace id (D6).
+    """The metered Messages API, sent with the workspace id when one is set (D6).
 
-    Raises:
-        AuthenticationError: The key is user-level (``sk-ant-usr``) and
-            ``REPOACH_ANTHROPIC_WORKSPACE_ID`` is unset; the message names
-            the kind, never a character of the key.
+    A user-level key without ``REPOACH_ANTHROPIC_WORKSPACE_ID`` boots and
+    its calls go without ``anthropic-workspace-id`` (SP-ANTHROPIC-BUDGET-GUARD
+    amendment 0.11: such a key passed authentication on 2026-12-02);
+    ``repoach doctor`` warns about it.
     """
     from repoach.core.config import configured_env_value
     from repoach.core.paths import project_root
     from repoach.llm_proxy.providers.anthropic_messages import AnthropicMessagesTransport
 
     workspace_id = (configured_env_value((WORKSPACE_ID_VAR,), project_root()) or "").strip()
-    if config.api_key.startswith(USER_KEY_PREFIX) and not workspace_id:
-        raise AuthenticationError(USER_KEY_MESSAGE)
     descriptor = PROVIDER_DESCRIPTORS["anthropic"]
     return AnthropicMessagesTransport(
         config,

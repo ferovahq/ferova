@@ -65,7 +65,6 @@ from ..llm_proxy.providers.defaults import (
 )
 from ..project.config import ProviderSection
 from ..project.resolve import ConfigSource, resolve_project_config
-from .budget import require_usable_key
 from .direct import DirectProvider, MeteredChatTransport
 from .errors import NoProviderConfiguredError, ProviderConfigError
 
@@ -642,7 +641,6 @@ def build_direct_provider(route: ProviderRoute, *, timeout_s: float) -> DirectPr
             raise _missing_key(route)
         name, key = credential
         workspace_id = (configured_env_value((WORKSPACE_ID_VAR,), route.root) or "").strip()
-        require_usable_key(key, workspace_id)
         base_url = anthropic_base_url(configured_env_value((ANTHROPIC_BASE_URL_VAR,), route.root))
 
         def anthropic_transport() -> BaseProvider:
