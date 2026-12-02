@@ -667,6 +667,7 @@ def test_direct_provider_raises_not_retryable(
     assert raised.value.retryable is False
     assert raised.value.resets_at == datetime(2026, 1, 1, 13, 50, tzinfo=UTC)
     assert str(raised.value) == f"{FIVE_HOUR_SENTENCE}; no metered hop configured"
+    assert raised.value.status == 429
     assert spawns.calls == 1
 
 
