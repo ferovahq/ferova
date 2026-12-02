@@ -48,7 +48,7 @@ from repoach.ci_entry.gateway import (
     gateway_env,
     loopback_gateway,
 )
-from repoach.ci_entry.variables import BUDGET_VARS, PASSTHROUGH_VARS
+from repoach.ci_entry.variables import BUDGET_VARS, CI_VARIABLES, PASSTHROUGH_VARS
 from repoach.cli.main import app
 from repoach.core.anthropic_keys import WORKSPACE_ID_VAR
 from repoach.forge import ForgeError
@@ -811,6 +811,12 @@ class TestInProcessProviders:
         assert set(BUDGET_ENV_NAMES.values()) <= set(BUDGET_VARS)
         assert WORKSPACE_ID_VAR in BUDGET_VARS
         assert "REPOACH_BUDGET_DB_PATH" in BUDGET_VARS
+
+    def test_ci_variables_name_each_budget_variable_once(self) -> None:
+        """SP-ANTHROPIC-BUDGET-GUARD D4: the variable table lists every budget variable exactly once."""
+        names = [variable.name for variable in CI_VARIABLES]
+        assert len(names) == len(set(names))
+        assert set(BUDGET_VARS) <= set(names)
 
     def test_the_budget_reaches_the_loopback_gateway(self) -> None:
         env = {**GITLAB_ENV, **DIRECT_VARS, "REPOACH_BUDGET_SINCE": "2026-11-15"}

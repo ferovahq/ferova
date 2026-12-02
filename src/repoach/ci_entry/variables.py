@@ -193,7 +193,8 @@ CI_VARIABLES: tuple[CiVariable, ...] = (
     ),
     *(
         CiVariable(name=name, group="model", purpose="direct and anthropic modes: metered budget")
-        for name in BUDGET_VARS[1:]
+        for name in BUDGET_VARS
+        if name != BUDGET_USD_VAR
     ),
 )
 """Every variable ``repoach ci review`` reads, in display order."""
