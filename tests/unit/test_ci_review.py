@@ -21,6 +21,7 @@ import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
+from typing import get_args
 
 import pytest
 import typer
@@ -29,10 +30,13 @@ from typer.testing import CliRunner
 from repoach.ci_entry.advisory import (
     BUDGET_UNSET_MESSAGE,
     EXIT_CODE_TABLE,
+    METERED_MODES,
     CiReviewPlan,
     CiReviewReport,
     Outcome,
+    PlannedProviderMode,
     memory_reachable,
+    metered_budget_problem,
     plan_ci_review,
     run_ci_review,
     subprocess_review_runner,
@@ -852,6 +856,59 @@ class TestInProcessProviders:
         assert isinstance(planned, CiReviewPlan)
         assert planned.provider_mode == "claude_code"
         assert fake.gateway_envs == []
+
+
+def _plan_in(provider_mode: PlannedProviderMode) -> CiReviewPlan:
+    """A dry-run GitLab plan whose only varying field is the provider mode."""
+    return CiReviewPlan(
+        forge="gitlab",
+        forge_source="GITLAB_CI",
+        pr_number=283,
+        pr_source="CI_MERGE_REQUEST_IID",
+        mode="dry-run",
+        provider_mode=provider_mode,
+        forge_token_var="GITLAB_TOKEN",
+    )
+
+
+@pytest.mark.parametrize("budget_env", [{}, {"REPOACH_BUDGET_USD": "-1"}])
+@pytest.mark.parametrize(
+    "provider_mode",
+    [mode for mode in get_args(PlannedProviderMode) if mode not in METERED_MODES],
+)
+def test_metered_budget_problem_returns_none_for_unmetered_modes(
+    provider_mode: PlannedProviderMode, budget_env: dict[str, str]
+) -> None:
+    """SP-ANTHROPIC-BUDGET-GUARD: a job that meters nothing is never refused for its budget.
+
+    The same environment refuses a metered mode, so the unmetered verdict
+    comes from the mode, not from the budget.
+    """
+    assert metered_budget_problem(_plan_in(provider_mode), budget_env) is None
+    for metered in METERED_MODES:
+        assert metered_budget_problem(_plan_in(metered), budget_env) is not None
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+@pytest.mark.parametrize("provider_mode", METERED_MODES)
+def test_metered_budget_problem_reads_a_blank_budget_as_unset(
+    provider_mode: PlannedProviderMode, blank: str
+) -> None:
+    """SP-ANTHROPIC-BUDGET-GUARD D4: a blank ``REPOACH_BUDGET_USD`` is the unset budget, not an invalid value."""
+    problem = metered_budget_problem(_plan_in(provider_mode), {"REPOACH_BUDGET_USD": blank})
+    assert problem == BUDGET_UNSET_MESSAGE
+
+
+@pytest.mark.parametrize("provider_mode", METERED_MODES)
+def test_metered_budget_problem_names_a_negative_budget(
+    provider_mode: PlannedProviderMode,
+) -> None:
+    """SP-ANTHROPIC-BUDGET-GUARD D4: a negative budget is refused by its variable, then the unset sentence."""
+    problem = metered_budget_problem(_plan_in(provider_mode), {"REPOACH_BUDGET_USD": "-1"})
+    assert problem == (
+        "REPOACH_BUDGET_USD: Value error, usd must be zero or more, got '-1' -- "
+        f"{BUDGET_UNSET_MESSAGE}"
+    )
 
 
 @pytest.mark.parametrize(
