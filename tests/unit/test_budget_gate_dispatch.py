@@ -13,6 +13,7 @@ import calendar
 import json
 import re
 from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
@@ -42,6 +43,7 @@ from repoach.llm_proxy.providers.exceptions import (
     UpstreamStatusError,
 )
 from repoach.llm_proxy.providers.rate_limit import GlobalRateLimiter
+from repoach.llm_proxy.providers.registry import ProviderRegistry
 from repoach.llm_proxy.routing import reset_breaker
 from repoach.llm_proxy.routing.budget_gate import DEFAULT_HOST, BudgetDispatchGuard
 from repoach.providers import prices as prices_module
@@ -1007,3 +1009,84 @@ def test_health_budget_is_unavailable_when_the_configuration_or_the_ledger_canno
     assert body["status"] == "healthy"
     assert isinstance(body["breaker"], list)
     assert body["budget"] == {"line": f"unavailable ({error})"}
+
+
+@contextmanager
+def _unbootable_gateway(
+    gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch, chain: str
+) -> Iterator[TestClient]:
+    """The real gateway app on the real :class:`ProviderRegistry`, no provider credential set.
+
+    Only ``claude_code`` is pre-built (the fake tail, standing for the CLI
+    binary); every other provider of ``chain`` is built by its real factory
+    and fails to boot on its missing credential.
+    """
+    for attr in ("anthropic_api_key", "open_router_api_key"):
+        monkeypatch.setattr(get_settings(), attr, "")
+    monkeypatch.setattr(get_settings(), "model_opus", chain)
+    monkeypatch.setenv("REPOACH_BUDGET_USD", "100")
+    app = create_app()
+    with TestClient(app) as client:
+        app.state.provider_registry = ProviderRegistry({"claude_code": gateway["tail"]})
+        yield client
+
+
+def test_an_unbootable_provider_is_skipped_by_name_and_the_next_hop_serves(
+    gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D12 (0.11): an ``anthropic`` hop whose factory raises never takes the request down."""
+    chain = "anthropic/claude-opus-5-5,claude_code/opus"
+    with _unbootable_gateway(gateway, monkeypatch, chain) as client:
+        response = client.post(
+            "/v1/agent",
+            json={
+                "capability": "opus",
+                "messages": [{"role": "user", "content": [{"type": "text", "text": "review"}]}],
+                "max_tokens": 1000,
+            },
+            headers={"x-api-key": "test-token"},
+        )
+        health = client.get("/health", headers={"x-api-key": "test-token"}).json()
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["stop_reason"] == "end_turn"
+    assert body["content"][0]["text"] == "subscription answer"
+    assert gateway["tail"].requests == 1
+    skips = [e for e in gateway["events"] if e["event"] == "proxy_chain_skip_unbootable"]
+    assert len(skips) == 1
+    assert skips[0]["candidate"] == "anthropic/claude-opus-5-5"
+    assert skips[0]["reason"] == "provider_unbootable"
+    assert "ANTHROPIC_API_KEY is not set" in skips[0]["error"]
+    tripped = {entry["ref"]: entry["reason"] for entry in health["breaker"]}
+    assert tripped == {"anthropic/claude-opus-5-5": "provider_unbootable"}
+
+
+def test_a_chain_with_no_bootable_provider_fails_naming_every_skipped_cause(
+    gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D12 (0.11): only a chain with no bootable ref fails, and it names each skipped cause."""
+    chain = "anthropic/claude-opus-5-5,open_router/qwen/qwen3-coder"
+    with _unbootable_gateway(gateway, monkeypatch, chain) as client:
+        response = client.post(
+            "/v1/messages",
+            json={
+                "model": "claude-opus-4",
+                "max_tokens": 1000,
+                "messages": [{"role": "user", "content": "review"}],
+            },
+            headers={"x-api-key": "test-token"},
+        )
+    assert response.status_code == 200, response.text
+    errors = [
+        json.loads(line.removeprefix("data: "))["error"]
+        for line in response.text.splitlines()
+        if line.startswith("data: ") and "chain_exhausted" in line
+    ]
+    assert len(errors) == 1
+    assert errors[0]["type"] == "chain_exhausted"
+    message = errors[0]["message"]
+    assert "anthropic/claude-opus-5-5 skipped: provider_unbootable: " in message
+    assert "ANTHROPIC_API_KEY is not set" in message
+    assert "open_router/qwen/qwen3-coder skipped: provider_unbootable: " in message
+    assert "OPENROUTER_API_KEY is not set" in message
+    assert gateway["tail"].requests == 0

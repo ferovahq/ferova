@@ -11,7 +11,7 @@ owns:
   code: [src/repoach/providers/budget.py, src/repoach/llm_proxy/routing/budget_gate.py, src/repoach/cli/budget_cmds.py, tests/unit/test_budget_guard.py, tests/unit/test_budget_window.py, tests/unit/test_budget_gate_dispatch.py, tests/unit/test_prices_current_models.py, tests/unit/test_anthropic_key_kind.py, tests/integration/test_budget_exhausted_names_the_refusal.py]
   resources: [db:table:anthropic_spend, format:budget-refusal-line]
 
-depends_on: [SP-USAGE-LEDGER, SP-PROVIDER-DIRECT-ANTHROPIC, SP-UNIVERSAL-PROVIDERS, SP-BREAKER-PROVIDER-SCOPE, SP-FAILOVER-SKIPS-BLOCKED-PROVIDER, SP-CREDITS-CHECK, SP-CHAIN-STATUS-DIGEST, SP-REVIEW-TRANSPORT-ERROR-VERDICT, SP-PROXY-STATE-PERSIST, SP-UNIVERSAL-INSTALL, SP-DB-PATH-XDG, SP-PROVIDER-INIT-DEDUP, SP-PROXY-FIRST-BYTE-DEADLINE, SP-ORCH-DOCSTRING, SP-RETRY-BACKOFF-DEDUP, SP-BUDGET-RETRY-FIXES]
+depends_on: [SP-USAGE-LEDGER, SP-PROVIDER-DIRECT-ANTHROPIC, SP-UNIVERSAL-PROVIDERS, SP-BREAKER-PROVIDER-SCOPE, SP-FAILOVER-SKIPS-BLOCKED-PROVIDER, SP-CREDITS-CHECK, SP-CHAIN-STATUS-DIGEST, SP-REVIEW-TRANSPORT-ERROR-VERDICT, SP-PROXY-STATE-PERSIST, SP-UNIVERSAL-INSTALL, SP-DB-PATH-XDG, SP-PROVIDER-INIT-DEDUP, SP-PROXY-FIRST-BYTE-DEADLINE, SP-ORCH-DOCSTRING, SP-RETRY-BACKOFF-DEDUP, SP-BUDGET-RETRY-FIXES, SP-PROVIDER-TRANSPORT-SPI]
 provides_to: []
 
 constraints:
@@ -604,6 +604,7 @@ estimated call by call, each admitted, each recorded from the real
 - Adds dependency: SP-ANTHROPIC-BUDGET-GUARD -> SP-CREDITS-CHECK, SP-CHAIN-STATUS-DIGEST (`/health` and `chain-status` gain the budget line next to the credits line)
 - Adds dependency: SP-ANTHROPIC-BUDGET-GUARD -> SP-REVIEW-TRANSPORT-ERROR-VERDICT (a refused model is `ERROR`)
 - Adds dependency: SP-ANTHROPIC-BUDGET-GUARD -> SP-PROXY-STATE-PERSIST (the table lives in the gateway's state database)
+- Adds dependency (0.11): SP-ANTHROPIC-BUDGET-GUARD -> SP-PROVIDER-TRANSPORT-SPI (D12's tests build the chain on the real `ProviderRegistry`, whose factories fail to boot)
 - New table `anthropic_spend`; `budget.py` imports `prices.py` and `core.config` only; no cycle.
 
 ### Settled in review (PR #339)

@@ -78,6 +78,16 @@ still fails over, since the next candidate may accept the same request,
 but it strikes nothing: the same request would be rejected again, and
 the provider is healthy."""
 
+UNBOOTABLE_REASON = "provider_unbootable"
+"""The skip reason of a candidate whose provider failed to boot (SP-ANTHROPIC-BUDGET-GUARD D12).
+
+The provider getter raised a :class:`ProviderError` while building it (a
+missing credential, a refused key).  On 2026-12-02 the CI review job of
+PR #347 answered 503 to every ``/v1/agent`` call because one such
+provider, ``anthropic``, took the whole request down; the walk now skips
+that candidate by name, trips its breaker ref under this reason so
+``/health`` names it, and dispatches the next ref."""
+
 TokenCounter = Callable[[list[Any], str | list[Any] | None, list[Any] | None], int]
 
 ProviderGetter = Callable[[str], BaseProvider]
@@ -338,8 +348,9 @@ class ClaudeProxyService:
         ``repoach_metering`` event: a metered hop the budget refuses is
         named there (``x-repoach-budget-refusal``, ``x-repoach-budget-note``,
         ``x-repoach-budget-next-hop``), else the budget line
-        (``x-repoach-budget``).  A provider that cannot be built is left to
-        the chain walk, which reports it as it always did.
+        (``x-repoach-budget``).  A provider that cannot be built is left out
+        of the preview, the rest of the chain is still judged, and the chain
+        walk skips it by name (SP-ANTHROPIC-BUDGET-GUARD D12).
         """
         if self._dispatch_guard is None:
             return {}
@@ -354,7 +365,7 @@ class ClaudeProxyService:
                     candidate=candidate.provider_model_ref,
                     error_type=type(exc).__name__,
                 )
-                return {}
+                continue
             candidates.append((ref, provider))
         return self._dispatch_guard.preview_headers(candidates, request)
 
@@ -892,6 +903,13 @@ class ClaudeProxyService:
         ``repoach_metering`` event, and all of them are yielded before the
         walk ends (after the served stream, or before the terminal error),
         so the client's turn cost sums every one.
+
+        SP-ANTHROPIC-BUDGET-GUARD D12: a candidate whose provider fails to
+        boot (the getter raises :class:`ProviderError`) is skipped with
+        :data:`UNBOOTABLE_REASON` and its message, logged as
+        ``proxy_chain_skip_unbootable``, and its breaker ref is tripped
+        under that reason; the walk goes on to the next ref.  A chain that
+        is exhausted names every such skipped cause in its terminal error.
         """
         dispatch_id = f"disp_{uuid.uuid4().hex[:12]}"
         deadline = time.monotonic() + self._settings.dispatch_total_budget_s
@@ -901,6 +919,7 @@ class ClaudeProxyService:
         budget_exhausted = False
         first_refusal: GuardRefusal | None = None
         metering_events: list[str] = []
+        unbootable_causes: list[str] = []
         for attempt_index, candidate in enumerate(chain):
             _keep_event(metering_events, slot.settle())
             candidate_ref = ModelRef.parse(candidate.provider_model_ref)
@@ -913,7 +932,32 @@ class ClaudeProxyService:
                 )
                 continue
 
-            provider = self._provider_getter(candidate.provider_id)
+            try:
+                provider = self._provider_getter(candidate.provider_id)
+            except ProviderError as exc:
+                cause = f"{UNBOOTABLE_REASON}: {exc.message[:200]}"
+                prior_failures.append((candidate.provider_model_ref, cause))
+                unbootable_causes.append(f"{candidate.provider_model_ref} skipped: {cause}")
+                hop_breakdown.append(
+                    {
+                        "provider_model_ref": candidate.provider_model_ref,
+                        "reason": cause,
+                        "elapsed_s": 0.0,
+                    }
+                )
+                logger.warning(
+                    "proxy_chain_skip_unbootable",
+                    dispatch_id=dispatch_id,
+                    candidate=candidate.provider_model_ref,
+                    attempt=attempt_index + 1,
+                    chain_length=len(chain),
+                    chain_remaining=len(chain) - attempt_index - 1,
+                    reason=UNBOOTABLE_REASON,
+                    error_type=type(exc).__name__,
+                    error=exc.message[:200],
+                )
+                self._trip_breaker(candidate, UNBOOTABLE_REASON)
+                continue
             limiter = provider.rate_limiter
             if limiter is not None and limiter.is_blocked():
                 blocked_until_iso = _rate_limit_blocked_until_iso(limiter)
@@ -1216,6 +1260,10 @@ class ClaudeProxyService:
             )
         if last_error is not None:
             exhaustion_message = str(last_error)[:200]
+            if unbootable_causes:
+                exhaustion_message = f"{exhaustion_message}; {'; '.join(unbootable_causes)}"
+        elif unbootable_causes:
+            exhaustion_message = "; ".join(unbootable_causes)
         else:
             exhaustion_message = (
                 f"All {len(chain)} provider candidate(s) returned empty completions."
