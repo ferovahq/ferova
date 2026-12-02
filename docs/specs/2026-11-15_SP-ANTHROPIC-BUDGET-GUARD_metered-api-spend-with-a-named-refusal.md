@@ -526,7 +526,7 @@ estimated call by call, each admitted, each recorded from the real
 | `tests/unit/test_budget_gate_dispatch.py::test_health_budget_is_unavailable_when_the_configuration_or_the_ledger_cannot_be_read` | D7: a conflicting period or a spend table that is not a database gives `{"line": "unavailable (<error type>)"}` and `/health` stays 200 | re-raise at `routes.py:267`, or catch `ProviderConfigError` alone (`:266`) |
 | `tests/unit/test_budget_window.py::test_doctor_names_the_setting_of_a_zero_budget` | G7: with no budget set `doctor` prints the `budget=0 USD` line naming `REPOACH_BUDGET_USD` and `[budget].usd` | never take the zero branch (`doctor_cmds.py:298`) |
 | `tests/unit/test_budget_window.py::test_doctor_reports_an_unreadable_budget_configuration_as_a_problem` | D7: a refused configuration prints `budget=unreadable (ProviderConfigError)` and adds the sentence to the problems | drop the problem (`doctor_cmds.py:296`) |
-| `tests/unit/test_anthropic_key_kind.py::test_a_committed_env_file_never_supplies_the_workspace_id` | D6: a tracked `.repoach.env` or `.env` holding the workspace id leaves a user-level key refused | `is_tracked` always False (`core/paths.py:471`) |
+| `tests/unit/test_anthropic_key_kind.py::test_a_committed_env_file_never_supplies_the_workspace_id` | D6: a tracked `.repoach.env` or `.env` holding the workspace id leaves a user-level key refused | `is_tracked` always False (`core/paths.py:471`): the `.env` case; `.repoach.env` is also held by `PROJECT_ENV_ALLOWED` |
 
 ## Success conditions
 
