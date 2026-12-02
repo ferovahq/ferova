@@ -20,9 +20,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+import repoach.core.config as config
 from repoach.forge import ARCHIVE_MARKER
 from repoach.forge.github import ArchiveFetch, GhResult, GitHubForge, flatten_paginated_pages
-from repoach.review.merge_wait import MERGE_ATTEMPTS_MARKER
+from repoach.forge.protocol import MERGE_ATTEMPTS_MARKER
 
 _MARKER = ARCHIVE_MARKER
 _BOT_LOGIN = "repoach-review-bot"
@@ -324,3 +325,100 @@ def test_merge_attempts_marker_trusts_the_merge_identity_only() -> None:
 
     unset = _TwoIdentityGitHubForge(canned, bot_login=_BOT_LOGIN, merge_login="")
     assert [c["id"] for c in unset._marked_raw(42, MERGE_ATTEMPTS_MARKER)[0]] == [4]
+
+
+def test_merge_attempts_marker_ignores_comments_without_author() -> None:
+    """SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR D9, fail-closed path.
+
+    A marker comment whose ``user`` is missing, null or has no login is
+    never trusted; with an empty review-bot login and a merge identity
+    set, the merge identity alone is trusted, and for the merge-attempts
+    marker only.
+    """
+    comments: list[dict[str, object]] = [
+        {"id": 8, "body": f"{MERGE_ATTEMPTS_MARKER}\nno user"},
+        {"id": 9, "body": f"{MERGE_ATTEMPTS_MARKER}\nnull user", "user": None},
+        {"id": 10, "body": f"{MERGE_ATTEMPTS_MARKER}\nnull login", "user": {"login": None}},
+        {"id": 11, "body": f"{MERGE_ATTEMPTS_MARKER}\nbot", "user": {"login": _BOT_LOGIN}},
+        {"id": 12, "body": f"{MERGE_ATTEMPTS_MARKER}\nmerge", "user": {"login": _MERGE_LOGIN}},
+        {"id": 13, "body": f"{_MARKER}\nmerge archive", "user": {"login": _MERGE_LOGIN}},
+        {"id": 14, "body": f"{_MARKER}\nno user archive", "user": None},
+    ]
+    canned = _comments_result(comments)
+
+    both = _TwoIdentityGitHubForge(canned, bot_login=_BOT_LOGIN, merge_login=_MERGE_LOGIN)
+    assert [c["id"] for c in both._marked_raw(42, MERGE_ATTEMPTS_MARKER)[0]] == [11, 12]
+    assert both._marked_raw(42, _MARKER)[0] == []
+
+    merge_only = _TwoIdentityGitHubForge(canned, bot_login="", merge_login=_MERGE_LOGIN)
+    found, error = merge_only._marked_raw(42, MERGE_ATTEMPTS_MARKER)
+    assert error is None
+    assert [c["id"] for c in found] == [12]
+    assert merge_only._marked_raw(42, _MARKER)[0] == []
+    assert merge_only._find_archive_comment(42) is None
+
+
+class _RecordingTwoIdentityGitHubForge(_TwoIdentityGitHubForge):
+    """Two-identity forge on an open PR that records each write and answers a PATCH with its id."""
+
+    def __init__(self, canned: GhResult, *, bot_login: str, merge_login: str) -> None:
+        super().__init__(canned, bot_login=bot_login, merge_login=merge_login)
+        self.writes: list[tuple[str, str]] = []
+
+    def _run(self, args: list[str], *, input_data: str | None = None) -> GhResult:
+        if args[:2] == ["pr", "view"]:
+            return GhResult(returncode=0, stdout='{"state": "OPEN"}', stderr="", argv=args)
+        if "--method" not in args:
+            return self._canned
+        method = args[args.index("--method") + 1]
+        endpoint = args[args.index("--method") + 2]
+        self.writes.append((method, endpoint))
+        written_id = int(endpoint.rsplit("/", 1)[-1]) if method == "PATCH" else 999
+        return GhResult(returncode=0, stdout=json.dumps({"id": written_id}), stderr="", argv=args)
+
+
+@pytest.mark.parametrize(
+    ("bot_id", "merge_id"),
+    [(4, 5), (5, 4)],
+    ids=["bot-oldest", "merge-identity-oldest"],
+)
+def test_upsert_attempt_keeps_oldest_when_bot_and_merge_identity_both_commented(
+    bot_id: int, merge_id: int
+) -> None:
+    """SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR D9: keep the oldest, delete the rest.
+
+    The review bot and the merge identity each left a merge-attempts
+    comment; the upsert PATCHes the oldest whoever wrote it, deletes the
+    other, and never touches a stranger's comment bearing the marker.
+    """
+    comments: list[dict[str, object]] = [
+        {"id": 3, "body": f"{MERGE_ATTEMPTS_MARKER}\nstranger", "user": {"login": _FORGER_LOGIN}},
+        {"id": merge_id, "body": f"{MERGE_ATTEMPTS_MARKER}\nm", "user": {"login": _MERGE_LOGIN}},
+        {"id": bot_id, "body": f"{MERGE_ATTEMPTS_MARKER}\nb", "user": {"login": _BOT_LOGIN}},
+    ]
+    forge = _RecordingTwoIdentityGitHubForge(
+        _comments_result(comments), bot_login=_BOT_LOGIN, merge_login=_MERGE_LOGIN
+    )
+
+    kept = forge.upsert_marked_comment(42, MERGE_ATTEMPTS_MARKER, "attempts")
+
+    assert kept.id == 4
+    assert forge.writes == [
+        ("PATCH", "repos/:owner/:repo/issues/comments/4"),
+        ("DELETE", "repos/:owner/:repo/issues/comments/5"),
+    ]
+
+
+def test_merge_login_defaults_to_the_settings_merge_actor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR D9: ``merge_login=None`` reads ``merge_actor``."""
+    monkeypatch.setenv("REPOACH_MERGE_ACTOR", _MERGE_LOGIN)
+    monkeypatch.setenv("REPOACH_REVIEW_BOT_LOGIN", _BOT_LOGIN)
+    monkeypatch.setattr(config, "_settings", config.Settings(_env_file=None))
+    canned = _comments_result(_two_identity_comments())
+
+    forge = _CannedGitHubForge(canned)
+
+    assert [c["id"] for c in forge._marked_raw(42, MERGE_ATTEMPTS_MARKER)[0]] == [4, 5]
+    assert [c["id"] for c in forge._marked_raw(42, _MARKER)[0]] == [7]
