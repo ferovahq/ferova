@@ -82,4 +82,5 @@ jobs:
       - name: Dispatch merge-on-ci for every stranded PR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOACH_MERGE_ACTOR: ${{ vars.REPOACH_MERGE_ACTOR }}
         run: repoach review stranded --base develop --dispatch --json

@@ -48,6 +48,7 @@ from ..forge.github import (
     REQUIRED_CHECK_SUCCESS_CONCLUSIONS,
     failed_entry,
 )
+from ..forge.protocol import MERGE_ATTEMPTS_MARKER
 from ..project.config import load_project_config
 from .persistence import fetch_merge_rows
 from .spec_gate import SPEC_COVERAGE_RULE_VERSION
@@ -55,9 +56,6 @@ from .spec_gate import SPEC_COVERAGE_RULE_VERSION
 _log = get_logger(__name__)
 
 CheckJudgement = Literal["green", "pending", "failed", "missing", "cancelled"]
-
-MERGE_ATTEMPTS_MARKER = "<!-- repoach-merge-attempts:v1 -->"
-"""Marker of the one PR comment holding the recent merge attempts (G5)."""
 
 MERGE_ATTEMPTS_KEPT = 20
 """Attempts kept in the comment (``merge_attempts_kept_in_comment``)."""

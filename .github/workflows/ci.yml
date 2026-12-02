@@ -37,6 +37,10 @@ jobs:
     if: >-
       github.event_name != 'pull_request'
       || contains(fromJSON(vars.REPOACH_ALLOWED_ACTORS || '[]'), github.actor)
+      || (github.actor == vars.REPOACH_MERGE_ACTOR
+          && github.event.pull_request.head.repo.full_name == github.repository
+          && github.event.pull_request.head.ref == 'develop'
+          && github.event.pull_request.base.ref == 'main')
     runs-on: ${{ vars.REPOACH_RUNNER || 'self-hosted' }}
     env:
       CI_BASE_BRANCH: ${{ github.base_ref || github.ref_name }}
@@ -109,10 +113,18 @@ jobs:
     # Untrusted PR code runs on a self-hosted runner: gate pull_request
     # events to the maintainer allowlist (push / workflow_dispatch on the
     # protected branches are already trusted). Extend the fromJSON list
-    # as collaborators are added — mirrors auto-review.yml.
+    # as collaborators are added — mirrors auto-review.yml. The third
+    # alternative, the same on gate, test and wheel-build, admits the
+    # configured merge identity on this repository's develop → main pull
+    # request only: that head is develop, already run here as a push
+    # (SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR D1).
     if: >-
       github.event_name != 'pull_request'
       || contains(fromJSON(vars.REPOACH_ALLOWED_ACTORS || '[]'), github.actor)
+      || (github.actor == vars.REPOACH_MERGE_ACTOR
+          && github.event.pull_request.head.repo.full_name == github.repository
+          && github.event.pull_request.head.ref == 'develop'
+          && github.event.pull_request.base.ref == 'main')
     needs: gate
     runs-on: ${{ vars.REPOACH_RUNNER || 'self-hosted' }}
     strategy:
@@ -259,6 +271,10 @@ jobs:
     if: >-
       github.event_name != 'pull_request'
       || contains(fromJSON(vars.REPOACH_ALLOWED_ACTORS || '[]'), github.actor)
+      || (github.actor == vars.REPOACH_MERGE_ACTOR
+          && github.event.pull_request.head.repo.full_name == github.repository
+          && github.event.pull_request.head.ref == 'develop'
+          && github.event.pull_request.base.ref == 'main')
     needs: gate
     runs-on: ${{ vars.REPOACH_RUNNER || 'self-hosted' }}
     steps:

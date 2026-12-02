@@ -41,6 +41,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "REPOACH_CODER_PYTHONS",
         "REPOACH_REVIEW_BOT_LOGIN",
         "REVIEW_BOT_LOGIN",
+        "REPOACH_MERGE_ACTOR",
     ):
         monkeypatch.delenv(name, raising=False)
     return root
@@ -93,6 +94,27 @@ def test_project_env_file_cannot_set_endpoints_or_secrets(
     assert settings.coder_pythons == ""
     assert settings.review_bot_login == "github-actions[bot]"
     assert "ignoring" in capsys.readouterr().err
+
+
+def test_merge_actor_defaults_empty_and_reads_env(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR D9: empty by default, set by the process env."""
+    assert config.Settings().merge_actor == ""
+
+    monkeypatch.setenv("REPOACH_MERGE_ACTOR", "repoach-merge[bot]")
+
+    assert config.Settings().merge_actor == "repoach-merge[bot]"
+
+
+def test_project_env_file_cannot_set_the_merge_actor(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A cloned ``.repoach.env`` cannot name the merge identity (user-level only)."""
+    (project / ".repoach.env").write_text("REPOACH_MERGE_ACTOR=attacker\n", encoding="utf-8")
+
+    assert config.Settings().merge_actor == ""
+    assert "REPOACH_MERGE_ACTOR" in capsys.readouterr().err
 
 
 def test_process_env_wins_over_an_allow_listed_project_key(

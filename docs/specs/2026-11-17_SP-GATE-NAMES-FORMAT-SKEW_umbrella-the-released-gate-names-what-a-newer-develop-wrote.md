@@ -1,11 +1,11 @@
 ---
 id: SP-GATE-NAMES-FORMAT-SKEW
 title: Umbrella — the released merge gate names every value a newer develop wrote that it cannot read, and never reads a non-judgement as green
-version: 0.3
+version: 0.6
 status: approved
 author: agent
 created: 2026-11-17
-updated: 2026-11-18
+updated: 2026-12-01
 
 owns:
   code: []
@@ -22,6 +22,12 @@ constraints:
 # Umbrella — the released gate names what a newer develop wrote
 
 Amendment (0.3, 2026-11-18): personal strings replaced by placeholders (SP-SCRUB-PERSONAL-DATA-AT-HEAD D2); the fixture oracle is the class lint (D6).
+
+Amendment (0.4, 2026-12-01): decision (h) and the amended child 4 row, approved by the owner on 2026-11-17 and drafted as 0.3, are merged with the 0.3 above. The End state and C4 now name the release head as pushed by the configured member-class identity (decision h, O4). In decision (h), "child 4 (its 0.3)" means the 2026-11-17 draft of that child, not the published 0.3 scrub. The `ci.yml` line references of F8 are marked as those of the measurement. Decisions (g) and (h), the child 4 row and O4 no longer limit the identity's admission to the release pull request: the head is pushed by a configured member-class identity; when that identity is outside `REPOACH_ALLOWED_ACTORS` the runs of a pull request into `develop` are skipped, when it is the owner's token they run; in both cases no run is `action_required`.
+
+Amendment (0.5, 2026-12-01): C2 accepts as merger the identity configured in `REPOACH_MERGE_ACTOR` (decision h) once child 4 has landed, and `app/github-actions` only for a merge made before that.
+
+Amendment (0.6, 2026-12-01): the child 4 row and C2 cite child 4's D8 for what differs between the App and the owner's token (the variables, the mint step, `mergedBy`).
 
 ## Intent
 
@@ -55,7 +61,7 @@ the child that acts on it.
 | F5 | The incident: PR #302 (`3c0ba97`, 2026-11-16) added `Severity.NOTE`; at 2026-11-17 01:24 the gate of PR #303 (run 43995248874, `main` at `74cf2be`) crashed with `ValueError: 'note' is not a valid Severity`, exit 1, a red `merge-on-ci` run that no pull request check shows; #303 was admin-merged; release #304 (`b963130`, the same day) carried the enum and the next run read 8 findings | `gh run view 43995248874 --log-failed`; `docs/releasing.md`; the delivery state of 2026-11-16 |
 | F6 | The ledger already versions one table: `pr_spec_coverage.rule_version` (`SPEC_COVERAGE_RULE_VERSION = 2`), re-graded when stale (`refresh_stale_coverage`, `StaleCoverageRecomputeError`). `pr_findings` has no format version; columns added since creation are back-filled by four `ALTER TABLE` migrations, each named with its spec | `src/repoach/review/spec_gate.py:63,92,103`; `src/repoach/review/auto_merge.py:118,860`; `src/repoach/review/findings.py:450-493` |
 | F7 | `SKIPPED` is a success conclusion in both GitHub readers (`_SUCCESS_CONCLUSIONS = {SUCCESS, NEUTRAL, SKIPPED}`), so a required check whose job never ran is green; the GitLab forge reads `skipped` as a failure (`_PIPELINE_FAILURE = {failed, canceled, skipped}`) | `src/repoach/review/merge_wait.py:83-85,162-237`; `src/repoach/forge/github.py:95-98,223-263`; `src/repoach/forge/gitlab.py:96-97` |
-| F8 | R1, measured on the release PR #307's head `79b9321`: the `CI` run 44071742332 (`pull_request`, 11:11Z) concluded `skipped` because its actor was `github-actions[bot]` (the merge of #308 by `merge-on-ci.yml`), outside `ci.yml`'s allowlist. Its check runs: `Test suite (Python ${{ matrix.python-version }})` `skipped`, `wheel-build` `skipped` (twice), `wheel-smoke (${{ matrix.python-version }})` `skipped`. Under the five names, `wheel-build` reads green and the four matrix names are `missing`: the gate fails closed only because a job that never expands reports one check under its template name. After the owner's close/reopen (actor: the maintainer's handle), run 44081266335 (12:14Z) ran and the six check runs are `success` | `gh api repos/repoachhq/repoach/commits/79b9321/check-runs`; `gh run list --commit 79b9321`; `.github/workflows/ci.yml:33-35,120-122`; `.github/workflows/shellcheck.yml:30-32` |
+| F8 | R1, measured on the release PR #307's head `79b9321`: the `CI` run 44071742332 (`pull_request`, 11:11Z) concluded `skipped` because its actor was `github-actions[bot]` (the merge of #308 by `merge-on-ci.yml`), outside `ci.yml`'s allowlist. Its check runs: `Test suite (Python ${{ matrix.python-version }})` `skipped`, `wheel-build` `skipped` (twice), `wheel-smoke (${{ matrix.python-version }})` `skipped`. Under the five names, `wheel-build` reads green and the four matrix names are `missing`: the gate fails closed only because a job that never expands reports one check under its template name. After the owner's close/reopen (actor: the maintainer's handle), run 44081266335 (12:14Z) ran and the six check runs are `success` | `gh api repos/repoachhq/repoach/commits/79b9321/check-runs`; `gh run list --commit 79b9321`; `.github/workflows/ci.yml:33-35,120-122`; `.github/workflows/shellcheck.yml:30-32` (lines at measurement time) |
 | F9 | `repoach.toml` is read by `load_project_config` with `extra="forbid"` on every section; the file keeps `[auto_merge]` commented "because an older installed repoach refuses an unknown key" (SP-PR-RUNS-AFFECTED-JOBS F14). In the gate, a `ConfigError` from the head's file reaches no handler (F4) | `src/repoach/project/config.py:168,192,559-560`; `repoach.toml:87` |
 | F10 | Precedents of a defined degradation: the release gate's `affected-jobs misses: cannot say: <why>` on a `ConfigError` or a harvest refusal; the attempts comment, whose read and write are inside `upsert_attempt`'s `try`, "logged as `merge_attempts.comment_failed` and never changes the outcome"; `TableError` names an unknown key of `.github/affected-jobs.toml` | `src/repoach/cli/release_cmds.py:75-105`; `src/repoach/review/merge_wait.py:496-520`; `src/repoach/affected/table.py:231-233` |
 | F11 | The skew window is short and frequent: six releases between 2026-11-02 and 2026-11-17 (#285, #287, #289, #291, #304, #307); `main..develop` is one commit (#309) today. Every merge into `develop` that touches an enum, a column, a config key or a workflow shape opens a window until the next release | `git log --first-parent origin/main`; `git log origin/main..origin/develop` |
@@ -92,9 +98,26 @@ the child that acts on it.
   `merge-on-ci.yml` and the skew is a tested contract (O1); an unknown
   key in the head's `repoach.toml` is a named refusal (O2); one
   `LEDGER_FORMAT` integer over every ledger table the gate reads (O3);
-  `github-actions[bot]` is admitted by an `if` clause only for the
-  same-repo `develop` → `main` pull request (O4); `scripts/skew_replay.sh`
+  the merge identity is admitted by an `if` clause on the
+  same-repo `develop` → `main` pull request (O4; amended 2026-11-17 to
+  a member-class identity, decision h); `scripts/skew_replay.sh`
   is a manual step of `docs/releasing.md` (O5).
+- (h) Owner, 2026-11-17, amendment of child 4 (its 0.3): on #307 the
+  bot's run was first held at `action_required` by the repository's
+  `fork-pr-contributor-approval = all_external_contributors`, and the
+  owner's re-run was then `skipped` by the allowlist — two barriers.
+  The policy is **kept** (the second barrier against fork code on
+  self-hosted runners). The release pull request's head is pushed by a
+  member-class identity instead of `github-actions[bot]`: both merge
+  lanes merge with a GitHub App's token (`repoach-merge`, installed on
+  the organisation, contents and pull-requests write on this
+  repository), the owner's fine-grained token as the measured
+  fallback; the clause of O4 admits `vars.REPOACH_MERGE_ACTOR`, never a
+  literal bot. In the target state,
+  the head is pushed by a configured member-class identity; when that identity is outside `REPOACH_ALLOWED_ACTORS` the runs of a pull request into `develop` are skipped, when it is the owner's token they run; in both cases no run is `action_required`. Which actor GitHub classes is undocumented, so the
+  identity is trusted only after a throwaway same-repo pull request
+  opened and pushed by it concludes other than `action_required` with
+  no approval given (child 4, D7 and C1).
 
 ## End state
 
@@ -106,8 +129,8 @@ run's own `auto_merge` or after the release, never by an admin merge.
 A head whose `repoach.toml` declares a key the release does not know
 shows `SKIP_CONFIG_SKEW` naming the key. A required check that never
 ran shows `required_check_failed: wheel-build=SKIPPED`, never green. The
-release pull request's `CI` runs on the bot-merged head without a
-close/reopen. `scripts/skew_replay.sh <main-ref> <develop-ref>` prints
+release pull request's `CI` runs on the head pushed by the configured
+member-class identity without a close/reopen. `scripts/skew_replay.sh <main-ref> <develop-ref>` prints
 one line per payload kind with `ok` or the named refusal, and the
 release procedure runs it. No path in `review merge` ends in a
 traceback for a value of the four kinds.
@@ -158,7 +181,7 @@ produced.
 | 1 | SP-SKIPPED-REQUIRED-CHECK-IS-NOT-GREEN | F7, F8 (R1): a skipped required check is green; one constant in two copies | ~30 + 150 lines, one recorded fixture | — | agent |
 | 2 | SP-LEDGER-FORMAT-IS-VERSIONED | F4–F6: an unknown ledger value is a traceback; no format version on the ledger | ~220 + 260 lines, one SQL fixture, one script | — | agent |
 | 3 | SP-HEAD-CONFIG-SKEW-IS-NAMED | F9: an unknown key in the head's `repoach.toml` is a traceback | ~40 + 120 lines | — | agent |
-| 4 | SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR | F8 (R3): the release pull request's `CI` is skipped for the bot actor | ~12 lines of YAML + 80 lines of test | SP-CI-JOBS-NO-OP-WHEN-NOT-AFFECTED (same file, lands after #310) | hand (`ci.yml` is on no bot's path) |
+| 4 | SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR | F8 (R3): the release pull request's `CI` is held for approval, then skipped, for the bot actor; 0.3: the head is pushed by a member-class identity (an App, or the owner's token), chosen by a live oracle, admitted by the clause on the same-repo `develop` → `main` pull request; the approval policy stays strictest | ~30 lines of YAML (clause + the merge token in two merge steps, minted for the App) + 120 lines of test; one secret, one or two variables (owner setup; child 4, D8) | SP-CI-JOBS-NO-OP-WHEN-NOT-AFFECTED (same file, lands after #310) | hand (`ci.yml` is on no bot's path) |
 
 - G2 (no traceback): over the first twenty `merge-on-ci.yml` runs after 3 lands, no run concludes `failure` with a Python traceback in "Run the merge gate at head"; every non-merge ends in exit 5 with a `SKIP_*` outcome in the attempts comment.
 - G3 (named on the pull request): every skew refusal is one line of the merge attempts comment carrying the reader version, the writer version or head, and the value refused.
@@ -232,9 +255,9 @@ flowchart LR
 ## Success conditions
 
 - C1 (external oracle: the forge): over the first twenty `merge-on-ci.yml` runs after 3 lands, `gh run list --workflow "Merge on CI (event-driven gate)" --json conclusion,databaseId` shows no `failure` whose `--log-failed` holds `Traceback`; the count and the run ids are written beside this line.
-- C2 (external oracle: `repoach review merge-attempts <n>`): the first pull request held by a skew after 2 lands shows one `SKIP_LEDGER_SKEW` or `SKIP_CONFIG_SKEW` attempt naming the value, the writer version and the reader version; the pull request merges after the release without an admin merge (`gh pr view <n> --json mergedBy` is `app/github-actions` or the owner through `gh pr merge`, never "admin").
+- C2 (external oracle: `repoach review merge-attempts <n>`): the first pull request held by a skew after 2 lands shows one `SKIP_LEDGER_SKEW` or `SKIP_CONFIG_SKEW` attempt naming the value, the writer version and the reader version; the pull request merges after the release without an admin merge (`gh pr view <n> --json mergedBy` is, once 4 has landed, the identity configured in `REPOACH_MERGE_ACTOR` (decision h: the `repoach-merge` App, shown as `app/repoach-merge`, or the owner's login under the owner's token), and `app/github-actions` for a merge made before 4 lands; or the owner through `gh pr merge`. Under the owner's token `mergedBy` reads the same for a lane merge and a manual one (child 4, D8), so the verifier also writes the id of the `merge-on-ci.yml` run that merged it, or that the owner merged by hand; never "admin").
 - C3 (external oracle: `gh api .../commits/<sha>/check-runs` and `repoach review gate <n>`): on a head whose `CI` run concluded `skipped` (a bot-actored push before 4 lands, or the fixture head `79b9321` replayed), the gate prints `required_check_failed: … =SKIPPED`, never `CI green at head`.
-- C4 (external oracle: `gh run list --commit <release head>`): the first release pull request after 4 lands has a `CI` run with conclusion `success` created by the `pull_request` event on its bot-merged head, with no close/reopen in `gh pr view --json timelineItems` (or the issue events) of that pull request.
+- C4 (external oracle: `gh run list --commit <release head>`): the first release pull request after 4 lands has a `CI` run with conclusion `success` created by the `pull_request` event on its head pushed by the configured member-class identity, with no close/reopen in `gh pr view --json timelineItems` (or the issue events) of that pull request.
 
 ## Open Questions
 
@@ -246,7 +269,7 @@ flowchart LR
 | O1 | `main`'s code in `merge-on-ci.yml` with the skew as a tested contract, or `develop`'s code there | as recommended: `main`'s code, the contract |
 | O2 | An unknown head `repoach.toml` key refused by name, or ignored with a named line | as recommended: refused by name |
 | O3 | One `LEDGER_FORMAT` integer, or one per table | as recommended: one integer |
-| O4 | Admit `github-actions[bot]` by an `if` clause for the same-repo `develop` → `main` pull request only, or keep the close/reopen procedure | as recommended: the `if` clause |
+| O4 | Admit the merge identity by an `if` clause for the same-repo `develop` → `main` pull request only, or keep the close/reopen procedure | as recommended: the `if` clause; amended the same day (decision h): the identity is member-class (App, else the owner's token), not `github-actions[bot]`, and the approval policy is kept; the head is pushed by a configured member-class identity; when that identity is outside `REPOACH_ALLOWED_ACTORS` the runs of a pull request into `develop` are skipped, when it is the owner's token they run; in both cases no run is `action_required` |
 | O5 | `scripts/skew_replay.sh` as a manual step of `docs/releasing.md`, or a `repoach release gate` report line | as recommended: the manual step |
 
 The questions as they were asked, kept for the record:

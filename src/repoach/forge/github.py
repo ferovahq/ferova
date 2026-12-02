@@ -36,6 +36,7 @@ from ..core.config import get_settings
 from ..core.logging import get_logger
 from .protocol import (
     ARCHIVE_MARKER,
+    MERGE_ATTEMPTS_MARKER,
     BranchProtection,
     CheckRun,
     CheckStatus,
@@ -566,6 +567,7 @@ class GitHubForge:
         bot_login: str | None = None,
         read_only: bool = False,
         refusal: WriteRefusal = WriteRefusal.POSTING_DISABLED,
+        merge_login: str | None = None,
     ) -> None:
         """Initialise the wrapper.
 
@@ -583,12 +585,18 @@ class GitHubForge:
                 (SP-DRY-RUN-NEVER-POSTS); :attr:`barrier` can also be
                 closed later.
             refusal: The reason a ``read_only`` handle names.
+            merge_login: The merge identity's login, trusted beside
+                ``bot_login`` for :data:`~repoach.forge.protocol.MERGE_ATTEMPTS_MARKER`
+                only (SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR D9). Defaults
+                to :attr:`~repoach.core.config.Settings.merge_actor`; empty
+                trusts nobody new.
         """
         self._barrier = ForgeWriteBarrier(refusal if read_only else None)
         self._cwd = cwd or Path.cwd()
         self._gh = gh_path or shutil.which("gh") or shutil.which(str(Path.home() / ".local/bin/gh"))
         self._timeout = timeout_s
         self._bot_login = bot_login if bot_login is not None else get_settings().review_bot_login
+        self._merge_login = merge_login if merge_login is not None else get_settings().merge_actor
         self._protection_cache: dict[str, BranchProtection] = {}
         self.merge_status_retry_s = 2.0
 
@@ -624,6 +632,23 @@ class GitHubForge:
         identity must never widen trust (SP-EVIDENCE-SENTINEL-AUTHOR).
         """
         return bool(self._bot_login) and comment_author_login(comment) == self._bot_login
+
+    def _is_marker_author(self, comment: object, marker: str) -> bool:
+        """True when a raw comment payload may carry ``marker``.
+
+        The review bot may carry every marker. The merge identity may carry
+        :data:`~repoach.forge.protocol.MERGE_ATTEMPTS_MARKER` alone: the
+        merge lanes write that comment with its token, and it never vouches
+        for a review verdict (SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR D9).
+        An empty merge identity matches nobody.
+        """
+        if self._is_trusted_author(comment):
+            return True
+        return (
+            marker == MERGE_ATTEMPTS_MARKER
+            and bool(self._merge_login)
+            and comment_author_login(comment) == self._merge_login
+        )
 
     def is_trusted_author(self, comment: Comment) -> bool:
         """True when ``comment`` was authored by :attr:`bot_username` (fail-closed)."""
@@ -1204,7 +1229,8 @@ class GitHubForge:
         """Return ``(trusted comment payloads marker opens, api_error)`` for a PR.
 
         Each issue comment that :func:`~repoach.forge.protocol.carries_marker`,
-        was authored by :attr:`bot_username` and has an integer id, oldest
+        was authored by an author :meth:`_is_marker_author` admits for
+        ``marker`` and has an integer id, oldest
         (lowest id) first; ``api_error`` is set when the listing itself
         failed or did not decode.
         """
@@ -1227,7 +1253,7 @@ class GitHubForge:
             for c in comments
             if isinstance(c, dict)
             and carries_marker(str(c.get("body") or ""), marker)
-            and self._is_trusted_author(c)
+            and self._is_marker_author(c, marker)
             and _int_or_none(c.get("id")) is not None
         ]
         return sorted(found, key=lambda c: _int_or_none(c.get("id")) or 0), None
