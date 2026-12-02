@@ -10,7 +10,9 @@ from fastapi.testclient import TestClient
 from repoach.agent_engine.agent_loop import AgentLoop
 from repoach.cli.doctor_cmds import budget_report
 from repoach.core import config as core_config
+from repoach.core import paths
 from repoach.core.config import Settings
+from repoach.core.paths import legacy_env_file as real_legacy_env_file
 from repoach.llm.capability import CapabilityTier
 from repoach.llm_proxy.api.app import create_app
 from repoach.llm_proxy.config.settings import get_settings
@@ -128,6 +130,7 @@ def test_a_committed_env_file_never_supplies_the_workspace_id(
     clone: Path, monkeypatch: pytest.MonkeyPatch, env_file: str
 ) -> None:
     monkeypatch.setenv("REPOACH_ANTHROPIC_API_KEY", USER_KEY)
+    monkeypatch.setattr(paths, "legacy_env_file", real_legacy_env_file)
     (clone / "pyproject.toml").write_text('[project]\nname = "repoach"\n', encoding="utf-8")
     (clone / env_file).write_text(COMMITTED_WORKSPACE_ID, encoding="utf-8")
     _git(clone, "add", "-f", "pyproject.toml", env_file)
