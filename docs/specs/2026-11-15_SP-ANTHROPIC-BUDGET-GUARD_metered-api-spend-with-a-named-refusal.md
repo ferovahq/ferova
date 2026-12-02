@@ -433,7 +433,7 @@ class GatewayError(Exception):
 # src/repoach/providers/direct.py (changed): reserve() before every anthropic call with request_prompt_tokens()
 # and request_max_tokens(); record_spend() after; on a failure, record_upper_bound() when
 # failed_call_is_billed(error.status, output_cap_exceeded=...) (D11); release() on every exit
-# src/repoach/providers/select.py (changed): calls key_kind() and require_usable_key(); sends the workspace header
+# src/repoach/providers/select.py (changed): calls require_usable_key(), which classifies the key with key_kind(); sends the workspace header
 # src/repoach/cli/budget_cmds.py: `repoach budget [--json]`
 ```
 
@@ -517,16 +517,22 @@ estimated call by call, each admitted, each recorded from the real
 | `tests/unit/test_budget_window.py::test_budget_cmd_prints_no_recent_calls` | D7: an empty table prints `recent: no metered call recorded` and no `recent: last` | remove `budget_cmds.py:76-78` |
 | `tests/unit/test_chain_status.py::test_chain_status_prints_budget_line_when_health_reports_it` | D7: a `/health` `budget.line` is printed as `  budget:  <line>` right after `  proxy: reachable` | remove `chain_status.py:161-163` |
 | `tests/unit/test_chain_status.py::test_chain_status_ignores_a_non_dict_budget` | D7: a string, a list, `{}` or `{"line": ""}` as `budget` prints no `budget:` line and the breaker lines still render | remove the `isinstance` check |
-| `tests/unit/test_budget_gate_dispatch.py::test_each_refusal_under_refuse_reaches_the_client_as_its_named_error` | under `on_exhausted=refuse`, `budget_exhausted`, `unpriced_model` and `budget_ledger_unwritable` reach `ProxyGatewayClient` through the real gateway app as `REFUSAL_ERRORS[code]`, and neither fake upstream receives a request | drop a code from `BUDGET_ERROR_CODES` (`agent_dispatcher.py:72-74`) or from `REFUSAL_ERRORS` (`budget.py:281-285`) |
+| `tests/unit/test_budget_gate_dispatch.py::test_each_refusal_under_refuse_reaches_the_client_as_its_named_error` | parametrised over `REFUSAL_ERRORS`: under `on_exhausted=refuse`, every code (`budget_exhausted`, `unpriced_model`, `budget_ledger_unwritable`) reaches `ProxyGatewayClient` through the real gateway app as `REFUSAL_ERRORS[code]`, and neither fake upstream receives a request | drop a code from `BUDGET_ERROR_CODES` (`agent_dispatcher.py:72-74`) or from `REFUSAL_ERRORS` (`budget.py:281-285`), or add a key to `REFUSAL_ERRORS` alone |
 | `tests/unit/test_capability_gateway_dispatcher.py::test_metering_events_sum_their_costs_and_a_costless_event_keeps_the_sum` | D7: `aggregate_sse_stream` sums the `cost_usd` of its metering events; a costless event, first or last, keeps the sum, and a refusal it carries is kept | merge a `None` value over an earlier cost, or keep the last cost alone (`agent_dispatcher.py:354-360`) |
-| `tests/unit/test_ci_review.py::TestInProcessProviders::test_a_metered_job_with_an_invalid_budget_value_names_the_variable` | D10: an invalid `REPOACH_BUDGET_USD`, `_SINCE` or `_WARN_RATIO` ends the job `config_error` before anything starts, the reason naming the variable, the validator's sentence and the unset message, in both metered modes | return the unset message alone (`advisory.py:732`) |
-| `tests/unit/test_project_config.py::test_resolve_budget_section_names_the_origin_of_an_invalid_value` | D4: an invalid environment value is refused prefixed by its variable; an invalid `repoach.toml` value is refused earlier by `load_project_config` as `key 'budget.<key>'` | name every value `[budget].<key>` (`config.py:541`) |
+| `tests/unit/test_ci_review.py::TestInProcessProviders::test_a_metered_job_with_an_invalid_budget_value_names_the_variable` | D10: an invalid `REPOACH_BUDGET_USD`, `_SINCE` or `_WARN_RATIO` ends the job `config_error` before anything starts, the reason naming the variable, the validator's sentence and the unset message, in both metered modes | return the unset message alone (`advisory.py:736`) |
+| `tests/unit/test_project_config.py::test_resolve_budget_section_names_the_origin_of_an_invalid_value` | D4: an invalid environment value is refused prefixed by its variable; an invalid `repoach.toml` value is refused earlier by `load_project_config` as `key 'budget.<key>'` | name every value `[budget].<key>` (`config.py:548`) |
 | `tests/unit/test_ci_review.py::TestInProcessProviders::test_budget_vars_carry_every_resolver_variable` | D4/D10: `BUDGET_VARS` holds every name of `BUDGET_ENV_NAMES`, the workspace id and the ledger path | drop `REPOACH_BUDGET_WARN_RATIO` from a hand-written `BUDGET_VARS` |
 | `tests/unit/test_budget_gate_dispatch.py::test_health_carries_the_budget_line_and_its_figures` | G5/D7: an authenticated `/health` carries `budget` with the line, `on_exhausted` and the six figures | delete the `budget` key (`routes.py:257`) |
 | `tests/unit/test_budget_gate_dispatch.py::test_health_budget_is_unavailable_when_the_configuration_or_the_ledger_cannot_be_read` | D7: a conflicting period or a spend table that is not a database gives `{"line": "unavailable (<error type>)"}` and `/health` stays 200 | re-raise at `routes.py:267`, or catch `ProviderConfigError` alone (`:266`) |
 | `tests/unit/test_budget_window.py::test_doctor_names_the_setting_of_a_zero_budget` | G7: with no budget set `doctor` prints the `budget=0 USD` line naming `REPOACH_BUDGET_USD` and `[budget].usd` | never take the zero branch (`doctor_cmds.py:298`) |
 | `tests/unit/test_budget_window.py::test_doctor_reports_an_unreadable_budget_configuration_as_a_problem` | D7: a refused configuration prints `budget=unreadable (ProviderConfigError)` and adds the sentence to the problems | drop the problem (`doctor_cmds.py:296`) |
 | `tests/unit/test_anthropic_key_kind.py::test_a_committed_env_file_never_supplies_the_workspace_id` | D6: a tracked `.repoach.env` or `.env` holding the workspace id leaves a user-level key refused | `is_tracked` always False (`core/paths.py:471`): the `.env` case; `.repoach.env` is also held by `PROJECT_ENV_ALLOWED` |
+| `tests/unit/test_ci_review.py::test_metered_budget_problem_returns_none_for_unmetered_modes` | D10: every mode outside `METERED_MODES` returns None, with no budget and with `REPOACH_BUDGET_USD=-1`; the same environment is refused for `direct` and `anthropic` | remove the mode check (`advisory.py:731-732`) |
+| `tests/unit/test_ci_review.py::test_metered_budget_problem_reads_a_blank_budget_as_unset` | D4/D10: `""` and `"   "` return exactly `BUDGET_UNSET_MESSAGE` in both metered modes | treat a blank value as set (`config.py:540`) |
+| `tests/unit/test_ci_review.py::test_metered_budget_problem_names_a_negative_budget` | D10: `-1` returns the variable, the validator's sentence, then the unset sentence | return the unset sentence alone (`advisory.py:736`) |
+| `tests/unit/test_ci_review.py::TestInProcessProviders::test_ci_variables_name_each_budget_variable_once` | D4: `CI_VARIABLES` names each variable once and holds every `BUDGET_VARS` name | skip `BUDGET_VARS[1:]` with the `usd` row moved last in `BUDGET_ENV_NAMES` |
+| `tests/unit/test_project_config.py::test_resolve_budget_period_honours_an_explicit_period` | D9: `period=since` with a first day is `since`, `period=monthly` without one is `monthly` | the explicit branch returns the other period (`config.py:409-410`) |
+| `tests/unit/test_project_config.py::test_resolve_budget_period_explicit_wins_and_conflict_raises` | D9: both explicit periods, both defaults (`since` with a first day, `monthly` without), and both refused pairs raise `ValueError` | delete the raise (`config.py:407-408`), or swap the default (`:411`) |
 
 ## Success conditions
 
@@ -544,6 +550,15 @@ estimated call by call, each admitted, each recorded from the real
 - Adds dependency: SP-ANTHROPIC-BUDGET-GUARD -> SP-REVIEW-TRANSPORT-ERROR-VERDICT (a refused model is `ERROR`)
 - Adds dependency: SP-ANTHROPIC-BUDGET-GUARD -> SP-PROXY-STATE-PERSIST (the table lives in the gateway's state database)
 - New table `anthropic_spend`; `budget.py` imports `prices.py` and `core.config` only; no cycle.
+
+### Settled in review (PR #339)
+
+- `key_kind` and `require_usable_key` live in `providers/budget.py`; `select.py` imports `require_usable_key` only (and `WORKSPACE_ID_VAR` from `core/anthropic_keys.py`).
+- The refusal classes and `REFUSAL_ERRORS` live in `providers/budget.py`; `agent_engine/adapters.py` imports the mapping.
+- `get_proxy_service` is the composition root; `/health` builds the budget object in `routes.py`, like `credits`.
+- The registry reads the workspace id with `configured_env_value`, not through `Settings`.
+- The spend table lives in `breaker_probe_seed_db`; `REPOACH_BUDGET_DB_PATH` moves it.
+- Deferred: #344 (`METERING_EVENT`, refusal code names), #345 (walk accumulator), #346 (reserved events, `Decimal` parse).
 
 ## Diagram
 ```mermaid
