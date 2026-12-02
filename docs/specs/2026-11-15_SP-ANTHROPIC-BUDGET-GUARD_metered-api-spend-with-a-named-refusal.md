@@ -1,7 +1,7 @@
 ---
 id: SP-ANTHROPIC-BUDGET-GUARD
 title: Every metered Anthropic call is priced, summed against a configured budget, and refused by name when the budget is reached
-version: 0.11
+version: 0.12
 status: approved
 author: agent
 created: 2026-11-15
@@ -21,6 +21,17 @@ constraints:
 ---
 
 # Every metered Anthropic call is priced, summed against a budget, and refused by name when the budget is reached
+
+## Amendment (0.12, 2026-12-02): a boot error is scrubbed and stays in the log
+
+Review of PR #348: D12 logged the factory message raw and joined it into
+the client-facing `chain_exhausted` body, so a factory message quoting a
+configuration value (a credentialed base URL, a token) would reach the
+logs and any API-key holder, and the body told a client which provider
+credential the gateway lacks. D12 now passes the message through the
+existing scrubber (`core/redaction.py:redact_error`) before any log, and
+the client body carries `<ref> skipped: provider_unbootable` only. D12,
+the edge cases, the Tests table and AC11 carry it.
 
 ## Amendment (0.11, 2026-12-02): a provider that cannot boot is skipped, never fatal
 
@@ -334,14 +345,16 @@ configured in USD.
   gateway-wide failure. The gateway's provider getter raises that error
   as is (no HTTP 503); the chain walk skips the candidate with reason
   `provider_unbootable`, logs `proxy_chain_skip_unbootable` with the
-  candidate and the error's message, trips the candidate's breaker ref
+  candidate and the error's message passed through the secret scrubber
+  `core/redaction.py:redact_error` (0.12), trips the candidate's breaker ref
   under `provider_unbootable` (so `/health` `breaker` and `chain-status`
   name it), and dispatches the next ref. The response headers of D7
   leave an unbootable candidate out of their preview instead of the
   whole chain's. Only when no ref of the chain can serve does the
   request fail: the terminal `chain_exhausted` error names every skipped
-  cause, `<ref> skipped: provider_unbootable: <message>`. `repoach
-  doctor` still names a misconfigured provider, as a warning.
+  ref and the reason code only, `<ref> skipped: provider_unbootable`
+  (0.12); the message stays in the scrubbed log. `repoach doctor` still
+  names a misconfigured provider, as a warning.
 
 ## End state
 
@@ -483,7 +496,7 @@ class GatewayError(Exception):
 # failed_call_is_billed(error.status, output_cap_exceeded=...) (D11); release() on every exit
 # src/repoach/providers/select.py (changed): sends the workspace header when the id is set (0.11: no require_usable_key refusal)
 # src/repoach/llm_proxy/api/dependencies.py (changed, 0.11): the provider getter raises a boot ProviderError as is, no HTTP 503
-# src/repoach/llm_proxy/api/services.py (changed, 0.11): _walk_chain skips a candidate whose getter raises ProviderError (D12)
+# src/repoach/llm_proxy/api/services.py (changed, 0.11): _walk_chain skips a candidate whose getter raises ProviderError (D12), through _boot_or_skip (0.12, scrubbed by core/redaction.py:redact_error)
 # src/repoach/cli/doctor_cmds.py (changed, 0.11): budget_report(root, settings) -> (lines, problems, warnings)
 # src/repoach/cli/budget_cmds.py: `repoach budget [--json]`
 ```
@@ -510,7 +523,7 @@ estimated call by call, each admitted, each recorded from the real
 - `monthly`: a call admitted before 00:00 UTC on the 1st and recorded after it is judged against the old month and counted in the new one: the UTC day at record time decides the row's `day`.
 - `monthly`: held estimates (admitted, not yet recorded) are not windowed, so a reservation made before the rollover still holds budget after it until it is released; the guard then refuses more, never less.
 - the key is `sk-ant-usr…` and the workspace id is set → header sent, no refusal; unset (0.11) → the key is sent without the header, no refusal, `doctor` warns with `USER_KEY_WARNING` and exits as it would without it.
-- (0.11, D12) a provider of the chain fails to boot (no credential, a refused key) → that candidate is skipped as `provider_unbootable` with its message, its breaker ref is tripped under that reason, and the next ref serves the request; every ref unbootable → the request ends `chain_exhausted` naming each `<ref> skipped: provider_unbootable: <message>`.
+- (0.11, D12) a provider of the chain fails to boot (no credential, a refused key) → that candidate is skipped as `provider_unbootable` with its message, its breaker ref is tripped under that reason, and the next ref serves the request; every ref unbootable → the request ends `chain_exhausted` naming each `<ref> skipped: provider_unbootable` (0.12: no message in the body; the message is logged scrubbed).
 
 ### Failure scenarios
 - the spend table is unwritable → the call is refused (`budget_ledger_unwritable`): a guard that cannot count does not admit.
@@ -580,7 +593,8 @@ estimated call by call, each admitted, each recorded from the real
 | `tests/unit/test_budget_window.py::test_doctor_reports_an_unreadable_budget_configuration_as_a_problem` | D7: a refused configuration prints `budget=unreadable (ProviderConfigError)` and adds the sentence to the problems | drop the problem (`doctor_cmds.py:296`) |
 | `tests/unit/test_anthropic_key_kind.py::test_a_committed_env_file_never_supplies_the_workspace_id` | D6 (0.11): a tracked `.repoach.env` or `.env` holding the workspace id is never sent: the call to the fake upstream carries no `anthropic-workspace-id` | `is_tracked` always False (`core/paths.py:471`): the `.env` case; `.repoach.env` is also held by `PROJECT_ENV_ALLOWED` |
 | `tests/unit/test_budget_gate_dispatch.py::test_an_unbootable_provider_is_skipped_by_name_and_the_next_hop_serves` | 0.11, D12: through the real gateway app and the real `ProviderRegistry`, a chain `anthropic/claude-opus-5-5` (no credential, so its factory raises) then a fake `claude_code/opus`: `/v1/agent` answers 200 with the tail's text, one `proxy_chain_skip_unbootable` event names the candidate and the missing variable, `/health` `breaker` carries the ref under `provider_unbootable`, no key character in any event | convert the boot error into an HTTP 503 (`dependencies.py`), or call the getter unguarded in the walk |
-| `tests/unit/test_budget_gate_dispatch.py::test_a_chain_with_no_bootable_provider_fails_naming_every_skipped_cause` | 0.11, D12: a chain of two unbootable refs (`anthropic`, `open_router`, no credentials) ends `stop_reason == "error"` with `chain_exhausted`, the message naming both refs and both missing variables | name only the last error |
+| `tests/unit/test_budget_gate_dispatch.py::test_a_chain_with_no_bootable_provider_fails_naming_every_skipped_cause` | 0.11, D12: a chain of two unbootable refs (`anthropic`, `open_router`, no credentials) ends `stop_reason == "error"` with `chain_exhausted`, the message naming both refs with `provider_unbootable` and no variable name (0.12), each `proxy_chain_skip_unbootable` event naming its missing variable | name only the last error, or put the factory message in the body |
+| `tests/unit/test_budget_gate_dispatch.py::test_an_unbootable_provider_message_is_scrubbed_from_the_log_and_kept_out_of_the_body` | 0.12, D12: a registry whose `anthropic` boot error quotes a credentialed URL and a `ghp_` token; neither secret appears in any log event nor in the response, the `proxy_chain_skip_unbootable` event carries the message as `redact_error` leaves it, the `chain_exhausted` body is `<ref> skipped: provider_unbootable` | log `exc.message` raw, or join it into the body |
 | `tests/unit/test_ci_review.py::test_metered_budget_problem_returns_none_for_unmetered_modes` | D10: every mode outside `METERED_MODES` returns None, with no budget and with `REPOACH_BUDGET_USD=-1`; the same environment is refused for `direct` and `anthropic` | remove the mode check (`advisory.py:731-732`) |
 | `tests/unit/test_ci_review.py::test_metered_budget_problem_reads_a_blank_budget_as_unset` | D4/D10: `""` and `"   "` return exactly `BUDGET_UNSET_MESSAGE` in both metered modes | treat a blank value as set (`config.py:540`) |
 | `tests/unit/test_ci_review.py::test_metered_budget_problem_names_a_negative_budget` | D10: `-1` returns the variable, the validator's sentence, then the unset sentence | return the unset sentence alone (`advisory.py:736`) |
@@ -639,7 +653,7 @@ flowchart TD
 - [ ] AC8 (0.8): `pytest -q tests/unit/test_budget_gate_dispatch.py::test_a_turn_with_a_billed_failover_and_a_refused_hop_sums_the_cost_and_keeps_the_latest_budget tests/unit/test_budget_guard.py::test_direct_failed_call_billing_by_status tests/unit/test_budget_guard.py::test_a_direct_call_that_fails_after_it_was_sent_is_recorded_at_its_upper_bound tests/unit/test_budget_guard.py::test_a_direct_call_the_upstream_refused_is_not_recorded "tests/unit/test_ci_review.py::TestInProcessProviders::test_gateway_env_forwards_budget_vars_and_env_only"` → green. These characterise shipped behaviour: each is red under the mutation its Tests row names.
 - [ ] AC9 (0.9): `pytest -q tests/unit/test_budget_guard.py::test_request_prompt_tokens_counts_system_messages_and_tools tests/unit/test_budget_guard.py::test_request_max_tokens_falls_back_to_the_default tests/unit/test_budget_guard.py::test_estimator_name_states_the_shipped_rule tests/unit/test_budget_guard.py::test_the_estimator_rule_has_one_home tests/unit/test_budget_guard.py::test_record_upper_bound_takes_the_reported_counts_over_the_bound tests/unit/test_budget_guard.py::test_failed_call_is_billed_by_status tests/unit/test_budget_guard.py::test_direct_failed_call_billing_by_status tests/unit/test_budget_gate_dispatch.py::test_upstream_4xx_releases_hold_but_5xx_and_output_cap_record_upper_bound tests/unit/test_budget_gate_dispatch.py::test_a_refused_status_from_the_real_transport_books_nothing tests/unit/test_budget_gate_dispatch.py::test_a_refused_budget_retry_books_only_the_first_call tests/unit/test_budget_gate_dispatch.py::test_the_budget_retry_reuses_the_provider_the_walk_resolved` → green. Today (`1081cd2`): the in-band 400 case of the walk books an upper-bound row and the 402 case of the direct route books one too; `grep -rn "/ 3.2" src/repoach --include=*.py` also finds `llm_proxy/routing/budget_gate.py`.
 - [ ] AC10 (0.10): `pytest -q tests/integration/test_budget_exhausted_names_the_refusal.py tests/unit/test_budget_window.py::test_budget_cmd_exits_2_on_unreadable_config tests/unit/test_budget_window.py::test_budget_cmd_prints_no_recent_calls tests/unit/test_chain_status.py::test_chain_status_prints_budget_line_when_health_reports_it tests/unit/test_chain_status.py::test_chain_status_ignores_a_non_dict_budget tests/unit/test_budget_gate_dispatch.py::test_each_refusal_under_refuse_reaches_the_client_as_its_named_error` → green, every test of the integration file under both schedules (`in_flight`, `one_at_a_time`). Today (`c8b2d85`): CI on Python 3.11 failed `test_review_pr_dry_run_counts_the_metered_calls_and_the_tail` at metered 4, tail 0, which the `in_flight` schedule makes deterministic under the old numbers.
-- [ ] AC11 (0.11): `pytest -q tests/unit/test_budget_gate_dispatch.py::test_an_unbootable_provider_is_skipped_by_name_and_the_next_hop_serves tests/unit/test_budget_gate_dispatch.py::test_a_chain_with_no_bootable_provider_fails_naming_every_skipped_cause tests/unit/test_anthropic_key_kind.py` → green. Today (`40a69fe`): the first answers 503 (`ANTHROPIC_API_KEY is not set`) with the tail never called, and `test_user_level_key_without_workspace_id_is_sent_without_the_header_and_doctor_warns` fails on the `ProviderConfigError` of the direct route.
+- [ ] AC11 (0.11): `pytest -q tests/unit/test_budget_gate_dispatch.py::test_an_unbootable_provider_is_skipped_by_name_and_the_next_hop_serves tests/unit/test_budget_gate_dispatch.py::test_a_chain_with_no_bootable_provider_fails_naming_every_skipped_cause tests/unit/test_budget_gate_dispatch.py::test_an_unbootable_provider_message_is_scrubbed_from_the_log_and_kept_out_of_the_body tests/unit/test_anthropic_key_kind.py` → green (the third selector, 0.12). Today (`40a69fe`): the first answers 503 (`ANTHROPIC_API_KEY is not set`) with the tail never called, and `test_user_level_key_without_workspace_id_is_sent_without_the_header_and_doctor_warns` fails on the `ProviderConfigError` of the direct route.
 
 ## Open Questions
 - None. Decided by the owner on 2026-11-15:
