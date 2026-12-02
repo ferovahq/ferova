@@ -47,6 +47,7 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict
 
+from ..core.anthropic_keys import WORKSPACE_ID_VAR
 from ..core.config import configured_env_value, get_settings, require_gateway_credentials
 from ..core.logging import get_logger
 from ..core.paths import project_root
@@ -64,7 +65,7 @@ from ..llm_proxy.providers.defaults import (
 )
 from ..project.config import ProviderSection
 from ..project.resolve import ConfigSource, resolve_project_config
-from .budget import WORKSPACE_ID_VAR, key_kind, require_usable_key
+from .budget import require_usable_key
 from .direct import DirectProvider, MeteredChatTransport
 from .errors import NoProviderConfiguredError, ProviderConfigError
 
@@ -751,7 +752,6 @@ __all__ = [
     "credential_names",
     "credential_required",
     "first_credential",
-    "key_kind",
     "openai_compatible_base_url",
     "provider_credential_names",
     "provider_needs_key",
