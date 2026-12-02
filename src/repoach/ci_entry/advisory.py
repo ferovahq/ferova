@@ -718,6 +718,10 @@ def metered_budget_problem(plan: CiReviewPlan, env: Mapping[str, str]) -> str | 
     the guard itself uses, with no section: the preflight and the guard
     cannot drift.
 
+    Args:
+        plan: The planned review; only its ``provider_mode`` is read.
+        env: The job's environment, the only source of the budget (D10).
+
     Returns:
         :data:`BUDGET_UNSET_MESSAGE` (or the invalid value named), the
         window refusal of :func:`~repoach.project.config.budget_period_problem`,
