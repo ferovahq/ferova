@@ -1,11 +1,11 @@
 ---
 id: SP-ANTHROPIC-BUDGET-GUARD
 title: Every metered Anthropic call is priced, summed against a configured budget, and refused by name when the budget is reached
-version: 0.10
+version: 0.11
 status: approved
 author: agent
 created: 2026-11-15
-updated: 2026-12-01
+updated: 2026-12-02
 
 owns:
   code: [src/repoach/providers/budget.py, src/repoach/llm_proxy/routing/budget_gate.py, src/repoach/cli/budget_cmds.py, tests/unit/test_budget_guard.py, tests/unit/test_budget_window.py, tests/unit/test_budget_gate_dispatch.py, tests/unit/test_prices_current_models.py, tests/unit/test_anthropic_key_kind.py, tests/integration/test_budget_exhausted_names_the_refusal.py]
@@ -21,6 +21,29 @@ constraints:
 ---
 
 # Every metered Anthropic call is priced, summed against a budget, and refused by name when the budget is reached
+
+## Amendment (0.11, 2026-12-02): a provider that cannot boot is skipped, never fatal
+
+CI review job of PR #347 (2026-12-02): every `POST /v1/agent` answered
+503 `anthropic key is user-level: set REPOACH_ANTHROPIC_WORKSPACE_ID or
+use a workspace key` (36 times) and the whole review failed, although
+every chain lists `claude_code/*`, `nvidia_nim/*` and `open_router/*`
+after `anthropic/*`. The gateway's provider getter turned the boot
+refusal of D6 into an HTTP 503 (`llm_proxy/api/dependencies.py:60-63`),
+and the response headers of D7 build every provider of the chain before
+the walk (`llm_proxy/api/services.py:346-357`), so one provider that
+could not boot took the request down before any hop was tried (F11).
+The premise of D6 is also gone: on 2026-12-02 a fresh `sk-ant-usr…` key
+sent without `anthropic-workspace-id` passed authentication on `POST
+/v1/messages` (F12). Orchestrator decision 2026-12-02 (repoach is for
+end users): one misconfigured provider never takes down a chain that
+has other providers. D6 no longer refuses a user-level key without a
+workspace id: the key is sent without the header and `repoach doctor`
+warns. D12 adds the rule for any provider that fails to boot: it is
+skipped in the chain with a named reason and the next ref serves; the
+request fails only when no ref can serve, naming every skipped cause.
+G6, the edge cases, the Interface, the Tests table, C3, AC2 and AC11
+carry it. F2 stays as history.
 
 ## Amendment (0.10, 2026-12-01): the overshoot is bounded by the calls in flight
 
@@ -146,6 +169,8 @@ gateway `.env` and on the usage ledgers of the owner's machine.
 | F8 | The direct `anthropic` provider sets no `cache_control` (`grep -rn cache_control src/repoach/providers` → 0): on the API every prompt token is billed as uncached input until SP-REVIEW-DELTA-FIRST G5 lands | `src/repoach/providers/direct.py` |
 | F9 | The gateway already skips a candidate before dispatch for a named reason (`rate_limited`, SP-FAILOVER-SKIPS-BLOCKED-PROVIDER) and reports a provider-scoped account fault (`provider_402`, SP-BREAKER-PROVIDER-SCOPE); a credits floor exists for OpenRouter only and is displayed, not enforced | `src/repoach/llm_proxy/routing/breaker.py:52-75`; `src/repoach/health/credits.py` |
 | F10 | A review whose model cannot be reached is `ERROR`, never `APPROVE` | SP-REVIEW-TRANSPORT-ERROR-VERDICT |
+| F11 (0.11) | CI review job of PR #347: 36 `POST /v1/agent` → 503 with the D6 sentence, the review failed with `claude_code/*` and the other providers untried. Path: `_create_anthropic` raises `AuthenticationError` (`llm_proxy/providers/registry.py:110-111`), the getter converts it to `HTTPException(503)` (`llm_proxy/api/dependencies.py:60-63`), `_guard_headers` catches `ProviderError` only (`llm_proxy/api/services.py:346-357`) and `create_message` re-raises (`:481-482`); the walk also calls the getter unguarded (`:916`) | CI job log of PR #347, 2026-12-02 |
+| F12 (0.11) | 2026-12-02, orchestrator: a fresh `sk-ant-usr…` key sent with no `anthropic-workspace-id` header passed authentication on `POST /v1/messages`; the API answered 400 `credit balance is too low`, not a workspace error. F2 no longer holds for every user-level key | orchestrator, 2026-12-02 |
 
 Cost of one review at F6 prices and F7 size, every prompt token uncached (F8):
 
@@ -230,14 +255,21 @@ configured in USD.
   metered model with no row is refused before dispatch with
   `unpriced_model`, since a guard cannot sum what it cannot price (F5
   makes this the state of every current model today).
-- D6. Key kind. A key beginning with `sk-ant-usr` is a user-level key
-  (F2) and needs `anthropic-workspace-id`. When
+- D6 (amended 0.11, orchestrator decision 2026-12-02). Key kind. A key
+  beginning with `sk-ant-usr` is a user-level key. When
   `REPOACH_ANTHROPIC_WORKSPACE_ID` is set, every direct and gateway
-  call carries the header; when it is not, the gateway refuses to boot
-  the `anthropic` provider and `repoach doctor` prints
-  `anthropic key is user-level: set REPOACH_ANTHROPIC_WORKSPACE_ID or use
-  a workspace key`. No key value, prefix included, ever reaches a log or
-  an error (the kind is named, the characters are not).
+  call carries `anthropic-workspace-id`; when it is not, the key is no
+  longer refused: the gateway boots the `anthropic` provider and the
+  direct route builds its transport, and every call is sent without the
+  header, since a user-level key without it passed authentication on
+  2026-12-02 (F12). `repoach doctor` warns on stderr, without failing,
+  with `USER_KEY_WARNING`: `anthropic key is user-level and
+  REPOACH_ANTHROPIC_WORKSPACE_ID is unset: it is sent without the
+  anthropic-workspace-id header (accepted by the API on 2026-12-02); set
+  the id if the API asks for it`. If the API does ask for it, the
+  failure scenario below names the setting. No key value, prefix
+  included, ever reaches a log or an error (the kind is named, the
+  characters are not).
 - D7. The total is visible without a failure: `repoach budget` prints
   spent, budget, since, the ratio, the last ten calls and the day's
   total; the gateway's `/health` and `chain-status` carry a `budget`
@@ -295,6 +327,21 @@ configured in USD.
   and one recorder, `record_upper_bound`, both in `providers/budget.py`,
   serve the gateway's chain walk, its budget retry and the direct route;
   the dispatch layer (`llm_proxy/api/services.py`) holds no billing rule.
+- D12 (amendment 0.11, orchestrator decision 2026-12-02). A provider
+  that fails to boot (its factory raises a `ProviderError`: a missing
+  credential, a refused key, any construction error the registry
+  reports) is skipped in the chain with a named reason, never a
+  gateway-wide failure. The gateway's provider getter raises that error
+  as is (no HTTP 503); the chain walk skips the candidate with reason
+  `provider_unbootable`, logs `proxy_chain_skip_unbootable` with the
+  candidate and the error's message, trips the candidate's breaker ref
+  under `provider_unbootable` (so `/health` `breaker` and `chain-status`
+  name it), and dispatches the next ref. The response headers of D7
+  leave an unbootable candidate out of their preview instead of the
+  whole chain's. Only when no ref of the chain can serve does the
+  request fail: the terminal `chain_exhausted` error names every skipped
+  cause, `<ref> skipped: provider_unbootable: <message>`. `repoach
+  doctor` still names a misconfigured provider, as a warning.
 
 ## End state
 
@@ -340,7 +387,8 @@ call too when both read the same database file.
 - G3: on `budget_exhausted` the chain continues to its `claude_code` tail by default and the fallback is named in the log, the review JSON (`provider.served_by`, `provider.refusal`), the stderr line and the archive comment with the sentence of D3; `[budget].on_exhausted = refuse` ends the review `ERROR` with the same figures instead. Neither outcome is ever silent.
 - G4: three current Anthropic ids (`claude-opus-5-5`, `claude-sonnet-5-5`, `claude-fable-5-1`) are priced at the vendor's list price, each row citing its page and day; `PRICES_READ_ON` is that day; the stale rule is unchanged; `claude-haiku-5-5` is refused by name with `unpriced_model` until it is priced.
 - G5: `repoach budget`, `/health` and `chain-status` print the budget line of D7; the review report prints the review's cost and the running total.
-- G6: a user-level key is refused by name unless `REPOACH_ANTHROPIC_WORKSPACE_ID` is set, in which case the header travels on every call; no log or error carries a key character.
+- G6 (amended 0.11): a user-level key with `REPOACH_ANTHROPIC_WORKSPACE_ID` set sends the header on every call; without it the key is sent without the header and `doctor` warns (D6); no log or error carries a key character.
+- G10 (0.11): a provider that cannot boot is skipped by name and the next ref of its chain serves; a chain with no bootable ref fails naming every skipped cause (D12).
 - G7: a budget of 0 refuses every metered call; `repoach doctor` names the setting.
 - G8 (2026-11-16, amended 0.9): `estimate_prompt_tokens`, `request_prompt_tokens` and `ESTIMATOR_NAME` live in `providers/budget.py`; `grep -rn "/ 3.2" src/repoach --include=*.py` finds that file only (pinned by `test_the_estimator_rule_has_one_home`). `review/refuter_evidence.py` keeps its own `ceil(utf8_bytes / 3)` until SP-REVIEW-TOKEN-ESTIMATE lands; the gateway's `cl100k_base` count (`llm_proxy/core/anthropic/tokens.py`) serves its own logging and is never a budget rule.
 - G9 (2026-12-01): under `monthly` a call on 2026-11-30 (UTC) is judged against November's spend and a call on 2026-12-01 against December's alone, and 2026-12-31 → 2027-01-01 likewise; the period resolves as D9 says, a conflicting setting is refused by name, and the refusal, `repoach budget`, `doctor`, `/health` and the `/v1/messages` headers name the window.
@@ -433,7 +481,10 @@ class GatewayError(Exception):
 # src/repoach/providers/direct.py (changed): reserve() before every anthropic call with request_prompt_tokens()
 # and request_max_tokens(); record_spend() after; on a failure, record_upper_bound() when
 # failed_call_is_billed(error.status, output_cap_exceeded=...) (D11); release() on every exit
-# src/repoach/providers/select.py (changed): calls require_usable_key(), which classifies the key with key_kind(); sends the workspace header
+# src/repoach/providers/select.py (changed): sends the workspace header when the id is set (0.11: no require_usable_key refusal)
+# src/repoach/llm_proxy/api/dependencies.py (changed, 0.11): the provider getter raises a boot ProviderError as is, no HTTP 503
+# src/repoach/llm_proxy/api/services.py (changed, 0.11): _walk_chain skips a candidate whose getter raises ProviderError (D12)
+# src/repoach/cli/doctor_cmds.py (changed, 0.11): budget_report(root, settings) -> (lines, problems, warnings)
 # src/repoach/cli/budget_cmds.py: `repoach budget [--json]`
 ```
 
@@ -441,7 +492,7 @@ Inputs: `REPOACH_BUDGET_USD`, `REPOACH_BUDGET_PERIOD`, `REPOACH_BUDGET_SINCE`, `
 
 Outputs: table `anthropic_spend`; review JSON keys `cost.review_usd`, `cost.budget` (`BudgetState`), `provider.served_by`, `provider.refusal`; log events `budget_refused`, `budget_warn`, `budget_recorded`.
 
-Errors: `BudgetExhaustedError`, `UnpricedModelError`, `BudgetLedgerUnwritableError`, `ProviderConfigError("anthropic key is user-level …")`.
+Errors: `BudgetExhaustedError`, `UnpricedModelError`, `BudgetLedgerUnwritableError`. (0.11: no `ProviderConfigError` for a user-level key; `USER_KEY_WARNING` in `core/anthropic_keys.py` is `doctor`'s warning.)
 
 ## Behavior
 
@@ -458,7 +509,8 @@ estimated call by call, each admitted, each recorded from the real
 - `on_exhausted = refuse` → chain exhausted, review `ERROR` with the figures and `next hop not taken`.
 - `monthly`: a call admitted before 00:00 UTC on the 1st and recorded after it is judged against the old month and counted in the new one: the UTC day at record time decides the row's `day`.
 - `monthly`: held estimates (admitted, not yet recorded) are not windowed, so a reservation made before the rollover still holds budget after it until it is released; the guard then refuses more, never less.
-- the key is `sk-ant-usr…` and the workspace id is set → header sent, no refusal; unset → `GatewayConfigError` at boot and from `doctor`.
+- the key is `sk-ant-usr…` and the workspace id is set → header sent, no refusal; unset (0.11) → the key is sent without the header, no refusal, `doctor` warns with `USER_KEY_WARNING` and exits as it would without it.
+- (0.11, D12) a provider of the chain fails to boot (no credential, a refused key) → that candidate is skipped as `provider_unbootable` with its message, its breaker ref is tripped under that reason, and the next ref serves the request; every ref unbootable → the request ends `chain_exhausted` naming each `<ref> skipped: provider_unbootable: <message>`.
 
 ### Failure scenarios
 - the spend table is unwritable → the call is refused (`budget_ledger_unwritable`): a guard that cannot count does not admit.
@@ -482,7 +534,7 @@ estimated call by call, each admitted, each recorded from the real
 | `::test_metered_total_keeps_counting_after_the_fallback` | the next metered call after a fallback is still judged against the same total | reset the total |
 | `tests/unit/test_prices_current_models.py::test_current_anthropic_ids_are_priced_and_dated` | the three rows of D5 exist, `read_on == PRICES_READ_ON`, `price_row` answers | drop the `claude-fable-5-1` row |
 | `::test_unpriced_model_is_refused_not_dispatched` | D5 | dispatch and record cost None |
-| `tests/unit/test_anthropic_key_kind.py::test_user_level_key_without_workspace_id_is_refused_by_name_without_the_key` | the message holds `user-level` and no key character | print the prefix |
+| `tests/unit/test_anthropic_key_kind.py::test_user_level_key_without_workspace_id_is_sent_without_the_header_and_doctor_warns` | 0.11, D6 (replaces `…_is_refused_by_name_without_the_key`): the direct route sends the call with no `anthropic-workspace-id`, the gateway registry boots the provider with no workspace id, `doctor` gives `USER_KEY_WARNING` as a warning and no problem; no output carries a key character | refuse the key again, or print the prefix |
 | `::test_workspace_header_travels_when_the_id_is_set` | the fake transport sees `anthropic-workspace-id` | send it only on the first call |
 | `tests/integration/test_budget_exhausted_names_the_refusal.py::test_review_pr_completes_on_the_subscription_and_names_it_in_json_and_comment` | end to end on fakes, default setting: the review completes, `provider.refusal == budget_exhausted`, `provider.served_by == claude_code/…`, archive comment matches `^budget exhausted: \d+\.\d\d of \d+\.\d\d USD since \d{4}-\d{2}-\d{2}; reviewed on the subscription` | complete without the line |
 | `::test_review_pr_ends_error_under_refuse` | `on_exhausted=refuse` → `final_verdict == ERROR`, same figures, `next hop not taken` | approve |
@@ -526,7 +578,9 @@ estimated call by call, each admitted, each recorded from the real
 | `tests/unit/test_budget_gate_dispatch.py::test_health_budget_is_unavailable_when_the_configuration_or_the_ledger_cannot_be_read` | D7: a conflicting period or a spend table that is not a database gives `{"line": "unavailable (<error type>)"}` and `/health` stays 200 | re-raise at `routes.py:267`, or catch `ProviderConfigError` alone (`:266`) |
 | `tests/unit/test_budget_window.py::test_doctor_names_the_setting_of_a_zero_budget` | G7: with no budget set `doctor` prints the `budget=0 USD` line naming `REPOACH_BUDGET_USD` and `[budget].usd` | never take the zero branch (`doctor_cmds.py:298`) |
 | `tests/unit/test_budget_window.py::test_doctor_reports_an_unreadable_budget_configuration_as_a_problem` | D7: a refused configuration prints `budget=unreadable (ProviderConfigError)` and adds the sentence to the problems | drop the problem (`doctor_cmds.py:296`) |
-| `tests/unit/test_anthropic_key_kind.py::test_a_committed_env_file_never_supplies_the_workspace_id` | D6: a tracked `.repoach.env` or `.env` holding the workspace id leaves a user-level key refused | `is_tracked` always False (`core/paths.py:471`): the `.env` case; `.repoach.env` is also held by `PROJECT_ENV_ALLOWED` |
+| `tests/unit/test_anthropic_key_kind.py::test_a_committed_env_file_never_supplies_the_workspace_id` | D6 (0.11): a tracked `.repoach.env` or `.env` holding the workspace id is never sent: the call to the fake upstream carries no `anthropic-workspace-id` | `is_tracked` always False (`core/paths.py:471`): the `.env` case; `.repoach.env` is also held by `PROJECT_ENV_ALLOWED` |
+| `tests/unit/test_budget_gate_dispatch.py::test_an_unbootable_provider_is_skipped_by_name_and_the_next_hop_serves` | 0.11, D12: through the real gateway app and the real `ProviderRegistry`, a chain `anthropic/claude-opus-5-5` (no credential, so its factory raises) then a fake `claude_code/opus`: `/v1/agent` answers 200 with the tail's text, one `proxy_chain_skip_unbootable` event names the candidate and the missing variable, `/health` `breaker` carries the ref under `provider_unbootable`, no key character in any event | convert the boot error into an HTTP 503 (`dependencies.py`), or call the getter unguarded in the walk |
+| `tests/unit/test_budget_gate_dispatch.py::test_a_chain_with_no_bootable_provider_fails_naming_every_skipped_cause` | 0.11, D12: a chain of two unbootable refs (`anthropic`, `open_router`, no credentials) ends `stop_reason == "error"` with `chain_exhausted`, the message naming both refs and both missing variables | name only the last error |
 | `tests/unit/test_ci_review.py::test_metered_budget_problem_returns_none_for_unmetered_modes` | D10: every mode outside `METERED_MODES` returns None, with no budget and with `REPOACH_BUDGET_USD=-1`; the same environment is refused for `direct` and `anthropic` | remove the mode check (`advisory.py:731-732`) |
 | `tests/unit/test_ci_review.py::test_metered_budget_problem_reads_a_blank_budget_as_unset` | D4/D10: `""` and `"   "` return exactly `BUDGET_UNSET_MESSAGE` in both metered modes | treat a blank value as set (`config.py:540`) |
 | `tests/unit/test_ci_review.py::test_metered_budget_problem_names_a_negative_budget` | D10: `-1` returns the variable, the validator's sentence, then the unset sentence | return the unset sentence alone (`advisory.py:736`) |
@@ -538,7 +592,8 @@ estimated call by call, each admitted, each recorded from the real
 
 - C1: with `REPOACH_BUDGET_USD=1`, a fake Anthropic transport and a fake `claude_code` tail, `repoach review pr <n> --dry-run` makes on the metered transport exactly the calls whose cumulative estimate fits in 1 USD, finishes the rest on the tail, and prints the fallback line; oracle: the metered fake's request count equals the number of rows in `anthropic_spend`, and the tail's count equals the remaining lens and judge calls.
 - C2: on the owner's gateway after SP-REVIEW-CHAINS-ANTHROPIC-FIRST, `repoach budget` after one Yoob review shows `spent` grown by the review's `cost.review_usd` ± one cent; oracle: the Anthropic console's usage for the same day agrees within 5 %.
-- C3: a `sk-ant-usr…` key in `.env` without a workspace id makes `repoach doctor` print the D6 sentence and the gateway refuse to boot the provider; the printed text contains none of the key's characters past `sk-ant-usr`; oracle: `grep -c <the key's 8th to 20th characters> <log>` → 0.
+- C3 (amended 0.11): a `sk-ant-usr…` key in `.env` without a workspace id makes `repoach doctor` warn with `USER_KEY_WARNING` (not a problem) and the gateway boot the provider and send its calls without the header; the printed text contains none of the key's characters past `sk-ant-usr`; oracle: `grep -c <the key's 8th to 20th characters> <log>` → 0.
+- C6 (0.11): on a gateway whose `anthropic` provider cannot boot, a review whose chains list `claude_code/*` next completes on `claude_code/*`; oracle: the gateway log holds `proxy_chain_skip_unbootable` and no 503 answer to `/v1/agent`.
 - C4: `pytest -q tests/unit/test_prices_current_models.py` is green on the day the rows are written and `python -c "from repoach.providers.prices import prices_stale; from datetime import date; print(prices_stale(date.today()))"` prints `False`.
 - C5: no review on fakes carries `provider.refusal` without the fallback (or refusal) sentence in its archive comment and JSON; oracle: the integration test, and `pytest -q tests/unit/test_review_transport_error_verdict.py` stays green under `refuse`.
 
@@ -553,7 +608,7 @@ estimated call by call, each admitted, each recorded from the real
 
 ### Settled in review (PR #339)
 
-- `key_kind` and `require_usable_key` live in `providers/budget.py`; `select.py` imports `require_usable_key` only (and `WORKSPACE_ID_VAR` from `core/anthropic_keys.py`).
+- `key_kind` lives in `providers/budget.py`; `select.py` imports `WORKSPACE_ID_VAR` from `core/anthropic_keys.py` (0.11: `require_usable_key` is removed with the D6 refusal).
 - The refusal classes and `REFUSAL_ERRORS` live in `providers/budget.py`; `agent_engine/adapters.py` imports the mapping.
 - `get_proxy_service` is the composition root; `/health` builds the budget object in `routes.py`, like `credits`.
 - The registry reads the workspace id with `configured_env_value`, not through `Settings`.
@@ -574,7 +629,7 @@ flowchart TD
 
 ## Acceptance Criteria
 - [ ] AC1: `pytest -q tests/unit/test_budget_guard.py tests/unit/test_budget_gate_dispatch.py` → green: refusal before dispatch with the figures, upper-bound estimate, real usage recorded, budget 0 refuses, warn once, gateway skip and named next hop. Today (`5354767`): the files do not exist and `grep -rn budget_exhausted src/` → 0.
-- [ ] AC2: `pytest -q tests/unit/test_prices_current_models.py tests/unit/test_anthropic_key_kind.py` → green: three priced ids, `claude-haiku-5-5` refused as `unpriced_model`, user-level key refused by name, header sent when the id is set. Today: `price_row("api.anthropic.com", "claude-opus-5-5", on=date.today())` → `None`.
+- [ ] AC2: `pytest -q tests/unit/test_prices_current_models.py tests/unit/test_anthropic_key_kind.py` → green: three priced ids, `claude-haiku-5-5` refused as `unpriced_model`, user-level key without a workspace id sent without the header and warned by `doctor` (0.11), header sent when the id is set. Today: `price_row("api.anthropic.com", "claude-opus-5-5", on=date.today())` → `None`.
 - [ ] AC3: `pytest -q tests/integration/test_budget_exhausted_names_the_refusal.py` → green: `ERROR` with the line in JSON and archive comment.
 - [ ] AC4: `repoach arch check --base origin/develop` → `edge-honesty: ok`.
 - [ ] AC5: `docs/merge_gate.md` gains a `budget exhausted` row in its refusal table and `README.md:51` names the budget variables next to the key.
@@ -583,9 +638,10 @@ flowchart TD
 - [ ] AC8 (0.8): `pytest -q tests/unit/test_budget_gate_dispatch.py::test_a_turn_with_a_billed_failover_and_a_refused_hop_sums_the_cost_and_keeps_the_latest_budget tests/unit/test_budget_guard.py::test_direct_failed_call_billing_by_status tests/unit/test_budget_guard.py::test_a_direct_call_that_fails_after_it_was_sent_is_recorded_at_its_upper_bound tests/unit/test_budget_guard.py::test_a_direct_call_the_upstream_refused_is_not_recorded "tests/unit/test_ci_review.py::TestInProcessProviders::test_gateway_env_forwards_budget_vars_and_env_only"` → green. These characterise shipped behaviour: each is red under the mutation its Tests row names.
 - [ ] AC9 (0.9): `pytest -q tests/unit/test_budget_guard.py::test_request_prompt_tokens_counts_system_messages_and_tools tests/unit/test_budget_guard.py::test_request_max_tokens_falls_back_to_the_default tests/unit/test_budget_guard.py::test_estimator_name_states_the_shipped_rule tests/unit/test_budget_guard.py::test_the_estimator_rule_has_one_home tests/unit/test_budget_guard.py::test_record_upper_bound_takes_the_reported_counts_over_the_bound tests/unit/test_budget_guard.py::test_failed_call_is_billed_by_status tests/unit/test_budget_guard.py::test_direct_failed_call_billing_by_status tests/unit/test_budget_gate_dispatch.py::test_upstream_4xx_releases_hold_but_5xx_and_output_cap_record_upper_bound tests/unit/test_budget_gate_dispatch.py::test_a_refused_status_from_the_real_transport_books_nothing tests/unit/test_budget_gate_dispatch.py::test_a_refused_budget_retry_books_only_the_first_call tests/unit/test_budget_gate_dispatch.py::test_the_budget_retry_reuses_the_provider_the_walk_resolved` → green. Today (`1081cd2`): the in-band 400 case of the walk books an upper-bound row and the 402 case of the direct route books one too; `grep -rn "/ 3.2" src/repoach --include=*.py` also finds `llm_proxy/routing/budget_gate.py`.
 - [ ] AC10 (0.10): `pytest -q tests/integration/test_budget_exhausted_names_the_refusal.py tests/unit/test_budget_window.py::test_budget_cmd_exits_2_on_unreadable_config tests/unit/test_budget_window.py::test_budget_cmd_prints_no_recent_calls tests/unit/test_chain_status.py::test_chain_status_prints_budget_line_when_health_reports_it tests/unit/test_chain_status.py::test_chain_status_ignores_a_non_dict_budget tests/unit/test_budget_gate_dispatch.py::test_each_refusal_under_refuse_reaches_the_client_as_its_named_error` → green, every test of the integration file under both schedules (`in_flight`, `one_at_a_time`). Today (`c8b2d85`): CI on Python 3.11 failed `test_review_pr_dry_run_counts_the_metered_calls_and_the_tail` at metered 4, tail 0, which the `in_flight` schedule makes deterministic under the old numbers.
+- [ ] AC11 (0.11): `pytest -q tests/unit/test_budget_gate_dispatch.py::test_an_unbootable_provider_is_skipped_by_name_and_the_next_hop_serves tests/unit/test_budget_gate_dispatch.py::test_a_chain_with_no_bootable_provider_fails_naming_every_skipped_cause tests/unit/test_anthropic_key_kind.py` → green. Today (`40a69fe`): the first answers 503 (`ANTHROPIC_API_KEY is not set`) with the tail never called, and `test_user_level_key_without_workspace_id_is_sent_without_the_header_and_doctor_warns` fails on the `ProviderConfigError` of the direct route.
 
 ## Open Questions
 - None. Decided by the owner on 2026-11-15:
-  - Q1 (user-level keys): accepted with `REPOACH_ANTHROPIC_WORKSPACE_ID`, the header sent on every call; refused by name without it (D6).
+  - Q1 (user-level keys): accepted with `REPOACH_ANTHROPIC_WORKSPACE_ID`, the header sent on every call; refused by name without it (D6). Superseded on 2026-12-02 (0.11, F12): without the id the key is sent without the header and `doctor` warns.
   - Q2 (`on_exhausted` default): `next_hop` — « de toute façon on a le plan en fallback »; the fallback to the `claude_code` tail is named in the log and in the review output, never silent, and the total keeps counting (D3). The recommendation (`refuse`) was not taken; `refuse` stays as the explicit setting.
   - Q3 (budget figure): `REPOACH_BUDGET_USD=108` once, `REPOACH_BUDGET_SINCE=` the top-up day, reset by hand at the next top-up. Superseded on 2026-12-01 (D9): 100 EUR per calendar month, `REPOACH_BUDGET_SINCE` unset so the period is `monthly`.
