@@ -143,6 +143,12 @@ class AgentError(BaseModel):
     ``output_cap_exceeded``: the reply outgrew the request's output cap,
     so the same request would fail the same way
     (SP-REVIEW-SURVIVES-TRANSPORT-FAILURES D6).
+    ``budget_exhausted``, ``unpriced_model``, ``budget_ledger_unwritable``:
+    the budget guard refused the metered hop under ``on_exhausted =
+    refuse`` (SP-ANTHROPIC-BUDGET-GUARD).
+    ``subscription_exhausted``: the chain lost its last hop to the
+    ``claude`` CLI's usage limit; the message names until when
+    (SP-SUBSCRIPTION-LIMIT-IS-NAMED D4).
     """
 
     code: Literal[
@@ -154,6 +160,7 @@ class AgentError(BaseModel):
         "budget_exhausted",
         "unpriced_model",
         "budget_ledger_unwritable",
+        "subscription_exhausted",
     ]
     message: str
     trace_summary: str | None = None

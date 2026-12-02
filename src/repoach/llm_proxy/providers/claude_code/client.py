@@ -28,6 +28,7 @@ import signal
 import tempfile
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -40,8 +41,14 @@ from repoach.llm_proxy.core.anthropic import (
     append_request_id,
 )
 from repoach.llm_proxy.providers.base import BaseProvider, ProviderConfig
-from repoach.llm_proxy.providers.exceptions import OutputCapExceededError, ProviderError
+from repoach.llm_proxy.providers.exceptions import (
+    OutputCapExceededError,
+    ProviderError,
+    SubscriptionLimitError,
+)
 from repoach.llm_proxy.providers.rate_limit import GlobalRateLimiter
+
+from .usage_limit import MAX_HOLD_S, parse_usage_limit, until_phrase
 
 _SUBPROCESS_KILL_GRACE_S: float = 2.0
 
@@ -84,7 +91,11 @@ def _cli_payload(stdout: str) -> dict[str, Any] | None:
 
 
 def cli_result_error(
-    payload: Mapping[str, Any], request_id: str | None, *, prefix: str = ""
+    payload: Mapping[str, Any],
+    request_id: str | None,
+    *,
+    prefix: str = "",
+    now: datetime | None = None,
 ) -> ProviderError:
     """Turn the CLI's error result into the error the failover reads.
 
@@ -93,12 +104,18 @@ def cli_result_error(
     its JSON, which ends before ``is_error`` and ``result`` (#288, where
     the logged error stopped after 200 characters of usage counts).
     ``api_error == "max_output_tokens"`` is an
-    :class:`~repoach.llm_proxy.providers.exceptions.OutputCapExceededError`.
+    :class:`~repoach.llm_proxy.providers.exceptions.OutputCapExceededError`;
+    the usage-limit answer
+    (:func:`~repoach.llm_proxy.providers.claude_code.usage_limit.parse_usage_limit`)
+    is a :class:`~repoach.llm_proxy.providers.exceptions.SubscriptionLimitError`
+    carrying the time the provider is held until.
 
     Args:
         payload: The CLI's JSON object.
         request_id: The request id appended to the message.
         prefix: Optional prefix prepended before the CLI's result text.
+        now: The current time the hold is counted from; the breaker's
+            wall clock when omitted.
     """
     text = str(payload.get("result") or payload.get("error") or "claude CLI returned is_error")
     message = append_request_id(f"{prefix}{text[:CLI_ERROR_TEXT_MAX_CHARS]}", request_id)
@@ -107,6 +124,21 @@ def cli_result_error(
         or payload.get("error") == CLI_OUTPUT_CAP_ERROR
     ):
         return OutputCapExceededError(message, raw_error=dict(payload))
+    limit = parse_usage_limit(payload, now=now)
+    if limit is not None:
+        logger.warning(
+            "claude_code_subscription_exhausted resets_at={} until={} ttl_s={:.0f} "
+            "defaulted={} capped={} cap_s={:.0f}",
+            limit.resets_at.isoformat() if limit.resets_at else None,
+            limit.until.isoformat(),
+            limit.ttl_s,
+            limit.defaulted,
+            limit.capped,
+            MAX_HOLD_S,
+        )
+        return SubscriptionLimitError(
+            message, limit=limit, until=until_phrase(limit), raw_error=dict(payload)
+        )
     return ProviderError(message)
 
 

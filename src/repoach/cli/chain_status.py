@@ -141,6 +141,11 @@ async def _build_breaker_lines(
 
     The metered budget line the gateway reports on ``/health``
     (SP-ANTHROPIC-BUDGET-GUARD D7) follows ``proxy: reachable``.
+
+    A ref held for its subscription's usage limit is not quarantined: its
+    provider gets the one line ``/health`` lists under ``holds`` instead,
+    ``claude_code: subscription_exhausted until 15:00 CET``
+    (SP-SUBSCRIPTION-LIMIT-IS-NAMED D4).
     """
     try:
         resp = await client.get(f"{proxy_url.rstrip('/')}/health", timeout=5.0)
@@ -170,9 +175,18 @@ async def _build_breaker_lines(
         if chain_value
     }
 
+    holds = body.get("holds")
+    held: set[tuple[str, str]] = set()
+    if isinstance(holds, list):
+        for hold in holds:
+            if isinstance(hold, dict) and hold.get("line"):
+                lines.append(f"  {hold['line']}")
+                held.add((str(hold.get("provider", "")), str(hold.get("reason", ""))))
     for entry in breaker_entries:
         ref = entry.get("ref", "")
         reason = entry.get("reason", "")
+        if (str(ref).split("/", 1)[0], reason) in held:
+            continue
         duration = _duration_human(entry.get("ttl_remaining_s", 0))
         failures = entry.get("consecutive_failures", 0)
         matched = next((tier for tier, refs in tier_ref_map.items() if ref in refs), None)

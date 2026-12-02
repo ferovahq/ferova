@@ -49,7 +49,11 @@ from ..llm_proxy.api.models.agent_v1 import (
 )
 from ..llm_proxy.api.models.anthropic import ThinkingConfig
 from ..llm_proxy.providers.base import BaseProvider
-from ..llm_proxy.providers.exceptions import OutputCapExceededError, ProviderError
+from ..llm_proxy.providers.exceptions import (
+    OutputCapExceededError,
+    ProviderError,
+    SubscriptionLimitError,
+)
 from ..llm_proxy.providers.openai_generic import GenericOpenAIProvider
 from .budget import (
     METERED_PROVIDERS,
@@ -76,6 +80,7 @@ from .errors import (
     GatewayTransportError,
     ProviderAuthError,
     ProviderRequestError,
+    SubscriptionExhaustedError,
 )
 from .protocol import agent_request
 from .usage import current_run_id
@@ -106,6 +111,9 @@ CLI_AUTH_MARKERS: tuple[str, ...] = (
     "authentication",
 )
 """Fragments of a ``claude`` CLI failure that mean the login is missing or expired."""
+
+DIRECT_SUBSCRIPTION_TAIL = "no metered hop configured"
+"""What a direct provider's usage-limit error adds: it has no chain to fall back on (SP-SUBSCRIPTION-LIMIT-IS-NAMED D4)."""
 
 
 class MeteredChatTransport(GenericOpenAIProvider):
@@ -450,12 +458,19 @@ class DirectProvider:
         return error
 
     def _cli_error(self, exc: ProviderError) -> GatewayError:
-        """Map a raised transport error, carrying its ``status``; a login problem or a reply past its cap is never retried.
+        """Map a raised transport error, carrying its ``status``; a login problem, a reply past its cap or a usage limit is never retried.
 
         A reply past its cap keeps ``status`` None: it is billed whatever
-        its status (SP-ANTHROPIC-BUDGET-GUARD D11).
+        its status (SP-ANTHROPIC-BUDGET-GUARD D11). A usage limit keeps the
+        CLI's 429 (SP-SUBSCRIPTION-LIMIT-IS-NAMED D3), a refusal no budget
+        rule bills.
         """
         text = str(exc)
+        if isinstance(exc, SubscriptionLimitError):
+            sentence = exc.sentence(provider=self.name, tail=DIRECT_SUBSCRIPTION_TAIL)
+            limit_error = SubscriptionExhaustedError(sentence, resets_at=exc.resets_at)
+            limit_error.status = exc.status_code
+            return limit_error
         if isinstance(exc, OutputCapExceededError):
             return GatewayOutputCapError(f"{self.name}: {text[:2000]}")
         if exc.status_code in AUTH_STATUSES or any(m in text.lower() for m in CLI_AUTH_MARKERS):

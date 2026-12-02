@@ -21,9 +21,11 @@ from collections.abc import AsyncIterator
 from decimal import Decimal
 from typing import Any
 
+from fastapi import HTTPException
 from loguru import logger
 
 from ...llm.capability import CAPABILITY_TO_ALIAS
+from ..routing.breaker import SUBSCRIPTION_EXHAUSTED
 from .models.agent_v1 import (
     METERING_EVENT,
     AgentError,
@@ -110,13 +112,21 @@ async def dispatch_agent_request(
             started_ms=started_ms,
         )
 
-    response_obj = service.create_message(
-        messages_request,
-        skip_models=frozenset(request.skip_models),
-    )
+    try:
+        response_obj = service.create_message(
+            messages_request,
+            skip_models=frozenset(request.skip_models),
+        )
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict) and detail.get("error") == SUBSCRIPTION_EXHAUSTED:
+            return _subscription_response(request, str(detail.get("message") or ""), started_ms)
+        raise
     aggregated = await aggregate_sse_stream(response_obj.body_iterator)
     elapsed_ms = _now_ms() - started_ms
     failure = aggregated.get("error")
+    if failure is not None and failure.get("type") == SUBSCRIPTION_EXHAUSTED:
+        return _subscription_response(request, str(failure.get("message") or ""), started_ms)
     if failure is not None and failure.get("type") == OUTPUT_CAP_ERROR_CODE:
         logger.warning(
             "AGENT_DISPATCH_OUTPUT_CAP model={} elapsed_ms={} message={!r}",
@@ -444,6 +454,22 @@ def translate_content_blocks(blocks: list[dict[str, Any]]) -> list[Any]:
 
 def _now_ms() -> int:
     return time.monotonic_ns() // 1_000_000
+
+
+def _subscription_response(request: AgentRequest, message: str, started_ms: int) -> AgentResponse:
+    """Return the ``subscription_exhausted`` error of a chain that lost its last hop to the limit.
+
+    SP-SUBSCRIPTION-LIMIT-IS-NAMED D4: the caller gets the sentence that
+    names the provider and when its hold lifts, as an error it does not
+    retry, instead of an empty answer or a ``breaker-tripped`` 502.
+    """
+    logger.warning("AGENT_DISPATCH_SUBSCRIPTION_EXHAUSTED message={!r}", message[:400])
+    return _error_response(
+        request=request,
+        code=SUBSCRIPTION_EXHAUSTED,
+        message=message,
+        started_ms=started_ms,
+    )
 
 
 def _error_response(

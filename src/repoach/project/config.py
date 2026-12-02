@@ -36,6 +36,7 @@ from pydantic import (
     StrictBool,
     StrictInt,
     ValidationError,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -77,6 +78,15 @@ three times that outage absorbs it."""
 
 TRANSPORT_RETRY_WINDOW_MAX_S = 1800
 """The largest ``[provider].transport_retry_window_s`` accepted: half an hour per call."""
+
+SUBSCRIPTION_HOLD_DEFAULT_S = 1800
+"""Seconds ``claude_code`` is held when its usage-limit answer names no usable reset time.
+
+SP-SUBSCRIPTION-LIMIT-IS-NAMED D2 (owner decision Q1, 2026-11-15);
+``[provider].subscription_hold_s`` replaces it."""
+
+SUBSCRIPTION_HOLD_MAX_S = 18_000
+"""The longest subscription hold, and the largest ``[provider].subscription_hold_s``: the five-hour window."""
 
 REFUTER_CONTEXT_TOKENS_FLOOR = 40_000
 """The refuter's context size when ``[gates].refuter_context_tokens`` is unset, and its floor.
@@ -318,6 +328,9 @@ class ProviderSection(_Section):
     a transport error, 0 to :data:`TRANSPORT_RETRY_WINDOW_MAX_S` seconds;
     ``REPOACH_TRANSPORT_RETRY_WINDOW_S`` outranks it and 0 retries nothing
     (SP-REVIEW-SURVIVES-TRANSPORT-FAILURES).
+    ``subscription_hold_s`` is how long the ``claude_code`` provider is
+    held when its usage-limit answer names no usable reset time, 1 to
+    :data:`SUBSCRIPTION_HOLD_MAX_S` seconds (SP-SUBSCRIPTION-LIMIT-IS-NAMED).
     """
 
     kind: ProviderKind = ""
@@ -329,17 +342,20 @@ class ProviderSection(_Section):
     transport_retry_window_s: int = Field(
         default=TRANSPORT_RETRY_WINDOW_S, ge=0, le=TRANSPORT_RETRY_WINDOW_MAX_S
     )
+    subscription_hold_s: int = Field(
+        default=SUBSCRIPTION_HOLD_DEFAULT_S, ge=1, le=SUBSCRIPTION_HOLD_MAX_S
+    )
 
-    @field_validator("transport_retry_window_s", mode="before")
+    @field_validator("transport_retry_window_s", "subscription_hold_s", mode="before")
     @classmethod
-    def _no_bool_window(cls, value: object) -> object:
-        """Refuse ``true`` / ``false`` for the retry window (seconds, not a switch).
+    def _no_bool_window(cls, value: object, info: ValidationInfo) -> object:
+        """Refuse ``true`` / ``false`` for a number of seconds (not a switch).
 
         Raises:
             ValueError: The value is a boolean.
         """
         if isinstance(value, bool):
-            raise ValueError("transport_retry_window_s must be a number of seconds, not a boolean")
+            raise ValueError(f"{info.field_name} must be a number of seconds, not a boolean")
         return value
 
 
