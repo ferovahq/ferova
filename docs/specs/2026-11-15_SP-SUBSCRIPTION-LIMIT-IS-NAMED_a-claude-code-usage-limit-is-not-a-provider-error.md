@@ -181,6 +181,7 @@ All in `tests/unit/test_claude_code_usage_limit.py`; the breaker's wall clock is
 | `::test_rate_limit_alone_is_not_the_usage_limit` | `rate_limit` is shared | accept `rate_limit` |
 | `::test_a_clock_time_just_past_earns_the_default_hold` | D3 | roll every past clock time to tomorrow |
 | `::test_a_zone_abbreviation_is_read_not_the_machine_zone` | `15:00 CET` on a `TZ=UTC` host | ignore the abbreviation |
+| `::test_an_unreadable_reset_time_earns_the_default_hold` | `resets 25:00`, `Feb 30`, an unknown IANA zone (`Mars/Base`) name no placeable time | guess a time (an unknown zone read in the machine's zone) |
 | `::test_default_and_cap` | default hold and cap, their wording | drop the cap |
 | `::test_the_configured_default_hold_replaces_1800_s` | the key is read | ignore `default_hold_s` |
 | `::test_the_failover_reads_the_answer_as_subscription_exhausted`, `::test_the_failover_never_reads_another_answer_as_subscription_exhausted` | the failover reason, both ways | return `provider_error` |

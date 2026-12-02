@@ -1,7 +1,10 @@
 """Unified exception hierarchy for providers."""
 
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from repoach.llm_proxy.providers.claude_code.usage_limit import UsageLimit
 
 
 class ProviderError(Exception):
@@ -204,10 +207,11 @@ class SubscriptionLimitError(ProviderError):
     :class:`~repoach.llm_proxy.providers.claude_code.usage_limit.UsageLimit`;
     ``until`` is when the hold lifts as the D4 sentence names it
     (``until 15:00 CET (the CLI's own answer)``), worded by the CLI client
-    that raised the error, so this module imports nothing of it.
+    that raised the error, so this module imports ``UsageLimit`` only for
+    type checking.
     """
 
-    def __init__(self, message: str, *, limit: Any, until: str, raw_error: Any = None):
+    def __init__(self, message: str, *, limit: UsageLimit, until: str, raw_error: Any = None):
         super().__init__(
             message,
             status_code=429,

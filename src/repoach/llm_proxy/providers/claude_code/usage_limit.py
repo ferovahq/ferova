@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from loguru import logger
 from pydantic import BaseModel
 
 from repoach.core.paths import project_root
@@ -107,7 +108,7 @@ ZONE_ABBREVIATIONS: dict[str, int] = {
     "PST": -8,
     "PDT": -7,
 }
-"""Hour offsets of the zone abbreviations a clock time may carry (``15:00 CET``, as :func:`clock` writes it)."""
+"""Hour offsets of the zone abbreviations a clock time may carry (``15:00 CET``, as :func:`~repoach.llm_proxy.routing.breaker.wall_clock` writes it)."""
 
 
 class UsageLimit(BaseModel):
@@ -159,12 +160,17 @@ def is_usage_limit(payload: Mapping[str, Any]) -> bool:
 
 
 def _zone(name: str | None, now: datetime) -> tzinfo | None:
-    """Return the IANA zone the CLI named, else the zone of ``now``."""
+    """Return the IANA zone the CLI named, the zone of ``now`` when it named none, else None.
+
+    None means the CLI named a zone this host does not know: a clock time
+    in it cannot be placed, so it is not guessed in another zone.
+    """
     if name:
         try:
             return ZoneInfo(name)
-        except (ZoneInfoNotFoundError, ValueError):
-            return now.tzinfo
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            logger.warning("usage_limit_zone_unknown", zone=name, error=str(exc))
+            return None
     return now.tzinfo
 
 
@@ -198,6 +204,8 @@ def _absolute(when: str, zone_name: str | None, now: datetime) -> datetime | Non
     if hour > 23 or minute > 59:
         return None
     zone = _abbreviated_zone(rest[clock_match.end() :]) or _zone(zone_name, now)
+    if zone is None:
+        return None
     local_now = now.astimezone(zone)
     candidate = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
     if date_match is not None:
@@ -234,7 +242,7 @@ def reset_time(payload: Mapping[str, Any], *, now: datetime) -> datetime | None:
     info = params.get("rate_limit_info") if isinstance(params, Mapping) else None
     resets_at = info.get("resetsAt") if isinstance(info, Mapping) else None
     if isinstance(resets_at, (int, float)) and not isinstance(resets_at, bool):
-        zone = _zone(match.group("tz") if match else None, now)
+        zone = _zone(match.group("tz") if match else None, now) or now.tzinfo
         return datetime.fromtimestamp(float(resets_at), tz=zone)
     if match is None:
         return None
@@ -304,11 +312,6 @@ def parse_usage_limit(
     )
 
 
-def clock(moment: datetime) -> str:
-    """Return ``moment`` as ``15:00 CET`` (:func:`~repoach.llm_proxy.routing.breaker.wall_clock`)."""
-    return wall_clock(moment)
-
-
 def until_phrase(limit: UsageLimit) -> str:
     """Return when ``limit``'s hold lifts, as the D4 sentence names it.
 
@@ -318,18 +321,18 @@ def until_phrase(limit: UsageLimit) -> str:
     past time; the cap and the named time when the named time lay past it.
     """
     if limit.defaulted and limit.resets_at is None:
-        return f"until about {clock(limit.until)} (default; the CLI named no time)"
+        return f"until about {wall_clock(limit.until)} (default; the CLI named no time)"
     if limit.defaulted and limit.resets_at is not None:
         return (
-            f"until about {clock(limit.until)} "
-            f"(default; the CLI named {clock(limit.resets_at)}, already past)"
+            f"until about {wall_clock(limit.until)} "
+            f"(default; the CLI named {wall_clock(limit.resets_at)}, already past)"
         )
     if limit.capped and limit.resets_at is not None:
         return (
-            f"until {clock(limit.until)} (capped at {MAX_HOLD_S / 3600:.0f} h; "
-            f"the CLI named {limit.resets_at.strftime('%Y-%m-%d')} {clock(limit.resets_at)})"
+            f"until {wall_clock(limit.until)} (capped at {MAX_HOLD_S / 3600:.0f} h; "
+            f"the CLI named {limit.resets_at.strftime('%Y-%m-%d')} {wall_clock(limit.resets_at)})"
         )
-    return f"until {clock(limit.until)} (the CLI's own answer)"
+    return f"until {wall_clock(limit.until)} (the CLI's own answer)"
 
 
 def hold_sentence(limit: UsageLimit, *, provider: str = "claude_code", tail: str) -> str:
@@ -348,7 +351,7 @@ def hold_sentence(limit: UsageLimit, *, provider: str = "claude_code", tail: str
 
 def status_line(provider: str, until: datetime) -> str:
     """Return the ``chain-status`` and ``/health`` line: ``claude_code: subscription_exhausted until 15:00 CET``."""
-    return f"{provider}: {SUBSCRIPTION_EXHAUSTED} until {clock(until)}"
+    return f"{provider}: {SUBSCRIPTION_EXHAUSTED} until {wall_clock(until)}"
 
 
 def hold_statuses(
@@ -397,7 +400,6 @@ __all__ = [
     "ZONE_ABBREVIATIONS",
     "UsageLimit",
     "answer_text",
-    "clock",
     "configured_default_hold_s",
     "hold_sentence",
     "hold_statuses",

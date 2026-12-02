@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -50,7 +49,6 @@ from repoach.llm_proxy.providers.claude_code.usage_limit import (
     MAX_HOLD_S,
     RESET_SKEW_S,
     USAGE_LIMIT_API_ERROR,
-    clock,
     configured_default_hold_s,
     hold_sentence,
     is_usage_limit,
@@ -378,27 +376,46 @@ def test_a_clock_time_just_past_earns_the_default_hold() -> None:
     assert past_epoch.defaulted and past_epoch.ttl_s == DEFAULT_HOLD_S
 
 
-def test_a_zone_abbreviation_is_read_not_the_machine_zone() -> None:
-    previous = os.environ.get("TZ")
-    os.environ["TZ"] = "UTC"
-    time.tzset()
-    try:
-        now = datetime(2026, 11, 15, 12, 2, tzinfo=UTC).astimezone()
-        limit = parse_usage_limit(
-            _text_only("You've hit your 5-hour limit · resets 15:00 CET"),
-            now=now,
-            default_hold_s=DEFAULT_HOLD_S,
-        )
-    finally:
-        if previous is None:
-            os.environ.pop("TZ", None)
-        else:
-            os.environ["TZ"] = previous
+@pytest.mark.parametrize(
+    "reset_text",
+    ["resets 25:00", "resets Feb 30, 5am (UTC)", "resets 5am (Mars/Base)"],
+)
+def test_an_unreadable_reset_time_earns_the_default_hold(reset_text: str) -> None:
+    limit = parse_usage_limit(
+        _text_only(f"You've hit your 5-hour limit · {reset_text}"),
+        now=datetime(2026, 11, 15, 12, 2, tzinfo=UTC),
+        default_hold_s=DEFAULT_HOLD_S,
+    )
+    assert limit is not None
+    assert limit.resets_at is None
+    assert limit.defaulted and limit.ttl_s == DEFAULT_HOLD_S
+
+
+@pytest.fixture
+def utc_machine_zone(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+    """Set the process zone to UTC; the finalizer restores the env first, then re-reads it."""
+
+    def restore() -> None:
+        monkeypatch.undo()
         time.tzset()
+
+    request.addfinalizer(restore)
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+
+
+@pytest.mark.usefixtures("utc_machine_zone")
+def test_a_zone_abbreviation_is_read_not_the_machine_zone() -> None:
+    now = datetime(2026, 11, 15, 12, 2, tzinfo=UTC).astimezone()
+    limit = parse_usage_limit(
+        _text_only("You've hit your 5-hour limit · resets 15:00 CET"),
+        now=now,
+        default_hold_s=DEFAULT_HOLD_S,
+    )
     assert limit is not None
     assert limit.resets_at == datetime(2026, 11, 15, 14, 0, tzinfo=UTC)
     assert limit.ttl_s == 118 * 60.0
-    assert clock(limit.resets_at) == "15:00 CET"
+    assert wall_clock(limit.resets_at) == "15:00 CET"
 
 
 def test_default_and_cap() -> None:

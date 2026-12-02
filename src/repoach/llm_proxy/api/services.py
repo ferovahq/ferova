@@ -1236,7 +1236,9 @@ class ClaudeProxyService:
                     latency_s=attempt_latency_s,
                     breaker_strike=strikes,
                 )
+                hold_s: float | None = None
                 if isinstance(exc, SubscriptionLimitError):
+                    hold_s = exc.ttl_s
                     subscription_cause = exc.sentence(
                         provider=candidate.provider_id, tail=GATEWAY_SUBSCRIPTION_TAIL
                     )
@@ -1245,7 +1247,7 @@ class ClaudeProxyService:
                         candidate,
                         primary_reason,
                         chain=chain,
-                        hold_s=getattr(exc, "ttl_s", None),
+                        hold_s=hold_s,
                     )
                 continue
 
