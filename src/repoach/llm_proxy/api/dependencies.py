@@ -7,11 +7,15 @@ from fastapi import Depends, HTTPException, Request
 from loguru import logger
 from starlette.applications import Starlette
 
+from repoach.core.redaction import redact_error
 from repoach.llm_proxy.config.settings import Settings
 from repoach.llm_proxy.config.settings import get_settings as _get_settings
-from repoach.llm_proxy.core.anthropic import get_user_facing_error_message
 from repoach.llm_proxy.providers.base import BaseProvider
-from repoach.llm_proxy.providers.exceptions import AuthenticationError, UnknownProviderTypeError
+from repoach.llm_proxy.providers.exceptions import (
+    ProviderError,
+    ProviderUnbootableError,
+    UnknownProviderTypeError,
+)
 from repoach.llm_proxy.providers.registry import PROVIDER_DESCRIPTORS, ProviderRegistry
 
 _providers: dict[str, BaseProvider] = {}
@@ -56,11 +60,31 @@ def resolve_provider(
 def _resolve_with_registry(
     registry: ProviderRegistry, provider_type: str, settings: Settings
 ) -> BaseProvider:
+    """Return the cached or newly built provider; a boot failure raises a scrubbed error.
+
+    A provider whose factory raises (a missing credential, a refused key:
+    ``AuthenticationError``) is never turned into an HTTP error here:
+    the chain walk skips that one candidate by name and fails over to the
+    next ref (SP-ANTHROPIC-BUDGET-GUARD D12).  Answering 503 at this layer
+    took the whole request down with one unbootable hop (CI review job of
+    PR #347, 2026-12-02).
+
+    Every caller crosses this function, so the boot error is re-raised
+    here as :class:`ProviderUnbootableError`: its message passes through
+    :func:`~repoach.core.redaction.redact_error`, and the original is
+    detached (``from None``) so no traceback carries the factory's raw
+    message.  The chain walk catches it as any :class:`ProviderError`;
+    a route that resolves a provider directly gets the app's
+    ``ProviderError`` handler, which answers 503 naming the provider and
+    the reason code only (0.12).
+
+    Raises:
+        ProviderUnbootableError: The provider's factory failed.
+        UnknownProviderTypeError: ``provider_type`` names no provider.
+    """
     should_log_init = not registry.is_cached(provider_type)
     try:
         provider = registry.get(provider_type, settings)
-    except AuthenticationError as e:
-        raise HTTPException(status_code=503, detail=get_user_facing_error_message(e)) from e
     except UnknownProviderTypeError:
         logger.error(
             "Unknown provider_type: '{}'. Supported: {}",
@@ -68,6 +92,8 @@ def _resolve_with_registry(
             ", ".join(f"'{key}'" for key in PROVIDER_DESCRIPTORS),
         )
         raise
+    except ProviderError as exc:
+        raise ProviderUnbootableError(provider_type, redact_error(exc.message)) from None
     if should_log_init:
         logger.info("Provider initialized: {}", provider_type)
     return provider

@@ -67,8 +67,8 @@ from sqlalchemy import (
 from sqlalchemy.exc import SQLAlchemyError
 
 from ..core.anthropic_keys import (
-    USER_KEY_MESSAGE,
     USER_KEY_PREFIX,
+    USER_KEY_WARNING,
     WORKSPACE_ID_VAR,
     WORKSPACE_KEY_PREFIX,
 )
@@ -993,16 +993,6 @@ def key_kind(key: str) -> KeyKind:
     return "unknown"
 
 
-def require_usable_key(key: str, workspace_id: str) -> None:
-    """Refuse a user-level key that has no workspace id to send with it (D6).
-
-    Raises:
-        ProviderConfigError: :data:`USER_KEY_MESSAGE`; the key is never quoted.
-    """
-    if key_kind(key) == "user" and not workspace_id.strip():
-        raise ProviderConfigError(USER_KEY_MESSAGE)
-
-
 __all__ = [
     "BUDGET_REFUSALS",
     "ESTIMATOR_NAME",
@@ -1012,7 +1002,7 @@ __all__ = [
     "REFUSAL_LEDGER_UNWRITABLE",
     "REFUSAL_UNPRICED_MODEL",
     "UPPER_BOUND_NOTE",
-    "USER_KEY_MESSAGE",
+    "USER_KEY_WARNING",
     "WORKSPACE_HEADER",
     "WORKSPACE_ID_VAR",
     "BudgetConfig",
@@ -1043,7 +1033,6 @@ __all__ = [
     "render_budget_line",
     "request_max_tokens",
     "request_prompt_tokens",
-    "require_usable_key",
     "reserve",
     "reset_budget_process_state",
     "state_from_json",

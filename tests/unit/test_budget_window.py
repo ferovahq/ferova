@@ -241,8 +241,9 @@ def test_repoach_budget_and_doctor_name_the_window(clone: Path) -> None:
     assert document["line"] == f"spent 0.25 / 1.00 USD, 25 %, {window}"
     plain = CliRunner().invoke(app, ["budget"])
     assert f"budget: spent 0.25 / 1.00 USD, 25 %, {window}" in plain.output
-    lines, problems = budget_report(clone, Settings())
+    lines, problems, warnings = budget_report(clone, Settings())
     assert problems == []
+    assert warnings == []
     assert f"budget=spent 0.25 / 1.00 USD, 25 %, {window}; on_exhausted=next_hop" in lines
 
 
@@ -251,11 +252,12 @@ def test_doctor_names_the_setting_of_a_zero_budget(
 ) -> None:
     monkeypatch.delenv("REPOACH_BUDGET_USD")
     reset_budget_process_state()
-    lines, problems = budget_report(clone, Settings())
+    lines, problems, warnings = budget_report(clone, Settings())
     assert lines == [
         "budget=0 USD (every metered call is refused -- set REPOACH_BUDGET_USD or [budget].usd)"
     ]
     assert problems == []
+    assert warnings == []
 
 
 def test_doctor_reports_an_unreadable_budget_configuration_as_a_problem(
@@ -264,7 +266,7 @@ def test_doctor_reports_an_unreadable_budget_configuration_as_a_problem(
     monkeypatch.setenv("REPOACH_BUDGET_PERIOD", "monthly")
     monkeypatch.setenv("REPOACH_BUDGET_SINCE", SINCE.isoformat())
     reset_budget_process_state()
-    lines, problems = budget_report(clone, Settings())
+    lines, problems, _warnings = budget_report(clone, Settings())
     assert lines == ["budget=unreadable (ProviderConfigError)"]
     assert len(problems) == 1
     assert problems[0].startswith("budget configuration invalid: ")

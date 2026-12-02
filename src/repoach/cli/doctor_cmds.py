@@ -57,7 +57,7 @@ from ..project.resolve import (
 )
 from ..project.toml_write import toml_value
 from ..providers.budget import (
-    USER_KEY_MESSAGE,
+    USER_KEY_WARNING,
     WORKSPACE_ID_VAR,
     BudgetRefusedError,
     budget_state,
@@ -271,23 +271,26 @@ def _provider_report(
     return lines, problems, warnings
 
 
-def budget_report(root: Path, settings: Settings) -> tuple[list[str], list[str]]:
-    """Return the budget and Anthropic key lines ``doctor`` prints, and the problems (D4, D6).
+def budget_report(root: Path, settings: Settings) -> tuple[list[str], list[str], list[str]]:
+    """Return the budget and Anthropic key lines ``doctor`` prints, the problems and the warnings (D4, D6).
 
     ``budget=`` names the setting (a budget of 0 refuses every metered
     call); ``anthropic_key_kind=`` names the kind of the Anthropic key the
-    environment layer holds, never a character of it, and a user-level key
-    without ``REPOACH_ANTHROPIC_WORKSPACE_ID`` is a problem.
+    environment layer holds, never a character of it.  A user-level key
+    without ``REPOACH_ANTHROPIC_WORKSPACE_ID`` is a warning, not a problem
+    (SP-ANTHROPIC-BUDGET-GUARD amendment 0.11): it is sent without the
+    header, which the API accepted on 2026-12-02.
 
     Args:
         root: The project root.
         settings: The resolved settings (the default table location).
 
     Returns:
-        ``(stdout lines, problems)``.
+        ``(stdout lines, problems, stderr warnings)``.
     """
     lines: list[str] = []
     problems: list[str] = []
+    warnings: list[str] = []
     try:
         config = load_budget_config(root, Path(settings.db_path))
         state = budget_state(config)
@@ -310,8 +313,8 @@ def budget_report(root: Path, settings: Settings) -> tuple[list[str], list[str]]
         note = f"; {WORKSPACE_ID_VAR} present" if workspace else ""
         lines.append(f"anthropic_key_kind={kind} ({found[0]}{note})")
         if kind == "user" and not workspace:
-            problems.append(USER_KEY_MESSAGE)
-    return lines, problems
+            warnings.append(USER_KEY_WARNING)
+    return lines, problems, warnings
 
 
 EXIT_UNUSABLE = 2
@@ -548,9 +551,11 @@ def doctor(
         typer.echo(f"repoach: {warning}", err=True)
     problems.extend(provider_problems)
 
-    budget_lines, budget_problems = budget_report(root, settings)
+    budget_lines, budget_problems, budget_warnings = budget_report(root, settings)
     for line in budget_lines:
         typer.echo(line)
+    for warning in budget_warnings:
+        typer.echo(f"repoach: {warning}", err=True)
     problems.extend(budget_problems)
 
     for name in DOCTOR_BINARIES:

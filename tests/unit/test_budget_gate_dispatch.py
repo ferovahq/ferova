@@ -13,12 +13,14 @@ import calendar
 import json
 import re
 from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
 from loguru import logger
 
@@ -26,6 +28,7 @@ from repoach.agent_engine import adapters
 from repoach.agent_engine.adapters import ProxyGatewayClient
 from repoach.core import config as core_config
 from repoach.llm.capability import CapabilityTier
+from repoach.llm_proxy.api import dependencies
 from repoach.llm_proxy.api.app import create_app
 from repoach.llm_proxy.api.model_router import ResolvedModel
 from repoach.llm_proxy.api.models.agent_v1 import Message as AgentMessage
@@ -38,10 +41,12 @@ from repoach.llm_proxy.providers.anthropic_messages import AnthropicMessagesTran
 from repoach.llm_proxy.providers.base import BaseProvider, ProviderConfig
 from repoach.llm_proxy.providers.exceptions import (
     APIError,
+    AuthenticationError,
     OutputCapExceededError,
     UpstreamStatusError,
 )
 from repoach.llm_proxy.providers.rate_limit import GlobalRateLimiter
+from repoach.llm_proxy.providers.registry import ProviderRegistry
 from repoach.llm_proxy.routing import reset_breaker
 from repoach.llm_proxy.routing.budget_gate import DEFAULT_HOST, BudgetDispatchGuard
 from repoach.providers import prices as prices_module
@@ -1007,3 +1012,180 @@ def test_health_budget_is_unavailable_when_the_configuration_or_the_ledger_canno
     assert body["status"] == "healthy"
     assert isinstance(body["breaker"], list)
     assert body["budget"] == {"line": f"unavailable ({error})"}
+
+
+@contextmanager
+def _unbootable_gateway(
+    gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch, chain: str
+) -> Iterator[TestClient]:
+    """The real gateway app on the real :class:`ProviderRegistry`, no provider credential set.
+
+    Only ``claude_code`` is pre-built (the fake tail, standing for the CLI
+    binary); every other provider of ``chain`` is built by its real factory
+    and fails to boot on its missing credential.
+    """
+    for attr in ("anthropic_api_key", "open_router_api_key"):
+        monkeypatch.setattr(get_settings(), attr, "")
+    monkeypatch.setattr(get_settings(), "model_opus", chain)
+    monkeypatch.setenv("REPOACH_BUDGET_USD", "100")
+    app = create_app()
+    with TestClient(app) as client:
+        app.state.provider_registry = ProviderRegistry({"claude_code": gateway["tail"]})
+        yield client
+
+
+def test_an_unbootable_provider_is_skipped_by_name_and_the_next_hop_serves(
+    gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D12 (0.11): an ``anthropic`` hop whose factory raises never takes the request down."""
+    chain = "anthropic/claude-opus-5-5,claude_code/opus"
+    with _unbootable_gateway(gateway, monkeypatch, chain) as client:
+        response = client.post(
+            "/v1/agent",
+            json={
+                "capability": "opus",
+                "messages": [{"role": "user", "content": [{"type": "text", "text": "review"}]}],
+                "max_tokens": 1000,
+            },
+            headers={"x-api-key": "test-token"},
+        )
+        health = client.get("/health", headers={"x-api-key": "test-token"}).json()
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["stop_reason"] == "end_turn"
+    assert body["content"][0]["text"] == "subscription answer"
+    assert gateway["tail"].requests == 1
+    skips = [e for e in gateway["events"] if e["event"] == "proxy_chain_skip_unbootable"]
+    assert len(skips) == 1
+    assert skips[0]["candidate"] == "anthropic/claude-opus-5-5"
+    assert skips[0]["reason"] == "provider_unbootable"
+    assert "ANTHROPIC_API_KEY is not set" in skips[0]["error"]
+    tripped = {entry["ref"]: entry["reason"] for entry in health["breaker"]}
+    assert tripped == {"anthropic/claude-opus-5-5": "provider_unbootable"}
+
+
+def test_a_chain_with_no_bootable_provider_fails_naming_every_skipped_cause(
+    gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D12 (0.11): only a chain with no bootable ref fails, and it names each skipped cause."""
+    chain = "anthropic/claude-opus-5-5,open_router/qwen/qwen3-coder"
+    with _unbootable_gateway(gateway, monkeypatch, chain) as client:
+        response = client.post(
+            "/v1/messages",
+            json={
+                "model": "claude-opus-4",
+                "max_tokens": 1000,
+                "messages": [{"role": "user", "content": "review"}],
+            },
+            headers={"x-api-key": "test-token"},
+        )
+    assert response.status_code == 200, response.text
+    errors = [
+        json.loads(line.removeprefix("data: "))["error"]
+        for line in response.text.splitlines()
+        if line.startswith("data: ") and "chain_exhausted" in line
+    ]
+    assert len(errors) == 1
+    assert errors[0]["type"] == "chain_exhausted"
+    message = errors[0]["message"]
+    assert message.startswith(
+        "anthropic/claude-opus-5-5 skipped: provider_unbootable; "
+        "open_router/qwen/qwen3-coder skipped: provider_unbootable (dispatch_id="
+    )
+    assert "API_KEY" not in message
+    skips = {
+        e["candidate"]: e["error"]
+        for e in gateway["events"]
+        if e["event"] == "proxy_chain_skip_unbootable"
+    }
+    assert "ANTHROPIC_API_KEY is not set" in skips["anthropic/claude-opus-5-5"]
+    assert "OPENROUTER_API_KEY is not set" in skips["open_router/qwen/qwen3-coder"]
+    assert gateway["tail"].requests == 0
+
+
+LEAKY_URL_SECRET = "hunter2-proxy-pass"
+LEAKY_TOKEN = "ghp_" + "Z9" * 18
+
+
+class _LeakyBootRegistry(ProviderRegistry):
+    """Stands for a provider factory whose boot error quotes a secret-bearing config value.
+
+    ``anthropic`` raises the :class:`AuthenticationError` such a factory
+    would raise; every other id is served from the pre-built providers.
+    """
+
+    def get(self, provider_id: str, settings: Any) -> BaseProvider:
+        if provider_id == "anthropic":
+            raise AuthenticationError(
+                f"egress https://svc:{LEAKY_URL_SECRET}@egress.example/v1 refused {LEAKY_TOKEN}"
+            )
+        return super().get(provider_id, settings)
+
+
+def test_an_unbootable_provider_message_is_scrubbed_from_the_log_and_kept_out_of_the_body(
+    gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D12 (0.12): the boot error is logged scrubbed; the client body names the ref and the code only."""
+    monkeypatch.setattr(get_settings(), "model_opus", "anthropic/claude-opus-5-5")
+    monkeypatch.setenv("REPOACH_BUDGET_USD", "100")
+    app = create_app()
+    with TestClient(app) as client:
+        app.state.provider_registry = _LeakyBootRegistry({"claude_code": gateway["tail"]})
+        response = client.post(
+            "/v1/messages",
+            json={
+                "model": "claude-opus-4",
+                "max_tokens": 1000,
+                "messages": [{"role": "user", "content": "review"}],
+            },
+            headers={"x-api-key": "test-token"},
+        )
+    assert response.status_code == 200, response.text
+    for secret in (LEAKY_URL_SECRET, LEAKY_TOKEN):
+        assert secret not in response.text
+        assert secret not in json.dumps(gateway["events"], default=str)
+    errors = [
+        json.loads(line.removeprefix("data: "))["error"]
+        for line in response.text.splitlines()
+        if line.startswith("data: ") and "chain_exhausted" in line
+    ]
+    assert errors[0]["message"].startswith(
+        "anthropic/claude-opus-5-5 skipped: provider_unbootable (dispatch_id="
+    )
+    assert "egress" not in errors[0]["message"]
+    skips = [e for e in gateway["events"] if e["event"] == "proxy_chain_skip_unbootable"]
+    assert skips[0]["error"] == "egress https://***@egress.example/v1 refused ***"
+
+
+def test_a_direct_resolution_of_an_unbootable_provider_answers_503_without_the_secret(
+    gateway: dict[str, Any],
+) -> None:
+    """D12 (0.12): a route that resolves a provider outside the chain walk gets a named 503.
+
+    The route calls :func:`dependencies.resolve_provider` directly, as any
+    non-walk caller would; the boot error quotes a credentialed URL and a
+    ``ghp_`` token.  The answer is 503 naming the provider and the reason
+    code, and no formatted log line (tracebacks included) holds a secret.
+    """
+    app = create_app()
+
+    @app.get("/test-direct-resolution")
+    def direct_resolution(request: Request) -> dict[str, str]:
+        dependencies.resolve_provider("anthropic", app=request.app, settings=get_settings())
+        return {"resolved": "anthropic"}
+
+    lines: list[str] = []
+    sink = logger.add(lines.append, format="{message} | {extra}", backtrace=True, diagnose=True)
+    try:
+        with TestClient(app, raise_server_exceptions=False) as client:
+            app.state.provider_registry = _LeakyBootRegistry({"claude_code": gateway["tail"]})
+            response = client.get("/test-direct-resolution")
+    finally:
+        logger.remove(sink)
+    assert response.status_code == 503, response.text
+    assert response.json()["error"]["message"] == "provider anthropic: provider_unbootable"
+    logged = "\n".join(lines)
+    assert "egress https://***@egress.example/v1 refused ***" in logged
+    for secret in (LEAKY_URL_SECRET, LEAKY_TOKEN):
+        assert secret not in response.text
+        assert secret not in logged
