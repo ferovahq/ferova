@@ -23,6 +23,7 @@ unchanged.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import time
 from datetime import UTC, datetime, timedelta
@@ -402,6 +403,18 @@ def utc_machine_zone(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureReq
     request.addfinalizer(restore)
     monkeypatch.setenv("TZ", "UTC")
     time.tzset()
+
+
+def test_the_usage_limit_error_annotations_resolve_without_the_type_only_import() -> None:
+    """Reading the signature must not evaluate ``UsageLimit``, imported for type checking only.
+
+    Python 3.11 and 3.13 evaluate an undeferred annotation at definition
+    time, so the module failed to import there with a ``NameError``;
+    Python 3.14 evaluates lazily and hid it. ``inspect.get_annotations``
+    evaluates on 3.14 too, so this is red on every version.
+    """
+    annotations = inspect.get_annotations(SubscriptionLimitError.__init__)
+    assert annotations["limit"] == "UsageLimit"
 
 
 @pytest.mark.usefixtures("utc_machine_zone")

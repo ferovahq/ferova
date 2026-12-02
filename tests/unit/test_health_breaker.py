@@ -188,6 +188,28 @@ def test_ttl_for_reason_quarantine_class(reason: str, expected: float) -> None:
     )
 
 
+def test_ttl_for_reason_subscription_falls_back_to_default_when_unset() -> None:
+    assert (
+        ttl_for_reason(
+            "subscription_exhausted",
+            default_ttl_s=120.0,
+            terminal_ttl_s=604_800.0,
+            quarantine_ttl_s=21_600.0,
+        )
+        == 120.0
+    )
+    assert (
+        ttl_for_reason(
+            "subscription_exhausted",
+            default_ttl_s=120.0,
+            terminal_ttl_s=604_800.0,
+            quarantine_ttl_s=21_600.0,
+            subscription_ttl_s=7_080.0,
+        )
+        == 7_080.0
+    )
+
+
 def test_consecutive_failures_escalate_to_quarantine() -> None:
     """Three trips with reason empty_completion escalate to quarantine TTL;
     the counter survives TTL lapse between trips."""
