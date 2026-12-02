@@ -118,6 +118,33 @@ class ModelRouter:
             if ref.provider_id == "open_router"
         )
 
+    def configured_tail(self, claude_model_name: str) -> ModelRef:
+        """Return the last ref of the configured chain for ``claude_model_name``, unfiltered.
+
+        :meth:`resolve_chain` drops tripped refs, so a chain whose
+        ``claude_code`` tail is held no longer shows it; this reads the
+        configured shape instead (SP-SUBSCRIPTION-LIMIT-IS-NAMED D4).
+        """
+        return self._table.chain_for(claude_model_name).refs[-1]
+
+    def configured_refs_of(self, provider_id: str) -> frozenset[ModelRef]:
+        """Return every ref of ``provider_id`` in any configured chain, every tier included.
+
+        A subscription hold (SP-SUBSCRIPTION-LIMIT-IS-NAMED) is a property
+        of the provider's account, so it holds the provider's refs of the
+        other tiers' chains as well, not only those of the chain that
+        received the answer.
+
+        Args:
+            provider_id: The provider whose refs to list (``claude_code``).
+        """
+        return frozenset(
+            ref
+            for chain in self._table.chains.values()
+            for ref in chain.refs
+            if ref.provider_id == provider_id
+        )
+
     def resolve(self, claude_model_name: str) -> ResolvedModel:
         """Resolve ``claude_model_name`` to the head of its configured chain."""
         head = self._table.chain_for(claude_model_name).refs[0]

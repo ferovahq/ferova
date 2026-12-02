@@ -243,6 +243,64 @@ async def test_credits_none_renders_unavailable(
     assert "  credits: unavailable" in result
 
 
+BUDGET_LINE = "spent 0.25 / 1.00 USD, 25 %, since 2026-11-15"
+UNCHAINED_TRIP = {
+    "ref": "nvidia_nim/unchained-model",
+    "reason": "timeout",
+    "ttl_remaining_s": 90.0,
+    "consecutive_failures": 2,
+}
+
+
+async def test_chain_status_prints_budget_line_when_health_reports_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SP-ANTHROPIC-BUDGET-GUARD D7: the /health budget line follows ``proxy: reachable``."""
+    client = _make_client(
+        health_body={"status": "healthy", "breaker": [], "budget": {"line": BUDGET_LINE}},
+        credits_body={"data": {"total_credits": 20.0, "total_usage": 0.0}},
+    )
+    settings = _settings(monkeypatch, MODEL_SONNET="nvidia_nim/sonnet-model")
+
+    result = await build_chain_status(
+        str(tmp_path / "test.db"),
+        24.0,
+        proxy_url="http://127.0.0.1:8082",
+        client=client,
+        settings=settings,
+    )
+
+    lines = result.splitlines()
+    proxy_at = lines.index("  proxy: reachable")
+    assert lines[proxy_at + 1] == f"  budget:  {BUDGET_LINE}"
+
+
+@pytest.mark.parametrize(
+    "budget", ["spent 0.25 / 1.00 USD", [BUDGET_LINE], {}, {"line": ""}], ids=repr
+)
+async def test_chain_status_ignores_a_non_dict_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, budget: object
+) -> None:
+    """A malformed /health ``budget`` prints no budget line and the breaker lines still render."""
+    client = _make_client(
+        health_body={"status": "healthy", "breaker": [UNCHAINED_TRIP], "budget": budget},
+        credits_body={"data": {"total_credits": 20.0, "total_usage": 0.0}},
+    )
+    settings = _settings(monkeypatch, MODEL_SONNET="nvidia_nim/sonnet-model")
+
+    result = await build_chain_status(
+        str(tmp_path / "test.db"),
+        24.0,
+        proxy_url="http://127.0.0.1:8082",
+        client=client,
+        settings=settings,
+    )
+
+    assert "  proxy: reachable" in result
+    assert "budget:" not in result
+    assert "  breaker (unchained): nvidia_nim/unchained-model" in result
+
+
 def test_cli_argv_parsing_and_exit_zero(tmp_path: Path) -> None:
     """--window-hours, --db-path, --proxy-url are accepted; exit 0 always."""
     db = tmp_path / "test.db"

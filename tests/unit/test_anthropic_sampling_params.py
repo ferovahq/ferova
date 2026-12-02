@@ -41,6 +41,8 @@ from repoach.llm_proxy.providers.catalog import PROVIDER_DESCRIPTORS
 from repoach.llm_proxy.providers.open_router import OpenRouterProvider
 from repoach.llm_proxy.providers.registry import _build_generic_anthropic
 from repoach.llm_proxy.routing import reset_breaker
+from repoach.providers import prices as prices_module
+from repoach.providers.prices import ANTHROPIC_HOST, PRICES_READ_ON, price_row
 from tests.provider_fakes import FakeAnthropicServer
 from tests.unit.test_provider_select import PROVIDER_ENV
 from tests.unit.test_universal_install import _repo
@@ -206,6 +208,11 @@ def test_only_the_anthropic_descriptor_declares_fixed_sampling() -> None:
 def clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A clone configured for the in-process ``anthropic`` provider and no gateway.
 
+    The provider is metered (SP-ANTHROPIC-BUDGET-GUARD): the clone gets a
+    budget and a spend table under ``tmp_path``, and the loopback server
+    is priced like ``api.anthropic.com`` for the two models posted, so
+    the guard admits the call this test inspects.
+
     Args:
         tmp_path: Pytest temporary directory.
         monkeypatch: Pytest monkeypatch fixture.
@@ -217,9 +224,21 @@ def clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg_data"))
     for name in PROVIDER_ENV:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.delenv("REPOACH_LLM_PROXY_BASE_URL", raising=False)
+    for name in ("REPOACH_LLM_PROXY_BASE_URL", "REPOACH_BUDGET_PERIOD", "REPOACH_BUDGET_SINCE"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("REPOACH_PROVIDER", "anthropic")
     monkeypatch.setenv("REPOACH_ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setenv("REPOACH_BUDGET_USD", "100")
+    monkeypatch.setenv("REPOACH_BUDGET_DB_PATH", str(tmp_path / "spend.db"))
+    monkeypatch.setenv("REPOACH_DB_PATH", str(tmp_path / "review.db"))
+    for model in ("claude-sonnet-5-5", "claude-sonnet-5"):
+        row = price_row(ANTHROPIC_HOST, model, on=PRICES_READ_ON)
+        assert row is not None
+        monkeypatch.setitem(
+            prices_module._BY_KEY,
+            ("127.0.0.1", model),
+            row.model_copy(update={"host": "127.0.0.1"}),
+        )
     repo = _repo(tmp_path / "clone")
     monkeypatch.chdir(repo)
     monkeypatch.setattr(core_config, "_settings", None)

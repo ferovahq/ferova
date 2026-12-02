@@ -18,6 +18,7 @@ decision refuses, one reason per line, when:
 | `<n> unverified blocking finding(s): …` | a blocking finding has no verifier, or is still proposed |
 | `<n> unresolved review thread(s)` | review threads are open on the pull request (a nit opens none, see below) |
 | `review threads unreadable: <why>` | the forge could not say how many threads are open |
+| `review incomplete …` after `budget exhausted: <spent> of <budget> USD, window <first>..<last> (monthly); next hop not taken` (the default `monthly` period) or `budget exhausted: <spent> of <budget> USD since <date>; next hop not taken` (the `since` period) | the metered Anthropic budget refused the reviewers' calls under `[budget].on_exhausted = "refuse"` (or on the `anthropic` kind, which has no next hop), so the review ended `ERROR` (SP-ANTHROPIC-BUDGET-GUARD D7, D9); under the default `next_hop` the review finishes on the chain's next hop and its report says `reviewed on the subscription`, which refuses nothing |
 
 When any of these refuses, the lines naming the findings of older heads
 still blocking after their re-check at head follow them.
@@ -354,6 +355,26 @@ token maximum…`), the candidate is not tripped, and the caller receives
 Sentinel's answer on #288 was four replies of thinking and nothing else,
 $2.16 a try, and its failure tripped `claude_code/opus`, so the judge
 calls that followed found no opus candidate left.
+
+A Claude subscription that ran out of its usage window is not a
+transport error either. The `claude` CLI's usage-limit answer
+(`api_error` `usage_limit_reached`, status 429, `You've hit your 5-hour
+limit · resets 1:50pm (Europe/Paris)`; the error class `rate_limit` alone
+is shared with temporary throttles and is not enough) is the failover
+reason `subscription_exhausted`: one answer holds every `claude_code/*`
+ref of every configured chain at once, until the reset time the answer
+named, `[provider].subscription_hold_s` of `repoach.toml` (1800 s by
+default) when it named none or a time already past, never more than
+18 000 s (the window is five hours). The hold counts no strike, so
+it never escalates to the six-hour quarantine, and the first request
+after the reset is dispatched. A review whose chain loses its last hop
+to the hold ends `ERROR` with `[parse_failed:TRANSPORT] provider refused,
+not retried — SubscriptionExhaustedError: subscription exhausted on
+claude_code until 15:00 CET (the CLI's own answer); …`, which no loop
+and no `retry` job repeats (`incomplete_cause` is `other`); `/health`
+lists `holds` and `repoach chain-status` prints `claude_code:
+subscription_exhausted until 15:00 CET`
+(SP-SUBSCRIPTION-LIMIT-IS-NAMED).
 
 In CI each job proxy keeps its breaker in its own `runner.temp`
 (`REPOACH_BREAKER_PROBE_SEED_DB`), so one job's trips never lock the
