@@ -16,6 +16,7 @@ from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 from loguru import logger
 
+from repoach.core.redaction import redact_error
 from repoach.llm_proxy.config.settings import Settings
 from repoach.llm_proxy.core.anthropic import (
     format_error_event,
@@ -657,6 +658,64 @@ class ClaudeProxyService:
                 ttl_s=effective_ttl,
             )
 
+    def _boot_or_skip(
+        self,
+        candidate: ResolvedModel,
+        *,
+        dispatch_id: str,
+        attempt_index: int,
+        chain_length: int,
+        prior_failures: list[tuple[str, str]],
+        hop_breakdown: list[dict[str, Any]],
+        unbootable_causes: list[str],
+    ) -> BaseProvider | None:
+        """Return the candidate's provider, or skip a candidate that fails to boot (D12).
+
+        A getter that raises :class:`ProviderError` records the failure and
+        the hop, logs ``proxy_chain_skip_unbootable`` and trips the
+        candidate's breaker ref under :data:`UNBOOTABLE_REASON`. The
+        factory message may quote a configuration value, so it passes
+        through :func:`~repoach.core.redaction.redact_error` before any log
+        and never reaches the client: the hop and the client-facing cause
+        carry the ref and the reason code only.
+
+        Args:
+            candidate: The chain candidate to build.
+            dispatch_id: The walk's dispatch id.
+            attempt_index: The candidate's position in the chain.
+            chain_length: The number of candidates in the chain.
+            prior_failures: The walk's logged failures, appended to.
+            hop_breakdown: The walk's per-hop outcomes, appended to.
+            unbootable_causes: The client-facing causes, appended
+                ``<ref> skipped: provider_unbootable``.
+
+        Returns:
+            The provider, or ``None`` when the candidate was skipped.
+        """
+        try:
+            return self._provider_getter(candidate.provider_id)
+        except ProviderError as exc:
+            ref = candidate.provider_model_ref
+            detail = redact_error(exc.message)[:200]
+            logger.warning(
+                "proxy_chain_skip_unbootable",
+                dispatch_id=dispatch_id,
+                candidate=ref,
+                attempt=attempt_index + 1,
+                chain_length=chain_length,
+                chain_remaining=chain_length - attempt_index - 1,
+                reason=UNBOOTABLE_REASON,
+                error_type=type(exc).__name__,
+                error=detail,
+            )
+            prior_failures.append((ref, f"{UNBOOTABLE_REASON}: {detail}"))
+            hop_breakdown.append(
+                {"provider_model_ref": ref, "reason": UNBOOTABLE_REASON, "elapsed_s": 0.0}
+            )
+            unbootable_causes.append(f"{ref} skipped: {UNBOOTABLE_REASON}")
+            self._trip_breaker(candidate, UNBOOTABLE_REASON)
+            return None
+
     def _persist_breaker_state(self, ref: ModelRef) -> None:
         """Write-through *ref*'s current breaker state (SP-PROXY-STATE-PERSIST).
 
@@ -905,11 +964,12 @@ class ClaudeProxyService:
         so the client's turn cost sums every one.
 
         SP-ANTHROPIC-BUDGET-GUARD D12: a candidate whose provider fails to
-        boot (the getter raises :class:`ProviderError`) is skipped with
-        :data:`UNBOOTABLE_REASON` and its message, logged as
-        ``proxy_chain_skip_unbootable``, and its breaker ref is tripped
-        under that reason; the walk goes on to the next ref.  A chain that
-        is exhausted names every such skipped cause in its terminal error.
+        boot (the getter raises :class:`ProviderError`) is skipped by
+        :meth:`_boot_or_skip` with :data:`UNBOOTABLE_REASON`, its
+        scrubbed message logged as ``proxy_chain_skip_unbootable``, and its
+        breaker ref is tripped under that reason; the walk goes on to the
+        next ref.  A chain that is exhausted names every skipped ref and the
+        reason code in its terminal error, never the message.
         """
         dispatch_id = f"disp_{uuid.uuid4().hex[:12]}"
         deadline = time.monotonic() + self._settings.dispatch_total_budget_s
@@ -932,31 +992,16 @@ class ClaudeProxyService:
                 )
                 continue
 
-            try:
-                provider = self._provider_getter(candidate.provider_id)
-            except ProviderError as exc:
-                cause = f"{UNBOOTABLE_REASON}: {exc.message[:200]}"
-                prior_failures.append((candidate.provider_model_ref, cause))
-                unbootable_causes.append(f"{candidate.provider_model_ref} skipped: {cause}")
-                hop_breakdown.append(
-                    {
-                        "provider_model_ref": candidate.provider_model_ref,
-                        "reason": cause,
-                        "elapsed_s": 0.0,
-                    }
-                )
-                logger.warning(
-                    "proxy_chain_skip_unbootable",
-                    dispatch_id=dispatch_id,
-                    candidate=candidate.provider_model_ref,
-                    attempt=attempt_index + 1,
-                    chain_length=len(chain),
-                    chain_remaining=len(chain) - attempt_index - 1,
-                    reason=UNBOOTABLE_REASON,
-                    error_type=type(exc).__name__,
-                    error=exc.message[:200],
-                )
-                self._trip_breaker(candidate, UNBOOTABLE_REASON)
+            provider = self._boot_or_skip(
+                candidate,
+                dispatch_id=dispatch_id,
+                attempt_index=attempt_index,
+                chain_length=len(chain),
+                prior_failures=prior_failures,
+                hop_breakdown=hop_breakdown,
+                unbootable_causes=unbootable_causes,
+            )
+            if provider is None:
                 continue
             limiter = provider.rate_limiter
             if limiter is not None and limiter.is_blocked():
