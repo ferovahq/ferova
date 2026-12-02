@@ -28,6 +28,7 @@ from repoach.project.config import (
     _decode_error_line,
     load_project_config,
     parse_project_config,
+    resolve_budget_period,
     resolve_budget_section,
 )
 from repoach.project.measure import census, layout, measure_defaults
@@ -526,6 +527,20 @@ def test_resolve_budget_section_names_the_origin_of_an_invalid_value(
         with pytest.raises(ConfigError) as file_info:
             load_project_config(tmp_path)
         assert f"key 'budget.{setting}'" in str(file_info.value)
+
+
+@pytest.mark.parametrize(
+    ("period", "since", "expected"),
+    [
+        ("since", "2026-11-15", "since"),
+        ("monthly", None, "monthly"),
+    ],
+)
+def test_resolve_budget_period_honours_an_explicit_period(
+    period: str, since: str | None, expected: str
+) -> None:
+    """SP-ANTHROPIC-BUDGET-GUARD D9: an explicit period that pairs with its first day is the window."""
+    assert resolve_budget_period(period, since) == expected
 
 
 def test_undeclared_commands_are_skipped_with_a_reason_on_a_foreign_repo(
