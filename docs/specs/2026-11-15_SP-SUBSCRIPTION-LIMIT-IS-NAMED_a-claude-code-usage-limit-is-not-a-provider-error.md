@@ -1,11 +1,11 @@
 ---
 id: SP-SUBSCRIPTION-LIMIT-IS-NAMED
 title: A Claude Code usage limit is classified as subscription_exhausted, scoped to the provider, held until the window resets, and named in the review
-version: 0.3
+version: 0.4
 status: approved
 author: agent
 created: 2026-11-15
-updated: 2026-11-18
+updated: 2026-12-02
 
 owns:
   code: [src/repoach/llm_proxy/providers/claude_code/usage_limit.py, tests/unit/test_claude_code_usage_limit.py, tests/fixtures/claude_code/usage_limit.json]
@@ -336,6 +336,35 @@ flowchart LR
 - `/health` gains `holds`, one entry per held provider (`provider`,
   `reason`, `until`, `line`); `chain-status` prints the same line and no
   `quarantined` line for a held ref.
+
+## Amendments (v0.4, 2026-12-02: merged with SP-ANTHROPIC-BUDGET-GUARD)
+
+`develop` gained SP-ANTHROPIC-BUDGET-GUARD (PR #339) after v0.3. Both
+behaviours are kept; where they overlap, the budget guard's names and
+structure win. What changes in this spec's reading:
+
+- Edge case "a metered hop exists ahead in the chain": true only while
+  the guard admits it. A metered hop skipped for `budget_exhausted`,
+  `unpriced_model` or `budget_ledger_unwritable` under the default
+  `on_exhausted = next_hop` lets the walk reach the `claude_code` tail;
+  if that tail answers its usage limit, the walk ends
+  `subscription_exhausted` with the gateway tail `every hop ahead of it in
+  the chain failed or was skipped`. Under `on_exhausted = refuse` the
+  budget refusal ends the walk first and this answer is never seen.
+- `AgentError.code` lists `budget_exhausted`, `unpriced_model`,
+  `budget_ledger_unwritable` and `subscription_exhausted`.
+  `ProxyGatewayClient` maps the budget codes through `REFUSAL_ERRORS`
+  first, then `subscription_exhausted` to `SubscriptionExhaustedError`.
+- `GatewayError` now carries the upstream `status` (budget guard D11).
+  The direct provider's `SubscriptionExhaustedError` keeps the CLI's
+  429, so `failed_call_is_billed` books no spend for it; pinned by
+  `test_direct_provider_raises_not_retryable`.
+- A failover that strikes (`reason not in NO_TRIP_REASONS`, which now
+  also holds `invalid_request`) trips the breaker with `hold_s` from the
+  error's `ttl_s`, so the hold of D2 is unchanged.
+- `/health` carries both `budget` and `holds`; `chain-status` prints
+  `proxy: reachable`, then the `budget:` line, then one hold line per
+  held provider, then the breaker lines without the held refs.
 
 ## Open Questions
 - None. Decided by the owner on 2026-11-15: Q1 (default hold when the CLI names no time) — 1800 s, capped at 18 000 s; Q2 (the fixture) — recorded, never invented. On 2026-11-17 the owner ruled that repoach serves everyone, so no test, fixture or oracle depends on the owner's account, machine or calendar: the fixture is taken from the CLI transcripts that already exist (D1 amendment), not from a capture at the next limit.
