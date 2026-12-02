@@ -393,6 +393,13 @@ def budget_period_problem(period: str | None, since: str | None) -> str | None:
 def resolve_budget_period(period: str | None, since: str | None) -> BudgetPeriod:
     """Return the window period: the one set, else ``since`` when a first day is set, else ``monthly`` (D9).
 
+    Args:
+        period: ``[budget].period`` as resolved (env first), None when unset.
+        since: ``[budget].since`` as resolved (env first), None when unset.
+
+    Returns:
+        ``monthly`` or ``since``.
+
     Raises:
         ValueError: :func:`budget_period_problem` names the pair.
     """

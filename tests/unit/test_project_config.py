@@ -543,6 +543,18 @@ def test_resolve_budget_period_honours_an_explicit_period(
     assert resolve_budget_period(period, since) == expected
 
 
+def test_resolve_budget_period_explicit_wins_and_conflict_raises() -> None:
+    """SP-ANTHROPIC-BUDGET-GUARD D9: explicit, default and refused pairs of the period resolver."""
+    assert resolve_budget_period("since", "2026-11-15") == "since"
+    assert resolve_budget_period("monthly", None) == "monthly"
+    assert resolve_budget_period(None, "2026-11-15") == "since"
+    assert resolve_budget_period(None, None) == "monthly"
+    with pytest.raises(ValueError, match="budget period conflict"):
+        resolve_budget_period("monthly", "2026-11-15")
+    with pytest.raises(ValueError, match="needs a first day"):
+        resolve_budget_period("since", None)
+
+
 def test_undeclared_commands_are_skipped_with_a_reason_on_a_foreign_repo(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
