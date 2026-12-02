@@ -25,6 +25,7 @@ from repoach.llm_proxy.core.anthropic import (
 )
 from repoach.llm_proxy.providers.base import BaseProvider
 from repoach.llm_proxy.providers.exceptions import (
+    UNBOOTABLE_REASON,
     APIError,
     AuthenticationError,
     BillingError,
@@ -79,15 +80,6 @@ still fails over, since the next candidate may accept the same request,
 but it strikes nothing: the same request would be rejected again, and
 the provider is healthy."""
 
-UNBOOTABLE_REASON = "provider_unbootable"
-"""The skip reason of a candidate whose provider failed to boot (SP-ANTHROPIC-BUDGET-GUARD D12).
-
-The provider getter raised a :class:`ProviderError` while building it (a
-missing credential, a refused key).  On 2026-12-02 the CI review job of
-PR #347 answered 503 to every ``/v1/agent`` call because one such
-provider, ``anthropic``, took the whole request down; the walk now skips
-that candidate by name, trips its breaker ref under this reason so
-``/health`` names it, and dispatches the next ref."""
 
 TokenCounter = Callable[[list[Any], str | list[Any] | None, list[Any] | None], int]
 

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
 from loguru import logger
 
@@ -27,6 +28,7 @@ from repoach.agent_engine import adapters
 from repoach.agent_engine.adapters import ProxyGatewayClient
 from repoach.core import config as core_config
 from repoach.llm.capability import CapabilityTier
+from repoach.llm_proxy.api import dependencies
 from repoach.llm_proxy.api.app import create_app
 from repoach.llm_proxy.api.model_router import ResolvedModel
 from repoach.llm_proxy.api.models.agent_v1 import Message as AgentMessage
@@ -1153,3 +1155,37 @@ def test_an_unbootable_provider_message_is_scrubbed_from_the_log_and_kept_out_of
     assert "egress" not in errors[0]["message"]
     skips = [e for e in gateway["events"] if e["event"] == "proxy_chain_skip_unbootable"]
     assert skips[0]["error"] == "egress https://***@egress.example/v1 refused ***"
+
+
+def test_a_direct_resolution_of_an_unbootable_provider_answers_503_without_the_secret(
+    gateway: dict[str, Any],
+) -> None:
+    """D12 (0.12): a route that resolves a provider outside the chain walk gets a named 503.
+
+    The route calls :func:`dependencies.resolve_provider` directly, as any
+    non-walk caller would; the boot error quotes a credentialed URL and a
+    ``ghp_`` token.  The answer is 503 naming the provider and the reason
+    code, and no formatted log line (tracebacks included) holds a secret.
+    """
+    app = create_app()
+
+    @app.get("/test-direct-resolution")
+    def direct_resolution(request: Request) -> dict[str, str]:
+        dependencies.resolve_provider("anthropic", app=request.app, settings=get_settings())
+        return {"resolved": "anthropic"}
+
+    lines: list[str] = []
+    sink = logger.add(lines.append, format="{message} | {extra}", backtrace=True, diagnose=True)
+    try:
+        with TestClient(app, raise_server_exceptions=False) as client:
+            app.state.provider_registry = _LeakyBootRegistry({"claude_code": gateway["tail"]})
+            response = client.get("/test-direct-resolution")
+    finally:
+        logger.remove(sink)
+    assert response.status_code == 503, response.text
+    assert response.json()["error"]["message"] == "provider anthropic: provider_unbootable"
+    logged = "\n".join(lines)
+    assert "egress https://***@egress.example/v1 refused ***" in logged
+    for secret in (LEAKY_URL_SECRET, LEAKY_TOKEN):
+        assert secret not in response.text
+        assert secret not in logged
