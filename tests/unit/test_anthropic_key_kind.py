@@ -1,11 +1,11 @@
-"""A user-level Anthropic key is refused by name unless its workspace id travels (SP-ANTHROPIC-BUDGET-GUARD D6, G6)."""
+"""A user-level Anthropic key carries its workspace id when one is set, and is sent without it otherwise (SP-ANTHROPIC-BUDGET-GUARD D6, G6)."""
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 
 from repoach.agent_engine.agent_loop import AgentLoop
 from repoach.cli.doctor_cmds import budget_report
@@ -14,19 +14,17 @@ from repoach.core import paths
 from repoach.core.config import Settings
 from repoach.core.paths import legacy_env_file as real_legacy_env_file
 from repoach.llm.capability import CapabilityTier
-from repoach.llm_proxy.api.app import create_app
 from repoach.llm_proxy.config.settings import get_settings
-from repoach.llm_proxy.routing import reset_breaker
+from repoach.llm_proxy.providers.anthropic_messages import AnthropicMessagesTransport
+from repoach.llm_proxy.providers.registry import create_provider
 from repoach.providers import prices as prices_module
 from repoach.providers.budget import (
-    USER_KEY_MESSAGE,
+    USER_KEY_WARNING,
     WORKSPACE_HEADER,
     key_kind,
     reset_budget_process_state,
 )
-from repoach.providers.errors import ProviderConfigError
 from repoach.providers.prices import ANTHROPIC_HOST, PRICES_READ_ON, price_row
-from repoach.providers.select import build_direct_provider, resolve_route
 from tests.provider_fakes import FakeAnthropicServer
 from tests.unit.test_provider_select import PROVIDER_ENV
 from tests.unit.test_universal_install import _git, _repo
@@ -74,51 +72,46 @@ def test_key_kind_names_the_kind_only() -> None:
     assert key_kind("something-else") == "unknown"
 
 
-def _gateway_boot_refusal(
-    state_db: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
-) -> str:
-    """Ask the real gateway for a turn on ``anthropic/…`` and return why it refused to boot the provider."""
-    reset_breaker()
-    monkeypatch.setenv("REPOACH_ANTHROPIC_AUTH_TOKEN", "test-token")
-    monkeypatch.setenv("MODEL_OPUS", "anthropic/claude-opus-5-5")
+def _gateway_anthropic_headers(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> dict[str, str]:
+    """Boot the gateway's real ``anthropic`` provider on :data:`USER_KEY` and return its request headers."""
     get_settings.cache_clear()
     request.addfinalizer(get_settings.cache_clear)
-    monkeypatch.setattr(get_settings(), "anthropic_auth_token", "test-token")
-    monkeypatch.setattr(get_settings(), "breaker_state_persist_enabled", False)
-    monkeypatch.setattr(get_settings(), "breaker_probe_seed_db", str(state_db))
-    app = create_app()
-    with TestClient(app, raise_server_exceptions=False) as client:
-        response = client.post(
-            "/v1/agent",
-            json={
-                "capability": "opus",
-                "messages": [{"role": "user", "content": [{"type": "text", "text": "x"}]}],
-            },
-            headers={"x-api-key": "test-token"},
-        )
-    return response.text
+    monkeypatch.setattr(get_settings(), "anthropic_api_key", USER_KEY)
+    provider = create_provider("anthropic", get_settings())
+    try:
+        assert isinstance(provider, AnthropicMessagesTransport)
+        return provider._request_headers()
+    finally:
+        asyncio.run(provider.cleanup())
 
 
-def test_user_level_key_without_workspace_id_is_refused_by_name_without_the_key(
+def test_user_level_key_without_workspace_id_is_sent_without_the_header_and_doctor_warns(
     clone: Path,
     monkeypatch: pytest.MonkeyPatch,
     capfd: pytest.CaptureFixture[str],
     request: pytest.FixtureRequest,
 ) -> None:
+    """D6 (0.11): no workspace id → the key is used, the header is absent, ``doctor`` warns."""
     monkeypatch.setenv("REPOACH_ANTHROPIC_API_KEY", USER_KEY)
-    with pytest.raises(ProviderConfigError) as direct:
-        build_direct_provider(resolve_route(clone), timeout_s=1.0)
-    assert str(direct.value) == USER_KEY_MESSAGE
-    assert "user-level" in str(direct.value)
+    monkeypatch.setenv("REPOACH_MODEL_SONNET", "claude-sonnet-5-5")
+    _price_loopback(monkeypatch, "claude-sonnet-5-5")
+    with FakeAnthropicServer(text="ok") as server:
+        monkeypatch.setenv("REPOACH_ANTHROPIC_BASE_URL", server.base_url)
+        AgentLoop(capability=CapabilityTier.SONNET, max_tokens=50).run_oneshot("one")
+    (sent,) = server.requests
+    assert WORKSPACE_HEADER not in {k.lower() for k in sent["headers"]}
 
-    gateway = _gateway_boot_refusal(clone.parent / "gateway-state.db", monkeypatch, request)
-    assert USER_KEY_MESSAGE in gateway
+    gateway_headers = _gateway_anthropic_headers(monkeypatch, request)
+    assert WORKSPACE_HEADER not in {k.lower() for k in gateway_headers}
 
-    lines, problems = budget_report(clone, Settings())
-    assert USER_KEY_MESSAGE in problems
+    lines, problems, warnings = budget_report(clone, Settings())
+    assert warnings == [USER_KEY_WARNING]
+    assert problems == []
     assert any(line.startswith("anthropic_key_kind=user ") for line in lines)
 
-    printed = "\n".join([str(direct.value), gateway, *lines, *problems])
+    printed = "\n".join([*lines, *problems, *warnings])
     captured = capfd.readouterr()
     for text in (printed, captured.out, captured.err):
         assert _key_characters(USER_KEY) not in text
@@ -130,14 +123,18 @@ def test_a_committed_env_file_never_supplies_the_workspace_id(
     clone: Path, monkeypatch: pytest.MonkeyPatch, env_file: str
 ) -> None:
     monkeypatch.setenv("REPOACH_ANTHROPIC_API_KEY", USER_KEY)
+    monkeypatch.setenv("REPOACH_MODEL_SONNET", "claude-sonnet-5-5")
     monkeypatch.setattr(paths, "legacy_env_file", real_legacy_env_file)
+    _price_loopback(monkeypatch, "claude-sonnet-5-5")
     (clone / "pyproject.toml").write_text('[project]\nname = "repoach"\n', encoding="utf-8")
     (clone / env_file).write_text(COMMITTED_WORKSPACE_ID, encoding="utf-8")
     _git(clone, "add", "-f", "pyproject.toml", env_file)
     _git(clone, "commit", "-q", "-m", "pull request")
-    with pytest.raises(ProviderConfigError) as refused:
-        build_direct_provider(resolve_route(clone), timeout_s=1.0)
-    assert str(refused.value) == USER_KEY_MESSAGE
+    with FakeAnthropicServer(text="ok") as server:
+        monkeypatch.setenv("REPOACH_ANTHROPIC_BASE_URL", server.base_url)
+        AgentLoop(capability=CapabilityTier.SONNET, max_tokens=50).run_oneshot("one")
+    (sent,) = server.requests
+    assert WORKSPACE_HEADER not in {k.lower() for k in sent["headers"]}
 
 
 def test_workspace_header_travels_when_the_id_is_set(
@@ -156,8 +153,9 @@ def test_workspace_header_travels_when_the_id_is_set(
     headers = [{k.lower(): v for k, v in r["headers"].items()} for r in server.requests]
     assert [h.get(WORKSPACE_HEADER) for h in headers] == ["wrkspc_fixture", "wrkspc_fixture"]
 
-    lines, problems = budget_report(clone, Settings())
-    assert USER_KEY_MESSAGE not in problems
+    lines, problems, warnings = budget_report(clone, Settings())
+    assert warnings == []
+    assert problems == []
     assert any("REPOACH_ANTHROPIC_WORKSPACE_ID present" in line for line in lines)
 
 

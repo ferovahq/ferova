@@ -31,6 +31,45 @@ class ProviderError(Exception):
         }
 
 
+UNBOOTABLE_REASON = "provider_unbootable"
+"""The reason code of a provider that failed to boot (SP-ANTHROPIC-BUDGET-GUARD D12).
+
+The provider factory raised a :class:`ProviderError` while building it (a
+missing credential, a refused key).  On 2026-12-02 the CI review job of
+PR #347 answered 503 to every ``/v1/agent`` call because one such
+provider, ``anthropic``, took the whole request down; the chain walk now
+skips that candidate by name, trips its breaker ref under this reason so
+``/health`` names it, and dispatches the next ref."""
+
+
+class ProviderUnbootableError(ProviderError):
+    """Raised when a provider's factory fails to build it (SP-ANTHROPIC-BUDGET-GUARD D12).
+
+    :attr:`message` holds the factory's message already scrubbed by
+    :func:`~repoach.core.redaction.redact_error`, for logs only.  A route
+    that resolves a provider outside the chain walk answers 503 with
+    the provider type and :data:`UNBOOTABLE_REASON` only, so the client
+    never learns which credential the gateway lacks.
+
+    Attributes:
+        provider_type: The provider id whose factory failed.
+    """
+
+    def __init__(self, provider_type: str, scrubbed_message: str):
+        super().__init__(scrubbed_message, status_code=503, error_type="api_error")
+        self.provider_type = provider_type
+
+    def to_anthropic_format(self) -> dict:
+        """Return the client-facing error: the provider type and the reason code only."""
+        return {
+            "type": "error",
+            "error": {
+                "type": self.error_type,
+                "message": f"provider {self.provider_type}: {UNBOOTABLE_REASON}",
+            },
+        }
+
+
 class AuthenticationError(ProviderError):
     """Raised when API key is invalid or missing."""
 
