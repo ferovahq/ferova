@@ -11,14 +11,26 @@ from loguru import logger
 
 from repoach.llm_proxy.providers.base import BaseProvider, ProviderConfig
 from repoach.llm_proxy.providers.error_mapping import map_error, provider_error_message
+from repoach.llm_proxy.providers.exceptions import ProviderError
 
 ANTHROPIC_DEFAULT_MAX_TOKENS = 81920
+WORKSPACE_HEADER = "anthropic-workspace-id"
+"""The header a user-level key needs (SP-ANTHROPIC-BUDGET-GUARD D6)."""
 ANTHROPIC_MESSAGES_API_VERSION = "2023-06-01"
 StreamChunkMode = Literal["line", "event"]
+SAMPLING_PARAMS: tuple[str, ...] = ("temperature", "top_p", "top_k")
+"""Request fields omitted for a model in the transport's ``sampling_fixed_models``."""
 
 
 class AnthropicMessagesTransport(BaseProvider):
-    """Base class for providers that stream from an Anthropic-compatible endpoint."""
+    """Base class for providers that stream from an Anthropic-compatible endpoint.
+
+    Attributes:
+        stream_chunk_mode: How ``_iter_stream_chunks`` groups the upstream
+            SSE lines. ``"line"`` yields each line, ``"event"`` yields one
+            whole SSE event per chunk, which the failover peek needs to see
+            a reply as content. Subclasses may override the class default.
+    """
 
     stream_chunk_mode: StreamChunkMode = "line"
 
@@ -28,10 +40,36 @@ class AnthropicMessagesTransport(BaseProvider):
         *,
         provider_name: str,
         default_base_url: str,
+        stream_chunk_mode: StreamChunkMode | None = None,
+        sampling_fixed_models: frozenset[str] = frozenset(),
+        workspace_id: str = "",
     ):
+        """Create the transport and its HTTP client.
+
+        Args:
+            config: Provider configuration carrying the API key, base URL,
+                proxy and timeouts.
+            provider_name: Name used for logs and the scoped rate limiter.
+            default_base_url: Base URL used when ``config.base_url`` is unset.
+            stream_chunk_mode: Chunk mode for this instance. ``None`` keeps
+                the class default, so a subclass that declares its own
+                ``stream_chunk_mode`` (OpenRouter streams whole events) is
+                not reset to ``"line"`` by ``super().__init__``.
+            sampling_fixed_models: Upstream model ids whose requests must
+                not carry ``temperature``, ``top_p`` or ``top_k``; the
+                catalog descriptor's ``sampling_fixed_models``. Empty keeps
+                every request's sampling fields.
+            workspace_id: Workspace id a user-level key sends as
+                ``anthropic-workspace-id``; empty sends no such header
+                (SP-ANTHROPIC-BUDGET-GUARD D6).
+        """
         super().__init__(config)
+        if stream_chunk_mode is not None:
+            self.stream_chunk_mode = stream_chunk_mode
         self._provider_name = provider_name
+        self._sampling_fixed_models = sampling_fixed_models
         self._api_key = config.api_key
+        self._workspace_id = workspace_id.strip()
         self._base_url = (config.base_url or default_base_url).rstrip("/")
         self._global_rate_limiter = self._scoped_rate_limiter(provider_name)
         self._client = httpx.AsyncClient(
@@ -52,15 +90,34 @@ class AnthropicMessagesTransport(BaseProvider):
         credential-bearing header shape a direct ``anthropic`` provider
         needs. Subclasses whose upstream expects a different auth scheme
         (e.g. OpenRouter's ``Authorization: Bearer``) override this.
+        A user-level key travels with ``anthropic-workspace-id`` on every
+        call when a workspace id was given (SP-ANTHROPIC-BUDGET-GUARD D6).
         """
-        return {
+        headers = {
             "Content-Type": "application/json",
             "x-api-key": self._api_key,
             "anthropic-version": ANTHROPIC_MESSAGES_API_VERSION,
         }
+        if self._workspace_id:
+            headers[WORKSPACE_HEADER] = self._workspace_id
+        return headers
 
     def _build_request_body(self, request: Any) -> dict:
-        """Build a native Anthropic request body."""
+        """Build a native Anthropic request body.
+
+        For a model in ``sampling_fixed_models`` the sampling fields are
+        left out: the upstream answers 400 to any value of them (measured
+        on api.anthropic.com, see
+        :data:`repoach.llm_proxy.providers.catalog.ANTHROPIC_FIXED_SAMPLING_MODELS`),
+        while the callers' temperature is a preference, not a requirement.
+
+        Args:
+            request: The Anthropic Messages request, its ``model`` already
+                resolved to the upstream id.
+
+        Returns:
+            The JSON body posted to ``/messages``.
+        """
         thinking_enabled = self._is_thinking_enabled(request)
         body = request.model_dump(exclude_none=True)
 
@@ -79,6 +136,17 @@ class AnthropicMessagesTransport(BaseProvider):
 
         if "max_tokens" not in body:
             body["max_tokens"] = ANTHROPIC_DEFAULT_MAX_TOKENS
+
+        if body.get("model") in self._sampling_fixed_models:
+            dropped = [name for name in SAMPLING_PARAMS if body.pop(name, None) is not None]
+            if dropped:
+                logger.info(
+                    "{}_SAMPLING_OMITTED: model={} rejects {}; omitted {}",
+                    self._provider_name,
+                    body["model"],
+                    ", ".join(SAMPLING_PARAMS),
+                    ", ".join(dropped),
+                )
 
         return body
 
@@ -179,6 +247,7 @@ class AnthropicMessagesTransport(BaseProvider):
         error_message: str,
         sent_any_event: bool,
         status_code: int | None = None,
+        error_type: str | None = None,
     ) -> Iterator[str]:
         """Emit a native Anthropic error event.
 
@@ -187,8 +256,18 @@ class AnthropicMessagesTransport(BaseProvider):
         (SP-BREAKER-LIVE-REASONS); included in the error payload only
         when recovered so a caller unable to derive it sees the exact
         same shape as before this field existed.
+
+        ``error_type`` is the Anthropic error type of the mapped upstream
+        failure, e.g. ``invalid_request_error`` for a 400. It replaces the
+        generic ``api_error`` so the failover peek can name the cause and
+        the dispatcher can tell a rejected request from a provider outage
+        (SP-REVIEW-SURVIVES-TRANSPORT-FAILURES D12). A failure that maps to
+        no provider error, such as a transport error, keeps ``api_error``.
         """
-        error_payload: dict[str, Any] = {"type": "api_error", "message": error_message}
+        error_payload: dict[str, Any] = {
+            "type": error_type or "api_error",
+            "message": error_message,
+        }
         if status_code is not None:
             error_payload["status_code"] = status_code
         error_event = {"type": "error", "error": error_payload}
@@ -262,16 +341,14 @@ class AnthropicMessagesTransport(BaseProvider):
             except Exception as error:
                 logger.error("{}_ERROR:{} {}: {}", tag, req_tag, type(error).__name__, error)
                 error_message = self._get_error_message(error, request_id)
-                status_code = getattr(
-                    map_error(
-                        error,
-                        rate_limiter=self._global_rate_limiter,
-                        rate_limit_block_default_s=self._config.rate_limit_block_default_s,
-                        rate_limit_block_max_s=self._config.rate_limit_block_max_s,
-                    ),
-                    "status_code",
-                    None,
+                mapped = map_error(
+                    error,
+                    rate_limiter=self._global_rate_limiter,
+                    rate_limit_block_default_s=self._config.rate_limit_block_default_s,
+                    rate_limit_block_max_s=self._config.rate_limit_block_max_s,
                 )
+                status_code = getattr(mapped, "status_code", None)
+                error_type = mapped.error_type if isinstance(mapped, ProviderError) else None
 
                 if response is not None and not response.is_closed:
                     await response.aclose()
@@ -288,6 +365,7 @@ class AnthropicMessagesTransport(BaseProvider):
                     error_message=error_message,
                     sent_any_event=sent_any_event,
                     status_code=status_code,
+                    error_type=error_type,
                 ):
                     yield event
                 return

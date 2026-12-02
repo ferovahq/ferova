@@ -15,7 +15,15 @@ from ..core.config import GatewayConfigError
 
 
 class GatewayError(Exception):
-    """Base class for provider errors raised to the agent loop (not retried)."""
+    """Base class for provider errors raised to the agent loop (not retried).
+
+    Attributes:
+        status: The upstream HTTP status behind the error, None when no
+            answer came.  The budget guard reads it to decide whether a
+            failed metered call is billed (SP-ANTHROPIC-BUDGET-GUARD D11).
+    """
+
+    status: int | None = None
 
 
 class GatewayTransportError(GatewayError):

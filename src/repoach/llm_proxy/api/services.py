@@ -10,7 +10,7 @@ import uuid
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
@@ -26,6 +26,7 @@ from repoach.llm_proxy.providers.base import BaseProvider
 from repoach.llm_proxy.providers.exceptions import (
     APIError,
     AuthenticationError,
+    BillingError,
     InvalidRequestError,
     OutputCapExceededError,
     OverloadedError,
@@ -59,13 +60,34 @@ OUTPUT_CAP_REASON = "output_cap_exceeded"
 GATEWAY_SUBSCRIPTION_TAIL = "every hop ahead of it in the chain failed or was skipped"
 """What a chain that lost its last hop to a subscription hold adds (SP-SUBSCRIPTION-LIMIT-IS-NAMED D4)."""
 
-NO_TRIP_REASONS: frozenset[str] = frozenset({OUTPUT_CAP_REASON})
+INVALID_REQUEST_REASON = "invalid_request"
+"""The failover reason of a request the provider rejected as malformed (SP-REVIEW-SURVIVES-TRANSPORT-FAILURES D12)."""
+
+REQUEST_REJECTION_STATUSES: frozenset[int] = frozenset({400, 422})
+"""Upstream statuses that reject the request itself, never the provider serving it.
+
+A 400 (Anthropic ``invalid_request_error``) and a 422 (unprocessable
+request) say the request's shape is wrong. A 404 is deliberately left out:
+it names a model id the provider does not serve, a per-candidate dead hop
+SP-CHAIN-DEAD-HOP-QUARANTINE quarantines. 401/403 (auth), 402 (billing),
+429 (rate) and 5xx keep their own reasons and keep striking the breaker."""
+
+NO_TRIP_REASONS: frozenset[str] = frozenset({OUTPUT_CAP_REASON, INVALID_REQUEST_REASON})
 """Failover reasons that never trip the breaker: the request's shape failed, not the candidate.
 
 On 2026-11-04 the Sentinel's ``max_output_tokens`` failure on #288 tripped
 ``claude_code/opus``; with every other opus candidate already tripped, the
 refuter's judge calls that followed found no candidate and each deferred
-its finding (``All 1 provider candidate(s) are currently breaker-tripped``)."""
+its finding (``All 1 provider candidate(s) are currently breaker-tripped``).
+
+On 2026-11-27 (CI run 45986316427) every reviewer call to the direct
+``anthropic`` provider carried ``temperature``, which the 5.5 models reject
+with a 400 ``invalid_request_error``; each rejection struck the breaker as
+``empty_completion`` until Anthropic was quarantined for the whole job and
+the chains fell back to providers without credits. A rejected request
+still fails over, since the next candidate may accept the same request,
+but it strikes nothing: the same request would be rejected again, and
+the provider is healthy."""
 
 TokenCounter = Callable[[list[Any], str | list[Any] | None, list[Any] | None], int]
 
@@ -82,7 +104,11 @@ def _classify_failover_reason(exc: BaseException) -> str:
 
     The vocabulary mirrors SP-LLM-PROXY-FAILOVER-LOG so operator
     dashboards can group fallbacks by upstream symptom regardless of
-    which provider raised them. ``FirstByteTimeoutError`` is checked
+    which provider raised them. A 400 or 422 is ``invalid_request``
+    whichever way it arrives (:data:``REQUEST_REJECTION_STATUSES``), so it
+    never strikes the breaker; a 400 the transport mapped to
+    :class:``BillingError`` (credit balance too low) arrives as a 402 and is
+    ``provider_402``, which does. ``FirstByteTimeoutError`` is checked
     BEFORE the generic ``"timeout"`` substring test — per
     SP-PROXY-FIRST-BYTE-DEADLINE its class name itself contains
     "Timeout", so testing the substring first would silently collapse
@@ -100,6 +126,8 @@ def _classify_failover_reason(exc: BaseException) -> str:
         return SUBSCRIPTION_EXHAUSTED
     if isinstance(exc, UpstreamStatusError):
         status = exc.status_code
+        if status in REQUEST_REJECTION_STATUSES:
+            return INVALID_REQUEST_REASON
         if status in (401, 403):
             return "auth_failed"
         if status == 429:
@@ -119,10 +147,14 @@ def _classify_failover_reason(exc: BaseException) -> str:
         return "provider_5xx"
     if isinstance(exc, AuthenticationError):
         return "auth_failed"
+    if isinstance(exc, BillingError):
+        return "provider_402"
     if isinstance(exc, InvalidRequestError):
-        return "invalid_request"
+        return INVALID_REQUEST_REASON
     if isinstance(exc, APIError):
         status = getattr(exc, "status_code", None)
+        if status in REQUEST_REJECTION_STATUSES:
+            return INVALID_REQUEST_REASON
         if isinstance(status, int):
             if 500 <= status < 600:
                 return "provider_5xx"
@@ -179,6 +211,120 @@ def _classify_empty_peek(peek: PeekResult) -> str:
     return "empty_completion"
 
 
+class MeteredCall(Protocol):
+    """A candidate a :class:`DispatchGuard` admitted; it reads the stream and records the call."""
+
+    def feed(self, chunk: str | bytes) -> None:
+        """Read one chunk of the candidate's stream."""
+
+    def finish(self) -> str | None:
+        """Record the call (once) and return one SSE event to send after its stream, if any."""
+
+    def fail(self, status: int | None, *, output_cap_exceeded: bool = False) -> str | None:
+        """Settle a call that failed (once) by the guard's billing rule; return its SSE event, if any.
+
+        Args:
+            status: The upstream HTTP status behind the failure, raised or
+                reported in-band; None when no answer came.
+            output_cap_exceeded: The reply outgrew its cap.
+        """
+
+
+class GuardRefusal(Protocol):
+    """A candidate a :class:`DispatchGuard` refused before dispatch."""
+
+    reason: str
+    refuse: bool
+
+    def stop_message(self) -> str:
+        """The terminal error of a chain that ends at this refusal."""
+
+    def fallback_event(self, served_by: str, provider_id: str, *, dispatch_id: str) -> str:
+        """The SSE event naming the hop that served after this refusal."""
+
+
+def _fail_metered(call: MeteredCall | None, exc: Exception) -> str | None:
+    """Settle a metered call whose dispatch raised ``exc``; the guard decides whether it is billed.
+
+    The dispatch layer only reads what the error says (its upstream
+    status, whether the reply outgrew its cap); the billing rule is the
+    guard's (:meth:`MeteredCall.fail`).
+    """
+    if call is None:
+        return None
+    return call.fail(
+        getattr(exc, "status_code", None),
+        output_cap_exceeded=isinstance(exc, OutputCapExceededError),
+    )
+
+
+def _settle_peek(call: MeteredCall | None, peek: PeekResult) -> str | None:
+    """Settle a metered call from what its peek buffered.
+
+    A peek that recovered an upstream status (the transports report it
+    in-band, never raised) settles the call as failed with that status;
+    any other peek settles it as finished.
+    """
+    if call is None:
+        return None
+    for buffered_chunk in peek.buffered:
+        call.feed(buffered_chunk)
+    if peek.upstream_status_code is not None:
+        return call.fail(peek.upstream_status_code)
+    return call.finish()
+
+
+class _MeteredSlot:
+    """The metered call in flight in one chain walk, settled on every exit of the walk."""
+
+    def __init__(self) -> None:
+        self.call: MeteredCall | None = None
+
+    def take(self) -> MeteredCall | None:
+        """Return the call in flight, if any, and empty the slot (the caller settles it)."""
+        call, self.call = self.call, None
+        return call
+
+    def settle(self) -> str | None:
+        """Record the call in flight, if any, and return its metering event."""
+        call = self.take()
+        return call.finish() if call is not None else None
+
+
+def _keep_event(events: list[str], event: str | None) -> None:
+    """Keep a settled call's metering event, so every billed attempt of the walk reaches the client."""
+    if event is not None:
+        events.append(event)
+
+
+class DispatchGuard(Protocol):
+    """Judges each chain candidate before dispatch (SP-ANTHROPIC-BUDGET-GUARD D2, D3).
+
+    Injected by the composition root, so this dispatch layer imports
+    nothing of what it guards: a refused candidate is skipped with a named
+    reason, the chain then ends (``refuse``) or the hop that serves is
+    named (``fallback_event``); an admitted one is fed its stream and
+    recorded.
+    """
+
+    def judge(
+        self,
+        candidate: ModelRef,
+        provider: BaseProvider,
+        request: MessagesRequest,
+        *,
+        dispatch_id: str,
+    ) -> tuple[MeteredCall | None, GuardRefusal | None]:
+        """Return ``(None, None)`` to dispatch unguarded, an admitted call, or a refusal."""
+        ...
+
+    def preview_headers(
+        self, candidates: list[tuple[ModelRef, BaseProvider]], request: MessagesRequest
+    ) -> dict[str, str]:
+        """Judge the chain without holding anything and say it in response headers."""
+        ...
+
+
 class ClaudeProxyService:
     """Coordinate request optimization, model routing, token count, and providers."""
 
@@ -188,11 +334,42 @@ class ClaudeProxyService:
         provider_getter: ProviderGetter,
         model_router: ModelRouter | None = None,
         token_counter: TokenCounter = get_token_count,
+        dispatch_guard: DispatchGuard | None = None,
     ):
         self._settings = settings
         self._provider_getter = provider_getter
         self._model_router = model_router or ModelRouter(settings)
         self._token_counter = token_counter
+        self._dispatch_guard = dispatch_guard
+
+    def _guard_headers(
+        self, chain: list[ResolvedModel], request: MessagesRequest
+    ) -> dict[str, str]:
+        """The guard's verdict on the chain, as response headers, before the stream starts.
+
+        A ``/v1/messages`` client reads the headers, not the
+        ``repoach_metering`` event: a metered hop the budget refuses is
+        named there (``x-repoach-budget-refusal``, ``x-repoach-budget-note``,
+        ``x-repoach-budget-next-hop``), else the budget line
+        (``x-repoach-budget``).  A provider that cannot be built is left to
+        the chain walk, which reports it as it always did.
+        """
+        if self._dispatch_guard is None:
+            return {}
+        candidates: list[tuple[ModelRef, BaseProvider]] = []
+        for candidate in chain:
+            ref = ModelRef.parse(candidate.provider_model_ref)
+            try:
+                provider = self._provider_getter(candidate.provider_id)
+            except ProviderError as exc:
+                logger.warning(
+                    "proxy_guard_headers_skipped",
+                    candidate=candidate.provider_model_ref,
+                    error_type=type(exc).__name__,
+                )
+                return {}
+            candidates.append((ref, provider))
+        return self._dispatch_guard.preview_headers(candidates, request)
 
     def open_router_refs_for(self, claude_model_name: str) -> frozenset[str]:
         """Return the ``open_router`` refs configured for ``claude_model_name``.
@@ -317,6 +494,7 @@ class ClaudeProxyService:
                     "X-Accel-Buffering": "no",
                     "Cache-Control": "no-cache",
                     "Connection": "keep-alive",
+                    **self._guard_headers(chain, request_data),
                 },
             )
 
@@ -678,6 +856,33 @@ class ClaudeProxyService:
         *,
         input_tokens: int,
     ) -> AsyncIterator[str]:
+        """Walk ``chain`` (:meth:`_walk_chain`), settling a metered call on every exit.
+
+        A client that disconnects, a cancelled task, an upstream that fails
+        mid-stream or a peek that times out leaves the walk without the
+        call's normal finish; the ``finally`` here records it all the same
+        (SP-ANTHROPIC-BUDGET-GUARD D2): a call whose stream ended
+        incomplete is recorded at its upper-bound estimate.
+        """
+        slot = _MeteredSlot()
+        walk = self._walk_chain(original_request, chain, input_tokens=input_tokens, slot=slot)
+        try:
+            async for chunk in walk:
+                yield chunk
+        finally:
+            try:
+                await walk.aclose()
+            finally:
+                slot.settle()
+
+    async def _walk_chain(
+        self,
+        original_request: MessagesRequest,
+        chain: list[ResolvedModel],
+        *,
+        input_tokens: int,
+        slot: _MeteredSlot,
+    ) -> AsyncIterator[str]:
         """Iterate ``chain`` until a candidate provider yields real content.
 
         For each candidate the dispatcher peeks at the head of the SSE
@@ -752,6 +957,15 @@ class ClaudeProxyService:
         budget ran out, the caller gets a loud ``504`` carrying a
         per-hop breakdown instead of the ordinary ``502``/re-raised
         exhaustion path.
+
+        SP-ANTHROPIC-BUDGET-GUARD: the dispatch guard judges a candidate
+        after every other pre-dispatch skip (tripped breaker, blocked rate
+        limiter, spent dispatch deadline), so the estimate it holds is
+        always for a call that is sent.  Every billed attempt of the walk,
+        one that failed over included, is settled into a
+        ``repoach_metering`` event, and all of them are yielded before the
+        walk ends (after the served stream, or before the terminal error),
+        so the client's turn cost sums every one.
         """
         dispatch_id = f"disp_{uuid.uuid4().hex[:12]}"
         deadline = time.monotonic() + self._settings.dispatch_total_budget_s
@@ -759,8 +973,11 @@ class ClaudeProxyService:
         prior_failures: list[tuple[str, str]] = []
         hop_breakdown: list[dict[str, Any]] = []
         budget_exhausted = False
+        first_refusal: GuardRefusal | None = None
+        metering_events: list[str] = []
         subscription_cause: str | None = None
         for attempt_index, candidate in enumerate(chain):
+            _keep_event(metering_events, slot.settle())
             subscription_cause = None
             candidate_ref = ModelRef.parse(candidate.provider_model_ref)
             if get_breaker().is_down(candidate_ref, time.monotonic()):
@@ -822,6 +1039,31 @@ class ClaudeProxyService:
             else:
                 effective_timeout = remaining
 
+            if self._dispatch_guard is not None:
+                slot.call, refusal = self._dispatch_guard.judge(
+                    candidate_ref, provider, original_request, dispatch_id=dispatch_id
+                )
+                if refusal is not None:
+                    prior_failures.append((candidate.provider_model_ref, refusal.reason))
+                    hop_breakdown.append(
+                        {
+                            "provider_model_ref": candidate.provider_model_ref,
+                            "reason": refusal.reason,
+                            "elapsed_s": 0.0,
+                        }
+                    )
+                    if refusal.refuse:
+                        for event in metering_events:
+                            yield event
+                        yield format_error_event(
+                            refusal.reason,
+                            f"{refusal.stop_message()} (dispatch_id={dispatch_id})",
+                        )
+                        return
+                    if first_refusal is None:
+                        first_refusal = refusal
+                    continue
+
             request_id = f"req_{uuid.uuid4().hex[:12]}"
             attempt_request = original_request.model_copy(
                 update={"model": candidate.provider_model}, deep=True
@@ -881,13 +1123,16 @@ class ClaudeProxyService:
                     primary_error_type=type(exc).__name__,
                     primary_error=str(exc)[:200],
                     latency_s=attempt_latency_s,
+                    breaker_strike=True,
                 )
                 self._trip_breaker(candidate, reason, chain=chain)
                 continue
             except Exception as exc:
                 attempt_latency_s = round(time.monotonic() - attempt_started, 3)
                 last_error = exc
+                _keep_event(metering_events, _fail_metered(slot.take(), exc))
                 primary_reason = _classify_failover_reason(exc)
+                strikes = primary_reason not in NO_TRIP_REASONS
                 prior_failures.append((candidate.provider_model_ref, primary_reason))
                 hop_breakdown.append(
                     {
@@ -908,12 +1153,13 @@ class ClaudeProxyService:
                     primary_error_type=type(exc).__name__,
                     primary_error=str(exc)[:200],
                     latency_s=attempt_latency_s,
+                    breaker_strike=strikes,
                 )
                 if isinstance(exc, SubscriptionLimitError):
                     subscription_cause = exc.sentence(
                         provider=candidate.provider_id, tail=GATEWAY_SUBSCRIPTION_TAIL
                     )
-                if primary_reason not in NO_TRIP_REASONS:
+                if strikes:
                     self._trip_breaker(
                         candidate,
                         primary_reason,
@@ -937,20 +1183,36 @@ class ClaudeProxyService:
                     prior_failures=prior_failures,
                     budget_retry=False,
                 )
+                if first_refusal is not None:
+                    yield first_refusal.fallback_event(
+                        candidate.provider_model_ref, candidate.provider_id, dispatch_id=dispatch_id
+                    )
                 for buffered_chunk in peek.buffered:
+                    if slot.call is not None:
+                        slot.call.feed(buffered_chunk)
                     yield buffered_chunk
                 async for chunk in stream:
+                    if slot.call is not None:
+                        slot.call.feed(chunk)
                     yield chunk
+                _keep_event(metering_events, slot.settle())
+                for event in metering_events:
+                    yield event
                 return
 
+            _keep_event(metering_events, _settle_peek(slot.take(), peek))
+
             if self._settings.budget_retry_enabled and peek.looks_budget_starved:
+                retry_events: list[str] = []
                 retry_peek = await self._retry_with_more_budget(
                     candidate=candidate,
+                    provider=provider,
                     attempt_request=attempt_request,
                     input_tokens=input_tokens,
                     dispatch_id=dispatch_id,
                     attempt_index=attempt_index,
                     deadline=deadline,
+                    metering_events=retry_events,
                 )
                 if retry_peek is not None and retry_peek.got_content:
                     retry_latency_s = round(time.monotonic() - attempt_started, 3)
@@ -966,11 +1228,21 @@ class ClaudeProxyService:
                         prior_failures=prior_failures,
                         budget_retry=True,
                     )
+                    if first_refusal is not None:
+                        yield first_refusal.fallback_event(
+                            candidate.provider_model_ref,
+                            candidate.provider_id,
+                            dispatch_id=dispatch_id,
+                        )
                     for buffered_chunk in retry_peek.buffered:
                         yield buffered_chunk
+                    for event in (*metering_events, *retry_events):
+                        yield event
                     return
+                metering_events.extend(retry_events)
 
             empty_reason = _classify_empty_peek(peek)
+            strikes = empty_reason not in NO_TRIP_REASONS
             prior_failures.append((candidate.provider_model_ref, empty_reason))
             hop_breakdown.append(
                 {
@@ -988,12 +1260,19 @@ class ClaudeProxyService:
                 chain_remaining=len(chain) - attempt_index - 1,
                 primary=candidate.provider_model_ref,
                 primary_reason=empty_reason,
+                upstream_status_code=peek.upstream_status_code,
+                upstream_error_type=peek.upstream_error_type,
                 stream_done=peek.stream_done,
                 buffered_events=len(peek.buffered),
                 latency_s=attempt_latency_s,
+                breaker_strike=strikes,
             )
-            self._trip_breaker(candidate, empty_reason, chain=chain)
+            if strikes:
+                self._trip_breaker(candidate, empty_reason, chain=chain)
 
+        _keep_event(metering_events, slot.settle())
+        for event in metering_events:
+            yield event
         logger.error(
             "proxy_chain_exhausted",
             dispatch_id=dispatch_id,
@@ -1053,11 +1332,13 @@ class ClaudeProxyService:
         self,
         *,
         candidate: ResolvedModel,
+        provider: BaseProvider,
         attempt_request: MessagesRequest,
         input_tokens: int,
         dispatch_id: str,
         attempt_index: int,
         deadline: float,
+        metering_events: list[str] | None = None,
     ) -> PeekResult | None:
         """Re-issue a budget-starved candidate once with a larger ``max_tokens``.
 
@@ -1066,7 +1347,8 @@ class ClaudeProxyService:
         ``looks_budget_starved``.  Rather than fail over — discarding a
         capable model that only needed headroom — retry the SAME candidate
         with ``max_tokens`` enlarged by ``budget_retry_factor`` (floored
-        and capped).  Returns the retry's :class:`PeekResult`, or ``None``
+        and capped), on the ``provider`` the walk already resolved for it.
+        Returns the retry's :class:`PeekResult`, or ``None``
         when no enlargement is possible or the retry raised.
 
         SP-CHAIN-REQUEST-BUDGET: before issuing the retry, ``deadline`` is
@@ -1094,10 +1376,66 @@ class ClaudeProxyService:
             if enlarged <= original_max:
                 return None
         retry_request = attempt_request.model_copy(update={"max_tokens": enlarged}, deep=True)
+        metered: MeteredCall | None = None
+        if self._dispatch_guard is not None:
+            metered, refusal = self._dispatch_guard.judge(
+                ModelRef.parse(candidate.provider_model_ref),
+                provider,
+                retry_request,
+                dispatch_id=dispatch_id,
+            )
+            if refusal is not None:
+                logger.warning(
+                    "proxy_budget_retry_skipped",
+                    dispatch_id=dispatch_id,
+                    candidate=candidate.provider_model_ref,
+                    reason=refusal.reason,
+                )
+                return None
+        retry_peek, event = await self._dispatch_budget_retry(
+            candidate=candidate,
+            provider=provider,
+            retry_request=retry_request,
+            input_tokens=input_tokens,
+            dispatch_id=dispatch_id,
+            attempt_index=attempt_index,
+            remaining=remaining,
+            original_max=original_max,
+            enlarged=enlarged,
+            metered=metered,
+        )
+        if event is not None and metering_events is not None:
+            metering_events.append(event)
+        return retry_peek
+
+    async def _dispatch_budget_retry(
+        self,
+        *,
+        candidate: ResolvedModel,
+        provider: BaseProvider,
+        retry_request: MessagesRequest,
+        input_tokens: int,
+        dispatch_id: str,
+        attempt_index: int,
+        remaining: float,
+        original_max: int | None,
+        enlarged: int,
+        metered: MeteredCall | None,
+    ) -> tuple[PeekResult | None, str | None]:
+        """Send the enlarged retry of :meth:`_retry_with_more_budget` on ``provider`` and peek at it.
+
+        The retry's ``metered`` call, when the guard admitted one, is
+        settled on every exit: by its peek (:func:`_settle_peek`), by the
+        error that ended it (:func:`_fail_metered`), or as finished before
+        a cancel or an interrupt propagates.
+
+        Returns:
+            The retry's peek (None when it raised) and the metering event
+            of its settled call, if any.
+        """
         request_id = f"req_{uuid.uuid4().hex[:12]}"
         retry_started = time.monotonic()
         try:
-            provider = self._provider_getter(candidate.provider_id)
             stream = provider.stream_response(
                 retry_request, input_tokens=input_tokens, request_id=request_id
             )
@@ -1117,7 +1455,11 @@ class ClaudeProxyService:
                 error=str(exc)[:200],
                 latency_s=round(time.monotonic() - retry_started, 3),
             )
-            return None
+            return None, _fail_metered(metered, exc)
+        except BaseException:
+            if metered is not None:
+                metered.finish()
+            raise
         logger.info(
             "proxy_budget_retry",
             dispatch_id=dispatch_id,
@@ -1129,7 +1471,7 @@ class ClaudeProxyService:
             got_content=retry_peek.got_content,
             latency_s=round(time.monotonic() - retry_started, 3),
         )
-        return retry_peek
+        return retry_peek, _settle_peek(metered, retry_peek)
 
     def count_tokens(self, request_data: TokenCountRequest) -> TokenCountResponse:
         """Count tokens for a request after applying configured model routing."""

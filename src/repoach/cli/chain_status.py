@@ -139,6 +139,9 @@ async def _build_breaker_lines(
 ) -> list[str]:
     """Fetch /health and render breaker lines, one per tripped ref.
 
+    The metered budget line the gateway reports on ``/health``
+    (SP-ANTHROPIC-BUDGET-GUARD D7) follows ``proxy: reachable``.
+
     A ref held for its subscription's usage limit is not quarantined: its
     provider gets the one line ``/health`` lists under ``holds`` instead,
     ``claude_code: subscription_exhausted until 15:00 CET``
@@ -160,6 +163,9 @@ async def _build_breaker_lines(
 
     breaker_entries = body.get("breaker")
     lines: list[str] = ["  proxy: reachable"]
+    budget = body.get("budget")
+    if isinstance(budget, dict) and budget.get("line"):
+        lines.append(f"  budget:  {budget['line']}")
     if not isinstance(breaker_entries, list):
         return lines
 

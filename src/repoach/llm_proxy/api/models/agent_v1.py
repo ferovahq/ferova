@@ -143,6 +143,9 @@ class AgentError(BaseModel):
     ``output_cap_exceeded``: the reply outgrew the request's output cap,
     so the same request would fail the same way
     (SP-REVIEW-SURVIVES-TRANSPORT-FAILURES D6).
+    ``budget_exhausted``, ``unpriced_model``, ``budget_ledger_unwritable``:
+    the budget guard refused the metered hop under ``on_exhausted =
+    refuse`` (SP-ANTHROPIC-BUDGET-GUARD).
     ``subscription_exhausted``: the chain lost its last hop to the
     ``claude`` CLI's usage limit; the message names until when
     (SP-SUBSCRIPTION-LIMIT-IS-NAMED D4).
@@ -154,10 +157,39 @@ class AgentError(BaseModel):
         "invalid_capability",
         "invalid_request",
         "output_cap_exceeded",
+        "budget_exhausted",
+        "unpriced_model",
+        "budget_ledger_unwritable",
         "subscription_exhausted",
     ]
     message: str
     trace_summary: str | None = None
+
+
+METERING_EVENT = "repoach_metering"
+"""The SSE event the gateway's budget guard adds to a stream; :class:`Metering` is its payload."""
+
+
+class Metering(BaseModel):
+    """What the budget guard said about one turn (SP-ANTHROPIC-BUDGET-GUARD G3, G5).
+
+    ``cost_usd`` (a decimal string) and ``price_source`` are set when a
+    metered hop served the turn (the sum over every metered attempt of
+    the turn, a billed one that failed over included), ``budget`` is the
+    running total after it (``spent_usd``, ``budget_usd``, ``since``,
+    ``ratio``, ``period`` and ``until``, the window's last day under
+    ``monthly``, else None; D9); ``refusal``,
+    ``served_by`` and ``note`` are set when a metered hop was refused
+    before dispatch and the chain's next hop (``served_by``) answered,
+    ``note`` being the sentence the review prints.
+    """
+
+    cost_usd: str | None = None
+    price_source: str | None = None
+    budget: dict[str, Any] | None = None
+    refusal: str | None = None
+    served_by: str | None = None
+    note: str | None = None
 
 
 class AgentResponse(BaseModel):
@@ -177,6 +209,7 @@ class AgentResponse(BaseModel):
     elapsed_ms: int
     trace: list[TraceEntry] = Field(default_factory=list)
     error: AgentError | None = None
+    metering: Metering | None = None
 
     @model_validator(mode="after")
     def _enforce_error_invariants(self) -> AgentResponse:

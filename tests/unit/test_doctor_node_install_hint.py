@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+from collections.abc import Collection
 from pathlib import Path
 
 import pytest
@@ -70,6 +71,65 @@ def test_doctor_gates_prints_one_install_line(
     assert hints == [
         "node_install=node_modules absent -- run: cd frontend && pnpm install --frozen-lockfile"
     ]
+
+
+def _doctor_with_tools(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    languages: str,
+    installed: Collection[str] = (),
+) -> list[str]:
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / "repoach.toml").write_text(f"[project]\nlanguages = [{languages}]\n")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    git = shutil.which("git")
+    assert git is not None
+    for name in ("git", *installed):
+        (bin_dir / name).symlink_to(git)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(bin_dir))
+
+    result = CliRunner().invoke(app, ["doctor", "--gates"])
+    assert result.exit_code == 0, result.output
+    return result.output.splitlines()
+
+
+@pytest.mark.parametrize("installed", [set(), {"ruff", "cargo"}, {"ruff", "pytest", "go", "cargo"}])
+def test_doctor_gates_hints_for_missing_toolchains(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, installed: set[str]
+) -> None:
+    lines = _doctor_with_tools(tmp_path, monkeypatch, '"python", "go", "rust"', installed)
+
+    for language, hints in (
+        (
+            "python",
+            {"ruff": "python -m pip install ruff", "pytest": "python -m pip install pytest"},
+        ),
+        ("go", {"go": "https://go.dev/doc/install"}),
+        ("rust", {"cargo": "https://rustup.rs/"}),
+    ):
+        index = next(i for i, line in enumerate(lines) if line.startswith(language + " "))
+        expected = [
+            f"  {binary}_install=missing: {binary} -- install: {hint}"
+            for binary, hint in hints.items()
+            if binary not in installed
+        ]
+        assert lines[index + 1 : index + 1 + len(expected)] == expected
+    for binary in installed:
+        assert not any(line.startswith(f"  {binary}_install=") for line in lines)
+
+
+def test_doctor_gates_omits_hints_for_undeclared_languages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lines = _doctor_with_tools(tmp_path, monkeypatch, '"typescript"')
+    assert not any(
+        line.lstrip().startswith(
+            ("ruff_install=", "pytest_install=", "go_install=", "cargo_install=")
+        )
+        for line in lines
+    )
 
 
 @pytest.mark.parametrize(
