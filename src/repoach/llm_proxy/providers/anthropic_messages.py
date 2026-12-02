@@ -14,6 +14,8 @@ from repoach.llm_proxy.providers.error_mapping import map_error, provider_error_
 from repoach.llm_proxy.providers.exceptions import ProviderError
 
 ANTHROPIC_DEFAULT_MAX_TOKENS = 81920
+WORKSPACE_HEADER = "anthropic-workspace-id"
+"""The header a user-level key needs (SP-ANTHROPIC-BUDGET-GUARD D6)."""
 ANTHROPIC_MESSAGES_API_VERSION = "2023-06-01"
 StreamChunkMode = Literal["line", "event"]
 SAMPLING_PARAMS: tuple[str, ...] = ("temperature", "top_p", "top_k")
@@ -40,6 +42,7 @@ class AnthropicMessagesTransport(BaseProvider):
         default_base_url: str,
         stream_chunk_mode: StreamChunkMode | None = None,
         sampling_fixed_models: frozenset[str] = frozenset(),
+        workspace_id: str = "",
     ):
         """Create the transport and its HTTP client.
 
@@ -56,6 +59,9 @@ class AnthropicMessagesTransport(BaseProvider):
                 not carry ``temperature``, ``top_p`` or ``top_k``; the
                 catalog descriptor's ``sampling_fixed_models``. Empty keeps
                 every request's sampling fields.
+            workspace_id: Workspace id a user-level key sends as
+                ``anthropic-workspace-id``; empty sends no such header
+                (SP-ANTHROPIC-BUDGET-GUARD D6).
         """
         super().__init__(config)
         if stream_chunk_mode is not None:
@@ -63,6 +69,7 @@ class AnthropicMessagesTransport(BaseProvider):
         self._provider_name = provider_name
         self._sampling_fixed_models = sampling_fixed_models
         self._api_key = config.api_key
+        self._workspace_id = workspace_id.strip()
         self._base_url = (config.base_url or default_base_url).rstrip("/")
         self._global_rate_limiter = self._scoped_rate_limiter(provider_name)
         self._client = httpx.AsyncClient(
@@ -83,12 +90,17 @@ class AnthropicMessagesTransport(BaseProvider):
         credential-bearing header shape a direct ``anthropic`` provider
         needs. Subclasses whose upstream expects a different auth scheme
         (e.g. OpenRouter's ``Authorization: Bearer``) override this.
+        A user-level key travels with ``anthropic-workspace-id`` on every
+        call when a workspace id was given (SP-ANTHROPIC-BUDGET-GUARD D6).
         """
-        return {
+        headers = {
             "Content-Type": "application/json",
             "x-api-key": self._api_key,
             "anthropic-version": ANTHROPIC_MESSAGES_API_VERSION,
         }
+        if self._workspace_id:
+            headers[WORKSPACE_HEADER] = self._workspace_id
+        return headers
 
     def _build_request_body(self, request: Any) -> dict:
         """Build a native Anthropic request body.

@@ -11,6 +11,14 @@ from repoach.llm_proxy.config.settings import Settings
 from repoach.llm_proxy.core.anthropic import get_token_count
 from repoach.llm_proxy.instance import current_instance
 from repoach.llm_proxy.routing import RoutingTable, Tier, get_breaker
+from repoach.llm_proxy.routing.budget_gate import BudgetDispatchGuard, gateway_budget_config
+from repoach.providers.budget import (
+    BudgetRefusedError,
+    budget_state,
+    render_budget_line,
+    state_json,
+)
+from repoach.providers.errors import ProviderConfigError
 
 from . import dependencies
 from .agent_dispatcher import dispatch_agent_request
@@ -81,6 +89,7 @@ def get_proxy_service(
             provider_type, app=request.app, settings=settings
         ),
         token_counter=get_token_count,
+        dispatch_guard=BudgetDispatchGuard(settings.breaker_probe_seed_db),
     )
 
 
@@ -195,6 +204,14 @@ async def health(
     * ``credits`` — the OpenRouter account balance (SP-CREDITS-CHECK)
       when ``open_router_api_key`` is configured and a snapshot is
       available; ``null`` when the key is absent or the fetch fails.
+    * ``budget`` — the metered Anthropic spend against the budget
+      (SP-ANTHROPIC-BUDGET-GUARD D7), always an object: ``line`` (``spent
+      41.20 / 108.00 USD, 38 %, since 2026-11-15``, or ``…, window
+      2026-12-01..2026-12-31 (monthly)``), ``on_exhausted`` and the
+      figures (``spent_usd``, ``budget_usd``, ``since``, ``ratio``,
+      ``period``, ``until``); only ``line``, ``unavailable (<error
+      type>)``, when the budget configuration or the spend table cannot
+      be read.
 
     Every caller also gets ``instance`` when the process was started with
     ``REPOACH_PROXY_INSTANCE`` (SP-JOB-PROXY-IS-PRIVATE-TO-ITS-JOB): an
@@ -237,6 +254,21 @@ async def health(
             for entry in breaker_entries
         ],
         "credits": credits,
+        "budget": _budget_health(settings.breaker_probe_seed_db),
+    }
+
+
+def _budget_health(state_db: str) -> dict[str, object]:
+    """The ``budget`` object of ``/health``: the guard's line and its figures (SP-ANTHROPIC-BUDGET-GUARD D7)."""
+    try:
+        config = gateway_budget_config(state_db)
+        state = budget_state(config)
+    except (BudgetRefusedError, ProviderConfigError) as exc:
+        return {"line": f"unavailable ({type(exc).__name__})"}
+    return {
+        "line": render_budget_line(state, warn_ratio=config.warn_ratio),
+        "on_exhausted": config.on_exhausted,
+        **state_json(state),
     }
 
 

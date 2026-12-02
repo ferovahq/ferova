@@ -58,7 +58,14 @@ from ..project.spec_source import (
 )
 from ..providers.errors import ProviderConfigError
 from ..providers.select import PROVIDER_FLAG_HELP, set_provider_override
-from ..providers.usage import run_summary_line, run_usage_json, served_by_line, usage_run
+from ..providers.usage import (
+    run_budget_json,
+    run_budget_lines,
+    run_summary_line,
+    run_usage_json,
+    served_by_line,
+    usage_run,
+)
 from ..review.auto_merge import (
     OUTCOME_ALREADY_MERGED,
     OUTCOME_SKIP_LEDGER_SKEW,
@@ -525,6 +532,7 @@ def review_pr(
         "nits": team.nits_json(with_body=True),
         "usage": usage,
         "refuter_tokens": refuter_tokens_json(team.refutations, usage),
+        **run_budget_json(run),
     }
     typer.echo(json.dumps(payload, indent=2, ensure_ascii=False))
     if team.cache_line:
@@ -553,6 +561,8 @@ def review_pr(
         typer.echo(nit_line, err=True)
     typer.echo(f"repoach: {run_summary_line(run)}", err=True)
     typer.echo(f"repoach: {served_by_line(run)}", err=True)
+    for line in run_budget_lines(run):
+        typer.echo(f"repoach: {line}", err=True)
     if team.write_refusal is not None or team.refused_writes:
         typer.echo(
             f"repoach: refused_writes: {len(team.refused_writes)} "
