@@ -250,13 +250,15 @@ class _ClientShim:
         return None
 
 
-@pytest.mark.parametrize(
-    "code", [REFUSAL_BUDGET_EXHAUSTED, REFUSAL_UNPRICED_MODEL, REFUSAL_LEDGER_UNWRITABLE]
-)
+@pytest.mark.parametrize("code", sorted(REFUSAL_ERRORS))
 def test_each_refusal_under_refuse_reaches_the_client_as_its_named_error(
     gateway: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, code: str
 ) -> None:
     """Under ``refuse`` every refusal code crosses ``/v1/agent`` and the client raises its own class.
+
+    Parametrised over every key of :data:`REFUSAL_ERRORS`, so a code missing
+    from ``BUDGET_ERROR_CODES`` or from the ``AgentError.code`` literal fails
+    its case.
 
     The real gateway app answers the real :class:`ProxyGatewayClient`;
     ``budget_exhausted`` from a budget of 0.001, ``unpriced_model`` from a
