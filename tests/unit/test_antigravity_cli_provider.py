@@ -257,7 +257,7 @@ def _is_dead(pid: int) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return True
-    stat = Path(f"/proc/{pid}/stat")
+    stat = Path("/proc") / str(pid) / "stat"
     try:
         fields = stat.read_text(encoding="utf-8").rsplit(")", 1)[1].split()
     except FileNotFoundError:
@@ -456,7 +456,9 @@ def test_antigravity_model_mapping_aliases_and_explicit_slugs() -> None:
     assert provider._cli_model_for("") == "gemini-3.8-flash-medium"
 
 
-async def test_antigravity_runs_the_text_only_agent_in_a_fresh_workdir(fake_agy: FakeAgy) -> None:
+async def test_antigravity_runs_the_text_only_agent_in_a_fresh_workdir(
+    fake_agy: FakeAgy, temp_root_outside_any_repository: Path
+) -> None:
     """AC7: each turn runs in its own workdir holding only the text-only agent file."""
     provider = _provider(fake_agy)
     for _ in range(2):
@@ -467,7 +469,7 @@ async def test_antigravity_runs_the_text_only_agent_in_a_fresh_workdir(fake_agy:
     assert first["cwd"] != second["cwd"]
     for turn in (first, second):
         cwd = Path(turn["cwd"])
-        assert cwd != Path.cwd().resolve()
+        assert cwd.parent == temp_root_outside_any_repository.resolve()
         assert turn["files"] == [".agents/agents/repoach-text-only.md"]
         assert "tools: [finish]" in turn["agent"]
         assert not any((ancestor / ".git").exists() for ancestor in cwd.parents)
@@ -626,7 +628,16 @@ def test_antigravity_module_defines_no_secret_marker_list_of_its_own() -> None:
     assert marker_names == {"AGY_WORKDIR_MARKERS"}
     patterns = {name for name, value in vars(client).items() if isinstance(value, re.Pattern)}
     assert patterns == {"_VERSION_RE"}
-    assert "_SECRET_ENV_MARKERS" not in Path(client.__file__).read_text(encoding="utf-8")
+    assert "_SECRET_ENV_MARKERS" not in vars(client)
+    markers = set(secret_env._SECRET_ENV_MARKERS)
+    string_collections = [
+        value
+        for value in vars(client).values()
+        if isinstance(value, tuple | list | set | frozenset)
+        and value
+        and all(isinstance(item, str) for item in value)
+    ]
+    assert all(markers.isdisjoint(value) for value in string_collections)
 
 
 async def test_antigravity_child_and_version_probe_get_the_scrubbed_env(
