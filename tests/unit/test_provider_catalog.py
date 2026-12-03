@@ -20,7 +20,7 @@ def test_supported_ids_derive_from_descriptors() -> None:
     assert tuple(catalog.PROVIDER_DESCRIPTORS) == catalog.SUPPORTED_PROVIDER_IDS
 
 
-def test_current_registry_is_the_eleven_providers() -> None:
+def test_current_registry_is_the_twelve_providers() -> None:
     assert catalog.SUPPORTED_PROVIDER_IDS == (
         "nvidia_nim",
         "open_router",
@@ -33,6 +33,7 @@ def test_current_registry_is_the_eleven_providers() -> None:
         "anthropic",
         "openai_compatible",
         "gemini",
+        "antigravity",
     )
 
 

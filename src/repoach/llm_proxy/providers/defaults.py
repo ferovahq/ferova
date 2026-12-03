@@ -23,5 +23,13 @@ GEMINI_DEFAULT_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
 Source: https://ai.google.dev/gemini-api/docs/openai, read 2026-10-21.
 """
 
+AGY_DEFAULT_MODEL = "gemini-3.8-flash-medium"
+"""Default ``agy`` model slug when the request names no model (SP-PROVIDER-ANTIGRAVITY-CLI).
+
+The single source for ``Settings.antigravity_default_model``, the
+``AntigravityProvider`` constructor default and its ``haiku`` tier alias;
+it lives here so ``config`` reads it without importing the provider package.
+"""
+
 NVIDIA_NIM_BASE_URL = NVIDIA_NIM_DEFAULT_BASE
 OPENROUTER_BASE_URL = OPENROUTER_DEFAULT_BASE
