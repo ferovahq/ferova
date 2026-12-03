@@ -252,7 +252,7 @@ def make_turn_workdir(parent: Path | None = None, *, log_prefix: str) -> Path:
     return workdir
 
 
-def _remove_workdir(workdir: Path, req_tag: str, log_prefix: str) -> None:
+def remove_workdir(workdir: Path, req_tag: str, log_prefix: str) -> None:
     """Remove a turn's workdir, logging (not raising) a failure under ``log_prefix``."""
     try:
         shutil.rmtree(workdir)

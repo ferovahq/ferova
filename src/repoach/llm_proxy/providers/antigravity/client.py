@@ -48,9 +48,9 @@ from repoach.llm_proxy.core.anthropic import (
 )
 from repoach.llm_proxy.providers.antigravity.workdir import (
     AGY_TEXT_ONLY_AGENT,
-    _remove_workdir,
     check_turn_workdir,
     make_turn_workdir,
+    remove_workdir,
 )
 from repoach.llm_proxy.providers.base import BaseProvider, ProviderConfig
 from repoach.llm_proxy.providers.cli_common import (
@@ -514,7 +514,7 @@ class AntigravityProvider(BaseProvider):
                     )
                     unregister_pid(proc.pid)
                 if workdir is not None:
-                    _remove_workdir(workdir, req_tag, AGY_LOG_PREFIX)
+                    remove_workdir(workdir, req_tag, AGY_LOG_PREFIX)
 
         for event in sse.close_content_blocks():
             yield event

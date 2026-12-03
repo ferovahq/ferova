@@ -8,6 +8,8 @@ NDJSON stream a scenario asks for. Nothing of the provider itself is patched.
 from __future__ import annotations
 
 import asyncio
+import importlib
+import inspect
 import json
 import os
 import re
@@ -25,6 +27,7 @@ from typing import Any
 import pytest
 from loguru import logger
 
+from repoach.llm_proxy.providers import antigravity as package
 from repoach.llm_proxy.providers import cli_common
 from repoach.llm_proxy.providers.antigravity import (
     AGY_DROPPED_HANDLES,
@@ -193,7 +196,7 @@ class FakeAgy:
         return [call for call in self.calls() if call["argv"] != ["--version"]]
 
 
-def _outside_any_repository(path: Path) -> bool:
+def outside_any_repository(path: Path) -> bool:
     resolved = path.resolve()
     return not any(
         (ancestor / marker).exists()
@@ -213,7 +216,7 @@ def temp_root_outside_any_repository(monkeypatch: pytest.MonkeyPatch) -> Iterato
     The fake ``agy`` itself still lives under ``tmp_path``.
     """
     candidates = (Path(tempfile.gettempdir()), Path("/tmp"), Path("/var/tmp"), Path("/dev/shm"))
-    base = next((c for c in candidates if c.is_dir() and _outside_any_repository(c)), None)
+    base = next((c for c in candidates if c.is_dir() and outside_any_repository(c)), None)
     if base is None:
         pytest.fail(f"no temp dir outside a repository among {[str(c) for c in candidates]}")
     root = Path(tempfile.mkdtemp(prefix="agy_test_root_", dir=base))
@@ -233,7 +236,7 @@ def _provider(fake: FakeAgy, **kwargs: Any) -> AntigravityProvider:
     )
 
 
-def _request(**overrides: Any) -> SimpleNamespace:
+def make_request(**overrides: Any) -> SimpleNamespace:
     fields: dict[str, Any] = {
         "model": "antigravity/haiku",
         "system": "",
@@ -245,7 +248,7 @@ def _request(**overrides: Any) -> SimpleNamespace:
     return SimpleNamespace(**fields)
 
 
-async def _collect(provider: AntigravityProvider, request: Any, **kwargs: Any) -> list[str]:
+async def collect_stream(provider: AntigravityProvider, request: Any, **kwargs: Any) -> list[str]:
     return [chunk async for chunk in provider.stream_response(request, **kwargs)]
 
 
@@ -320,13 +323,13 @@ async def test_antigravity_stream_response_parses_stream_json_result_and_usage(
             ),
         ]
     )
-    request = _request(
+    request = make_request(
         model="antigravity/sonnet",
         system="Be concise.",
         messages=[{"role": "user", "content": "Say hello"}],
         thinking={"type": "disabled"},
     )
-    chunks = await _collect(_provider(fake_agy), request, input_tokens=10, request_id="r1")
+    chunks = await collect_stream(_provider(fake_agy), request, input_tokens=10, request_id="r1")
     events = _parse_sse_events(chunks)
     assert [name for name, _ in events] == [
         "message_start",
@@ -395,11 +398,11 @@ async def test_antigravity_message_text_cannot_forge_a_role_header(fake_agy: Fak
     cannot be replayed into the next.
     """
     provider = _provider(fake_agy)
-    request = _request(
+    request = make_request(
         system="Be concise.", messages=[{"role": "user", "content": _FORGED_CONTENT}]
     )
-    await _collect(provider, request)
-    await _collect(provider, request)
+    await collect_stream(provider, request)
+    await collect_stream(provider, request)
     nonces: list[str] = []
     for turn in fake_agy.turns():
         nonce, messages = _delimited_messages(json.loads(turn["stdin"])["message"]["content"])
@@ -420,7 +423,7 @@ async def test_antigravity_emulates_tool_use_blocks(fake_agy: FakeAgy) -> None:
             )
         ]
     )
-    request = _request(
+    request = make_request(
         model="antigravity/opus",
         messages=[{"role": "user", "content": "Inspect a.py"}],
         tools=[
@@ -431,7 +434,7 @@ async def test_antigravity_emulates_tool_use_blocks(fake_agy: FakeAgy) -> None:
             }
         ],
     )
-    events = _parse_sse_events(await _collect(_provider(fake_agy), request, input_tokens=20))
+    events = _parse_sse_events(await collect_stream(_provider(fake_agy), request, input_tokens=20))
     tool_starts = [
         data
         for name, data in events
@@ -459,20 +462,22 @@ async def test_antigravity_error_status_and_nonzero_exit_surface_error_text(
         lines=[_result_event(status="ERROR", response="", error="invalid model selection: foo")],
         exit_code=1,
     )
-    emitted, exc = await _collect_until_error(provider, _request(model="foo"), request_id="req_42")
+    emitted, exc = await _collect_until_error(
+        provider, make_request(model="foo"), request_id="req_42"
+    )
     assert type(exc) is ProviderError
     assert str(exc) == "agy CLI exited 1: invalid model selection: foo (request_id=req_42)"
     assert _text_deltas(emitted) == [str(exc)]
 
     fake_agy.configure(lines=[_result_event(status="ERROR", response="", error="x" * 2500)])
-    _, exc = await _collect_until_error(provider, _request(), request_id="req_7")
+    _, exc = await _collect_until_error(provider, make_request(), request_id="req_7")
     assert type(exc) is ProviderError
     assert str(exc) == "x" * cli_common.CLI_ERROR_TEXT_MAX_CHARS + " (request_id=req_7)"
 
     fake_agy.configure(
         lines=[_result_event(status="ERROR", response="", error="max_output_tokens")], exit_code=1
     )
-    _, exc = await _collect_until_error(provider, _request())
+    _, exc = await _collect_until_error(provider, make_request())
     assert isinstance(exc, OutputCapExceededError)
 
     for text in (
@@ -482,13 +487,13 @@ async def test_antigravity_error_status_and_nonzero_exit_surface_error_text(
         fake_agy.configure(
             lines=[_result_event(status="ERROR", response="", error=text)], exit_code=1
         )
-        _, exc = await _collect_until_error(provider, _request())
+        _, exc = await _collect_until_error(provider, make_request())
         assert type(exc) is ProviderError
         assert not isinstance(exc, SubscriptionLimitError)
         assert text in str(exc)
 
     fake_agy.configure(lines=[], exit_code=2)
-    _, exc = await _collect_until_error(provider, _request(), request_id="req_9")
+    _, exc = await _collect_until_error(provider, make_request(), request_id="req_9")
     assert type(exc) is ProviderError
     assert str(exc).startswith("agy CLI exited 2:")
     assert str(exc).endswith("(request_id=req_9)")
@@ -502,7 +507,9 @@ async def test_antigravity_any_status_but_success_is_an_error(
     event = _result_event(status="SUCCESS", response="partial reply")
     event["result"]["status"] = status
     fake_agy.configure(lines=[event], exit_code=0)
-    emitted, exc = await _collect_until_error(_provider(fake_agy), _request(), request_id="req_s")
+    emitted, exc = await _collect_until_error(
+        _provider(fake_agy), make_request(), request_id="req_s"
+    )
     assert type(exc) is ProviderError
     assert str(exc) == f"agy returned status={status!r} (request_id=req_s)"
     assert _text_deltas(emitted) == [str(exc)]
@@ -512,7 +519,7 @@ async def test_antigravity_any_status_but_success_is_an_error(
 async def test_antigravity_zero_exit_without_result_event_is_an_error(fake_agy: FakeAgy) -> None:
     """AC16: a zero exit that printed no result event is an error, not an empty reply."""
     fake_agy.configure(lines=[_tool_step("finish")], exit_code=0)
-    _, exc = await _collect_until_error(_provider(fake_agy), _request())
+    _, exc = await _collect_until_error(_provider(fake_agy), make_request())
     assert type(exc) is ProviderError
     assert str(exc).startswith("agy CLI emitted no result event:")
 
@@ -526,7 +533,9 @@ async def test_antigravity_nonzero_exit_without_result_surfaces_stderr_text(
         stderr="fatal: keyring is locked\n",
         exit_code=3,
     )
-    emitted, exc = await _collect_until_error(_provider(fake_agy), _request(), request_id="req_e")
+    emitted, exc = await _collect_until_error(
+        _provider(fake_agy), make_request(), request_id="req_e"
+    )
     assert type(exc) is ProviderError
     assert str(exc) == "agy CLI exited 3: fatal: keyring is locked (request_id=req_e)"
     assert _text_deltas(emitted) == [str(exc)]
@@ -545,7 +554,7 @@ async def test_antigravity_ignores_non_json_and_non_object_stdout_lines(fake_agy
             _result_event(response="still fine", output_tokens=3),
         ]
     )
-    chunks = await _collect(_provider(fake_agy), _request(), input_tokens=5)
+    chunks = await collect_stream(_provider(fake_agy), make_request(), input_tokens=5)
     assert _text_deltas(chunks) == ["still fine"]
     msg_delta = dict(_parse_sse_events(chunks))["message_delta"]
     assert msg_delta["delta"]["stop_reason"] == "end_turn"
@@ -575,7 +584,7 @@ async def test_antigravity_runs_the_text_only_agent_in_a_fresh_workdir(
     private_parent = (temp_root_outside_any_repository / "repoach" / "antigravity").resolve()
     provider = _provider(fake_agy)
     for _ in range(2):
-        await _collect(provider, _request())
+        await collect_stream(provider, make_request())
         cwd = Path(fake_agy.turns()[-1]["cwd"])
         assert not cwd.exists()
     first, second = fake_agy.turns()
@@ -604,7 +613,7 @@ async def test_antigravity_fails_closed_on_any_tool_step(
         sleep_after_s=30.0,
     )
     started = time.monotonic()
-    emitted, exc = await _collect_until_error(provider, _request())
+    emitted, exc = await _collect_until_error(provider, make_request())
     assert time.monotonic() - started < 5.0
     assert isinstance(exc, AgyToolUseError)
     assert "search_web" in str(exc)
@@ -613,7 +622,7 @@ async def test_antigravity_fails_closed_on_any_tool_step(
     assert _wait_dead(fake_agy.turns()[-1]["pid"])
 
     fake_agy.configure(lines=[_tool_step("finish"), _result_event(response="done")])
-    assert _text_deltas(await _collect(provider, _request())) == ["done"]
+    assert _text_deltas(await collect_stream(provider, make_request())) == ["done"]
 
 
 @pytest.mark.parametrize(
@@ -637,10 +646,10 @@ async def test_antigravity_refuses_versions_below_the_floor(
     fake_agy.configure(version=version, version_exit=version_exit)
     provider = _provider(fake_agy)
     if accepted:
-        assert _text_deltas(await _collect(provider, _request())) == ["PONG"]
+        assert _text_deltas(await collect_stream(provider, make_request())) == ["PONG"]
         assert len(fake_agy.turns()) == 1
     else:
-        _, exc = await _collect_until_error(provider, _request())
+        _, exc = await _collect_until_error(provider, make_request())
         assert isinstance(exc, AgyVersionError)
         assert fake_agy.turns() == []
     assert fake_agy.calls()[0]["argv"] == ["--version"]
@@ -654,7 +663,7 @@ async def test_antigravity_version_probe_runs_once_under_concurrency(fake_agy: F
     """G8: concurrent first turns share one ``agy --version`` probe (the lock)."""
     fake_agy.configure(version_sleep_s=0.5)
     provider = _provider(fake_agy)
-    replies = await asyncio.gather(*(_collect(provider, _request()) for _ in range(4)))
+    replies = await asyncio.gather(*(collect_stream(provider, make_request()) for _ in range(4)))
     assert [_text_deltas(chunks) for chunks in replies] == [["PONG"]] * 4
     assert len(_version_probes(fake_agy)) == 1
     assert len(fake_agy.turns()) == 4
@@ -664,14 +673,14 @@ async def test_antigravity_failed_probe_is_retried(fake_agy: FakeAgy) -> None:
     """G8: a failed probe is not remembered; the next turn probes again, a passing one is kept."""
     provider = _provider(fake_agy)
     fake_agy.configure(version_exit=3)
-    _, exc = await _collect_until_error(provider, _request())
+    _, exc = await _collect_until_error(provider, make_request())
     assert isinstance(exc, AgyVersionError)
     assert fake_agy.turns() == []
 
     fake_agy.configure()
-    assert _text_deltas(await _collect(provider, _request())) == ["PONG"]
+    assert _text_deltas(await collect_stream(provider, make_request())) == ["PONG"]
     assert len(_version_probes(fake_agy)) == 2
-    assert _text_deltas(await _collect(provider, _request())) == ["PONG"]
+    assert _text_deltas(await collect_stream(provider, make_request())) == ["PONG"]
     assert len(_version_probes(fake_agy)) == 2
     assert len(fake_agy.turns()) == 2
 
@@ -694,7 +703,7 @@ async def test_antigravity_unnamed_tool_step_fails_closed(
         lines=[{"event": "step_update", "step_update": step}, _result_event(response="leaked")],
         sleep_after_s=30.0,
     )
-    emitted, exc = await _collect_until_error(_provider(fake_agy), _request())
+    emitted, exc = await _collect_until_error(_provider(fake_agy), make_request())
     assert isinstance(exc, AgyToolUseError)
     assert "tool step ''" in str(exc)
     assert "message_delta" not in [name for name, _ in _parse_sse_events(emitted)]
@@ -745,7 +754,7 @@ async def test_antigravity_malformed_usage_falls_back_to_estimated_output_tokens
     if usage is not None:
         result["usage"] = usage
     fake_agy.configure(lines=[{"event": "result", "result": result}])
-    chunks = await _collect(_provider(fake_agy), _request(), input_tokens=10)
+    chunks = await collect_stream(_provider(fake_agy), make_request(), input_tokens=10)
     assert _text_deltas(chunks) == [_MALFORMED_REPLY]
     reported = dict(_parse_sse_events(chunks))["message_delta"]["usage"]
     assert reported["input_tokens"] == input_tokens
@@ -763,8 +772,9 @@ async def test_antigravity_child_closing_stdin_early_is_handled(fake_agy: FakeAg
     messages: list[str] = []
     sink_id = logger.add(lambda message: messages.append(message.record["message"]), level="DEBUG")
     try:
-        chunks = await _collect(
-            _provider(fake_agy), _request(messages=[{"role": "user", "content": "x" * (1 << 20)}])
+        chunks = await collect_stream(
+            _provider(fake_agy),
+            make_request(messages=[{"role": "user", "content": "x" * (1 << 20)}]),
         )
     finally:
         logger.remove(sink_id)
@@ -784,8 +794,8 @@ async def test_antigravity_non_ascii_prompt_round_trips_through_stdin(fake_agy: 
     UTF-8 stdin write, the child's decode and the stdout read all apply.
     """
     fake_agy.configure(echo=True, lines=[])
-    chunks = await _collect(
-        _provider(fake_agy), _request(messages=[{"role": "user", "content": _NON_ASCII_PROMPT}])
+    chunks = await collect_stream(
+        _provider(fake_agy), make_request(messages=[{"role": "user", "content": _NON_ASCII_PROMPT}])
     )
     (turn,) = fake_agy.turns()
     sent = json.loads(turn["stdin"])["message"]["content"]
@@ -799,7 +809,7 @@ async def test_antigravity_cancelled_turn_kills_child_and_removes_workdir(
     """A caller cancelling mid-turn kills the child's process group and removes the workdir."""
     monkeypatch.setattr(cli_common, "SUBPROCESS_KILL_GRACE_S", 0.5)
     fake_agy.configure(lines=[], sleep_after_s=30.0, grandchild=True)
-    task = asyncio.ensure_future(_collect(_provider(fake_agy), _request()))
+    task = asyncio.ensure_future(collect_stream(_provider(fake_agy), make_request()))
     deadline = time.monotonic() + 10.0
     while not fake_agy.turns() and time.monotonic() < deadline:
         await asyncio.sleep(0.05)
@@ -823,7 +833,9 @@ async def test_antigravity_subprocess_timeout_kills_child_and_raises(
     messages: list[str] = []
     sink_id = logger.add(lambda message: messages.append(message.record["message"]), level="DEBUG")
     try:
-        emitted, exc = await _collect_until_error(provider, _request(), request_id="req_timeout")
+        emitted, exc = await _collect_until_error(
+            provider, make_request(), request_id="req_timeout"
+        )
     finally:
         logger.remove(sink_id)
     assert "timed out after 1.0s" in str(exc)
@@ -930,7 +942,7 @@ async def test_antigravity_child_and_version_probe_get_the_scrubbed_env(
     """
     _set_synthetic_env(monkeypatch)
     monkeypatch.setenv("AGY_CLI_DISABLE_AUTO_UPDATE", "false")
-    await _collect(_provider(fake_agy), _request())
+    await collect_stream(_provider(fake_agy), make_request())
     probe, turn = fake_agy.calls()
     assert probe["argv"] == ["--version"]
     for call in (probe, turn):
@@ -957,7 +969,7 @@ async def test_antigravity_refuses_a_workdir_inside_a_repository(
         make_turn_workdir(nested, log_prefix=AGY_LOG_PREFIX)
     assert list(nested.iterdir()) == []
 
-    _, exc = await _collect_until_error(_provider(fake_agy, workdir_parent=nested), _request())
+    _, exc = await _collect_until_error(_provider(fake_agy, workdir_parent=nested), make_request())
     assert isinstance(exc, AgyWorkdirError)
     assert fake_agy.turns() == []
     assert list(nested.iterdir()) == []
@@ -1101,7 +1113,7 @@ async def test_antigravity_refuses_a_workdir_parent_that_is_not_private(
     with pytest.raises(AgyWorkdirError, match="owned by uid"):
         make_turn_workdir(Path("/"), log_prefix=AGY_LOG_PREFIX)
 
-    _, exc = await _collect_until_error(_provider(fake_agy, workdir_parent=loose), _request())
+    _, exc = await _collect_until_error(_provider(fake_agy, workdir_parent=loose), make_request())
     assert isinstance(exc, AgyWorkdirError)
     assert fake_agy.turns() == []
     assert list(loose.iterdir()) == []
@@ -1126,13 +1138,34 @@ async def test_antigravity_rechecks_markers_just_before_spawn(
         return workdir
 
     monkeypatch.setattr(client, "make_turn_workdir", make_then_plant)
-    emitted, exc = await _collect_until_error(_provider(fake_agy), _request())
+    emitted, exc = await _collect_until_error(_provider(fake_agy), make_request())
     assert isinstance(exc, AgyWorkdirError)
     assert ".git would let agy load" in str(exc)
     assert _text_deltas(emitted) == [str(exc)]
     assert fake_agy.turns() == []
     assert len(created) == 1
     assert not created[0].exists()
+
+
+def test_antigravity_modules_import_no_private_name_from_another_module() -> None:
+    """No agy module or agy test module binds another module's underscore function or class.
+
+    Checked on the loaded module objects: a private function or class whose
+    ``__module__`` is not the module holding it was imported across a
+    module boundary.
+    """
+    registry_wiring = importlib.import_module("tests.unit.test_antigravity_registry_wiring")
+    modules = (package, client, workdir_module, sys.modules[__name__], registry_wiring)
+    crossings = [
+        f"{module.__name__}.{name} <- {value.__module__}"
+        for module in modules
+        for name, value in vars(module).items()
+        if name.startswith("_")
+        and not name.startswith("__")
+        and (inspect.isfunction(value) or inspect.isclass(value))
+        and value.__module__ != module.__name__
+    ]
+    assert crossings == []
 
 
 def test_antigravity_module_imports_in_a_fresh_interpreter() -> None:
