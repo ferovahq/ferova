@@ -439,11 +439,11 @@ class AntigravityProvider(BaseProvider):
     ) -> AsyncIterator[str]:
         """Run one ``agy`` turn and yield Anthropic SSE events.
 
-        The prompt travels on stdin as one ``stream-json`` user event. The
-        stdout stream is read line by line so a tool step fails the turn as
-        soon as it appears (G7). Every failure emits an SSE error event and
-        raises a :class:`ProviderError`; the child's process group is killed
-        and the workdir removed on every exit path.
+        This generator builds the prompt and argv, hands the process work
+        to :meth:`_run_validated_turn`, maps its errors and emits the SSE.
+        Every failure emits an SSE error event and raises a
+        :class:`ProviderError`; the helper has already killed the child's
+        process group and removed the workdir by then.
         """
         message_id = f"msg_{uuid.uuid4()}"
         sse = SSEBuilder(
@@ -454,24 +454,7 @@ class AntigravityProvider(BaseProvider):
         )
         full_prompt = self._build_full_prompt(request)
         cli_model = self._cli_model_for(request.model)
-        cmd = [
-            self._cli_path,
-            "--disable-slash-commands",
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            "--model",
-            cli_model,
-            "--settings",
-            AGY_SESSION_SETTINGS,
-            "--agent",
-            AGY_TEXT_ONLY_AGENT,
-        ]
-        stdin_line = (
-            json.dumps({"event": "user", "message": {"content": full_prompt}}, ensure_ascii=False)
-            + "\n"
-        )
+        cmd = self._turn_argv(cli_model)
         req_tag = f" request_id={request_id}" if request_id else ""
         logger.info(
             "{}_STREAM:{} model={} prompt_chars={} cmd={}",
@@ -484,43 +467,9 @@ class AntigravityProvider(BaseProvider):
 
         yield sse.message_start()
 
-        proc: asyncio.subprocess.Process | None = None
-        workdir: Path | None = None
         async with self._global_rate_limiter.concurrency_slot():
             try:
-                await self._global_rate_limiter.wait_if_blocked()
-                await self._ensure_version(req_tag)
-                workdir = make_turn_workdir(self._workdir_parent, log_prefix=AGY_LOG_PREFIX)
-                check_turn_workdir(workdir)
-                proc = await asyncio.create_subprocess_exec(
-                    *cmd,
-                    stdin=asyncio.subprocess.PIPE,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    cwd=str(workdir),
-                    start_new_session=True,
-                    env=scrub_antigravity_env(),
-                    limit=AGY_STDOUT_LINE_LIMIT,
-                )
-                register_pid(proc.pid)
-                stdout, stderr = await asyncio.wait_for(
-                    self._run_turn(proc, stdin_line.encode("utf-8"), request_id),
-                    timeout=self._subprocess_timeout,
-                )
-
-                if proc.returncode != 0:
-                    raise agy_exit_error(proc.returncode, stdout, stderr, request_id)
-                payload = extract_agy_result(stdout)
-                if payload is None:
-                    raise ProviderError(
-                        append_request_id(
-                            f"agy CLI emitted no result event: {stdout.strip()[:200]}",
-                            request_id,
-                        )
-                    )
-                if payload.get("status") != "SUCCESS":
-                    raise agy_result_error(payload, request_id)
-
+                payload = await self._run_validated_turn(cmd, full_prompt, request_id, req_tag)
                 reply_events, tool_use_emitted, text_chars_emitted = _emit_reply(
                     sse, str(payload.get("response") or "")
                 )
@@ -550,19 +499,100 @@ class AntigravityProvider(BaseProvider):
                 for event in _error_events(sse, str(exc)):
                     yield event
                 raise
-            finally:
-                if proc is not None:
-                    await kill_subprocess_on_exit(
-                        proc, req_tag, log_prefix=AGY_LOG_PREFIX, group=True
-                    )
-                    unregister_pid(proc.pid)
-                if workdir is not None:
-                    remove_workdir(workdir, req_tag, AGY_LOG_PREFIX)
 
         for event in sse.close_content_blocks():
             yield event
         yield sse.message_delta(stop_reason, output_tokens)
         yield sse.message_stop()
+
+    def _turn_argv(self, cli_model: str) -> list[str]:
+        """Return the argv of one turn (G1); ``cli_model`` has passed G14 already."""
+        return [
+            self._cli_path,
+            "--disable-slash-commands",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--model",
+            cli_model,
+            "--settings",
+            AGY_SESSION_SETTINGS,
+            "--agent",
+            AGY_TEXT_ONLY_AGENT,
+        ]
+
+    async def _run_validated_turn(
+        self, cmd: list[str], full_prompt: str, request_id: str | None, req_tag: str
+    ) -> dict[str, Any]:
+        """Spawn one ``agy`` turn, read it and return its validated ``SUCCESS`` result.
+
+        Waits out the rate limiter's block, checks the version (G8), makes
+        and re-checks the turn's workdir (G9), spawns ``cmd`` there with the
+        scrubbed env (G10), sends ``full_prompt`` as one ``stream-json`` user
+        event, reads stdout line by line (G7) under ``subprocess_timeout``
+        and validates the exit status and the ``result`` event (G3). The
+        child's process group is killed and the workdir removed on every
+        exit path, before this returns or raises.
+
+        Args:
+            cmd: The turn's argv from :meth:`_turn_argv`.
+            full_prompt: The flattened prompt from :meth:`_build_full_prompt`.
+            request_id: Optional request id appended to error messages.
+            req_tag: The ``request_id=`` log suffix, or empty.
+
+        Returns:
+            The ``result`` payload, whose ``status`` is ``SUCCESS``.
+
+        Raises:
+            asyncio.TimeoutError: The turn outran ``subprocess_timeout``.
+            OSError: ``agy`` could not be spawned.
+            ProviderError: Any other failure, with the class the caller maps.
+        """
+        stdin_line = (
+            json.dumps({"event": "user", "message": {"content": full_prompt}}, ensure_ascii=False)
+            + "\n"
+        )
+        proc: asyncio.subprocess.Process | None = None
+        workdir: Path | None = None
+        try:
+            await self._global_rate_limiter.wait_if_blocked()
+            await self._ensure_version(req_tag)
+            workdir = make_turn_workdir(self._workdir_parent, log_prefix=AGY_LOG_PREFIX)
+            check_turn_workdir(workdir)
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=str(workdir),
+                start_new_session=True,
+                env=scrub_antigravity_env(),
+                limit=AGY_STDOUT_LINE_LIMIT,
+            )
+            register_pid(proc.pid)
+            stdout, stderr = await asyncio.wait_for(
+                self._run_turn(proc, stdin_line.encode("utf-8"), request_id),
+                timeout=self._subprocess_timeout,
+            )
+            if proc.returncode != 0:
+                raise agy_exit_error(proc.returncode, stdout, stderr, request_id)
+            payload = extract_agy_result(stdout)
+            if payload is None:
+                raise ProviderError(
+                    append_request_id(
+                        f"agy CLI emitted no result event: {stdout.strip()[:200]}", request_id
+                    )
+                )
+            if payload.get("status") != "SUCCESS":
+                raise agy_result_error(payload, request_id)
+            return payload
+        finally:
+            if proc is not None:
+                await kill_subprocess_on_exit(proc, req_tag, log_prefix=AGY_LOG_PREFIX, group=True)
+                unregister_pid(proc.pid)
+            if workdir is not None:
+                remove_workdir(workdir, req_tag, AGY_LOG_PREFIX)
 
     async def _run_turn(
         self, proc: asyncio.subprocess.Process, stdin_bytes: bytes, request_id: str | None
