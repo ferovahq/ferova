@@ -38,7 +38,8 @@ from repoach.llm_proxy.providers.antigravity import (
     make_turn_workdir,
     scrub_antigravity_env,
 )
-from repoach.llm_proxy.providers.antigravity.client import AGY_WORKDIR_MARKERS
+from repoach.llm_proxy.providers.antigravity import workdir as workdir_module
+from repoach.llm_proxy.providers.antigravity.workdir import AGY_WORKDIR_MARKERS
 from repoach.llm_proxy.providers.base import ProviderConfig
 from repoach.llm_proxy.providers.exceptions import (
     OutputCapExceededError,
@@ -901,7 +902,8 @@ def test_antigravity_module_defines_no_secret_marker_list_of_its_own() -> None:
     The only marker tuple is ``AGY_WORKDIR_MARKERS`` (repository directory
     names, not secrets) and the only compiled pattern is the version regex.
     """
-    marker_names = {name for name in vars(client) if "MARKER" in name.upper()}
+    assert not {name for name in vars(client) if "MARKER" in name.upper()}
+    marker_names = {name for name in vars(workdir_module) if "MARKER" in name.upper()}
     assert marker_names == {"AGY_WORKDIR_MARKERS"}
     patterns = {name for name, value in vars(client).items() if isinstance(value, re.Pattern)}
     assert patterns == {"_VERSION_RE"}
@@ -965,7 +967,7 @@ def test_antigravity_default_workdir_parent_is_private(
 ) -> None:
     """AC12 (D10): the default parent is a 0700 dir under the runtime dir, else the cache dir."""
     runtime_parent = temp_root_outside_any_repository / "repoach" / "antigravity"
-    assert client.default_workdir_parent() == runtime_parent
+    assert workdir_module.default_workdir_parent() == runtime_parent
     workdir = make_turn_workdir()
     assert workdir.parent == runtime_parent.resolve()
     assert stat.S_IMODE(runtime_parent.stat().st_mode) == 0o700
@@ -977,16 +979,19 @@ def test_antigravity_default_workdir_parent_is_private(
     assert Path("/").stat().st_uid != os.getuid()
     for unusable_runtime in ("/", "relative/runtime", ""):
         monkeypatch.setenv("XDG_RUNTIME_DIR", unusable_runtime)
-        assert client.default_workdir_location() == (home, ("cache", "repoach", "antigravity"))
-        assert client.default_workdir_parent() == cache / "repoach" / "antigravity"
+        assert workdir_module.default_workdir_location() == (
+            home,
+            ("cache", "repoach", "antigravity"),
+        )
+        assert workdir_module.default_workdir_parent() == cache / "repoach" / "antigravity"
     monkeypatch.delenv("XDG_RUNTIME_DIR")
     assert make_turn_workdir().parent == (cache / "repoach" / "antigravity").resolve()
     for created in (cache, cache / "repoach", cache / "repoach" / "antigravity"):
         assert stat.S_IMODE(created.lstat().st_mode) == 0o700
 
     monkeypatch.setenv("XDG_CACHE_HOME", "relative/cache")
-    assert client.default_workdir_location() == (home, (".cache", "repoach", "antigravity"))
-    assert client.default_workdir_parent() == home / ".cache" / "repoach" / "antigravity"
+    assert workdir_module.default_workdir_location() == (home, (".cache", "repoach", "antigravity"))
+    assert workdir_module.default_workdir_parent() == home / ".cache" / "repoach" / "antigravity"
 
 
 def _private_home(root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -1045,7 +1050,7 @@ def test_antigravity_default_parent_refuses_a_foreign_cache_home(
     _private_home(temp_root_outside_any_repository, monkeypatch)
     assert Path("/").stat().st_uid != os.getuid()
     monkeypatch.setenv("XDG_CACHE_HOME", "/")
-    assert client.default_workdir_location() == (Path("/"), ("repoach", "antigravity"))
+    assert workdir_module.default_workdir_location() == (Path("/"), ("repoach", "antigravity"))
     with pytest.raises(AgyWorkdirError, match="component / is owned by uid"):
         make_turn_workdir()
     assert not Path("/repoach").exists()
