@@ -7,9 +7,7 @@ tests spawn real child processes and read the real process table.
 
 from __future__ import annotations
 
-import ast
 import asyncio
-import inspect
 import json
 import os
 import signal
@@ -297,20 +295,43 @@ def test_kill_subprocess_on_exit_builds_tags_from_the_given_prefix(
     assert not any("CLAUDE_CODE" in m for m in messages)
 
 
-def test_claude_code_client_passes_the_claude_code_log_prefix() -> None:
+def test_claude_code_stream_teardown_passes_the_claude_code_log_prefix() -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from repoach.llm_proxy.providers.base import ProviderConfig
     from repoach.llm_proxy.providers.claude_code import client
 
-    calls = [
-        node
-        for node in ast.walk(ast.parse(inspect.getsource(client)))
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "kill_subprocess_on_exit"
-    ]
-    assert len(calls) == 1
-    prefixes = [
-        kw.value.value
-        for kw in calls[0].keywords
-        if kw.arg == "log_prefix" and isinstance(kw.value, ast.Constant)
-    ]
-    assert prefixes == ["CLAUDE_CODE"]
+    class _CompletedProcess:
+        returncode = 0
+        pid = 999999
+
+        async def communicate(self, input: bytes | None = None) -> tuple[bytes, bytes]:
+            return json.dumps({"result": "ok", "usage": {"output_tokens": 1}}).encode(), b""
+
+        async def wait(self) -> int:
+            return self.returncode
+
+    async def fake_exec(*args: Any, **kwargs: Any) -> _CompletedProcess:
+        return _CompletedProcess()
+
+    request = SimpleNamespace(
+        model="claude-sonnet-4-6",
+        system=None,
+        messages=[{"role": "user", "content": "hello"}],
+        tools=None,
+    )
+    provider = client.ClaudeCodeProvider(ProviderConfig(api_key="unused"), cli_path="claude-stub")
+    teardown = AsyncMock()
+
+    async def run() -> None:
+        with (
+            patch.object(client, "kill_subprocess_on_exit", teardown),
+            patch.object(client.asyncio, "create_subprocess_exec", side_effect=fake_exec),
+        ):
+            async for _ in provider.stream_response(request):
+                pass
+
+    asyncio.run(run())
+
+    teardown.assert_awaited_once()
+    assert teardown.await_args.kwargs["log_prefix"] == "CLAUDE_CODE"
