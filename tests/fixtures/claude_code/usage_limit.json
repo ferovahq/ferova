@@ -1,0 +1,42 @@
+{
+  "source": "claude CLI transcripts of the gateway's own runs (~/.claude/projects/-tmp-repoach-claude-code-*/*.jsonl), assistant entries with apiError usage_limit_reached, under the CLI's SDK wire names",
+  "redaction": "kept: error, api_error, api_error_status, is_api_error_message, the text, rate_limit_info (status, resetsAt, rateLimitType, overageStatus, isUsingOverage); dropped: sessionId, uuid, parentUuid, cwd, gitBranch, requestId, timestamp, message ids and usage, quotaLimits, overageDisabledReason; replaced: resetsAt by a synthetic epoch and the text's zone by UTC, the clock and date kept",
+  "answers": [
+    {
+      "id": "five_hour",
+      "cli_version": "2.1.321",
+      "error": "rate_limit",
+      "api_error": "usage_limit_reached",
+      "api_error_status": 429,
+      "is_api_error_message": true,
+      "text": "You've hit your 5-hour limit · resets 1:50pm (UTC)",
+      "api_error_params": {
+        "rate_limit_info": {
+          "status": "rejected",
+          "resetsAt": 1767275400,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "isUsingOverage": false
+        }
+      }
+    },
+    {
+      "id": "seven_day",
+      "cli_version": "2.1.302",
+      "error": "rate_limit",
+      "api_error": "usage_limit_reached",
+      "api_error_status": 429,
+      "is_api_error_message": true,
+      "text": "You've hit your weekly limit · resets Oct 25, 5am (UTC)",
+      "api_error_params": {
+        "rate_limit_info": {
+          "status": "rejected",
+          "resetsAt": 1792904400,
+          "rateLimitType": "seven_day",
+          "overageStatus": "rejected",
+          "isUsingOverage": false
+        }
+      }
+    }
+  ]
+}

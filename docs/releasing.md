@@ -57,6 +57,36 @@ These steps need the owner's accounts; no agent can do them.
    the self-hosted runner has no Docker (run 44044713038 failed with
    `docker: command not found`). It keeps the `pypi` environment and the
    `id-token: write` permission, so trusted publishing is unchanged.
+6. **Set up the merge identity** (`SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR`
+   D5–D8). Both merge lanes (`merge-on-ci.yml` and the `auto_merge` job of
+   `auto-review.yml`) merge into `develop` as the GitHub App
+   `repoach-merge`, so the push that synchronises the release pull request
+   is a member-class identity's, not `github-actions[bot]`'s, which GitHub
+   holds for approval.
+   - Create the App on the `repoachhq` organisation: repository
+     permissions *Contents: Read and write*, *Pull requests: Read and
+     write*, *Checks: Read-only* and *Commit statuses: Read-only*, nothing
+     else, no webhook. Install it on this repository only. The merge step
+     reads the head's check runs and status rollup with this token; without
+     the two reads the CI gate cannot see the checks and nothing merges.
+   - Repository secret `REPOACH_MERGE_APP_PRIVATE_KEY`: the App's private
+     key. Repository variable `REPOACH_MERGE_APP_ID`: the App id.
+     Repository variable `REPOACH_MERGE_ACTOR`: the App's bot login,
+     `<slug>[bot]`. Nothing of this goes into a file of the tree.
+   - The steps that read or write the merge-attempts comment (the two
+     merge steps, the review retry step, the stranded sweep) pass that
+     variable as `REPOACH_MERGE_ACTOR`, so the comment the App writes is
+     trusted beside `github-actions[bot]`'s, for that marker only (D9).
+     To read it locally with `repoach review merge-attempts`, set
+     `REPOACH_MERGE_ACTOR` in your user environment.
+   - Each merge job mints a token with
+     `actions/create-github-app-token` (pinned by commit SHA), limited to
+     this repository and those four permissions; the action masks it. Only
+     the merge step receives it; every other step keeps `GITHUB_TOKEN`.
+     A rotated key or an uninstalled App fails the mint step, so the merge
+     never happens under another identity.
+   - Measure the identity before trusting it (D7): see *When the release
+     pull request's CI does not run* below.
 
 ## Each release
 
@@ -104,9 +134,55 @@ These steps need the owner's accounts; no agent can do them.
 6. Check: `pip index versions repoach` lists the version, and the release
    page carries the generated notes.
 
+The release pull request's `CI` and `ShellCheck` run on their own: the
+head is `develop`, pushed by the merge identity of step 6, and the jobs
+admit that identity on this repository's `develop` → `main` pull request
+(`SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR` D1). There is no manual toggle
+to obtain the run.
+
 A published version cannot be replaced. If anything after the upload is
 wrong, fix it on `develop` and release the next version with a new tag;
 never delete and re-push a tag that reached PyPI.
+
+## When the release pull request's CI does not run
+
+`repoach release gate` reads a `skipped` or `action_required` run as not
+green. Read the run before changing anything, with these three commands
+(`SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR` D7):
+
+```bash
+gh api repos/repoachhq/repoach/actions/runs?head_sha=<sha> \
+  --jq '.workflow_runs[] | {name, event, actor: .actor.login, triggering_actor: .triggering_actor.login, conclusion, run_attempt}'
+gh api repos/repoachhq/repoach/actions/runs/<id>/approvals
+gh api repos/repoachhq/repoach/actions/runs/<id> --jq '{actor: .actor.login, triggering_actor: .triggering_actor.login}'
+```
+
+- `actor` is not the value of `REPOACH_MERGE_ACTOR`: the head was pushed
+  by another identity (a merge outside the two lanes, or the variable is
+  unset or stale). Fix the variable or the lane; the jobs admit nobody
+  else.
+- `conclusion: skipped` with `actor` equal to `REPOACH_MERGE_ACTOR`: the
+  clause of D1 was false; check that the head is this repository's
+  `develop` and the base `main`.
+- `conclusion: action_required`: GitHub classes the identity as external.
+  Do not loosen `fork-pr-contributor-approval`; the fallback is spec D7's
+  (the owner's fine-grained token), measured the same way.
+  Under that fallback `REPOACH_MERGE_ACTOR` is your own login, and the
+  code trusts any comment by that login that carries
+  `MERGE_ATTEMPTS_MARKER` (`<!-- repoach-merge-attempts:v1 -->`). Never
+  paste or quote a comment containing that marker on a pull request: it
+  would become the merge-attempts record and drive review retry and
+  stranded handling. Prefer the App.
+
+The same three commands are the identity oracle of D7, run once before
+the identity is trusted: open a throwaway same-repo pull request into
+`develop` (a one-line change under `docs/`, branch
+`tmp/identity-oracle-<date>`) whose head is pushed by the App. Its runs
+must not be `action_required`; for the App, which is not on
+`REPOACH_ALLOWED_ACTORS`, they are expected `skipped`. No approval was
+given when `run_attempt` is `1` and `/approvals` answers an empty list.
+Write the identity, the sha, the run ids and the three fields in the
+spec's C1, then delete the throwaway pull request's branch.
 
 ## What the workflow checks, in order
 

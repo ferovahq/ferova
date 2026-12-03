@@ -23,6 +23,9 @@ from __future__ import annotations
 
 import re
 import tomllib
+from collections.abc import Mapping
+from datetime import date
+from decimal import Decimal, InvalidOperation
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal
 
@@ -33,6 +36,7 @@ from pydantic import (
     StrictBool,
     StrictInt,
     ValidationError,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -74,6 +78,15 @@ three times that outage absorbs it."""
 
 TRANSPORT_RETRY_WINDOW_MAX_S = 1800
 """The largest ``[provider].transport_retry_window_s`` accepted: half an hour per call."""
+
+SUBSCRIPTION_HOLD_DEFAULT_S = 1800
+"""Seconds ``claude_code`` is held when its usage-limit answer names no usable reset time.
+
+SP-SUBSCRIPTION-LIMIT-IS-NAMED D2 (owner decision Q1, 2026-11-15);
+``[provider].subscription_hold_s`` replaces it."""
+
+SUBSCRIPTION_HOLD_MAX_S = 18_000
+"""The longest subscription hold, and the largest ``[provider].subscription_hold_s``: the five-hour window."""
 
 REFUTER_CONTEXT_TOKENS_FLOOR = 40_000
 """The refuter's context size when ``[gates].refuter_context_tokens`` is unset, and its floor.
@@ -315,6 +328,9 @@ class ProviderSection(_Section):
     a transport error, 0 to :data:`TRANSPORT_RETRY_WINDOW_MAX_S` seconds;
     ``REPOACH_TRANSPORT_RETRY_WINDOW_S`` outranks it and 0 retries nothing
     (SP-REVIEW-SURVIVES-TRANSPORT-FAILURES).
+    ``subscription_hold_s`` is how long the ``claude_code`` provider is
+    held when its usage-limit answer names no usable reset time, 1 to
+    :data:`SUBSCRIPTION_HOLD_MAX_S` seconds (SP-SUBSCRIPTION-LIMIT-IS-NAMED).
     """
 
     kind: ProviderKind = ""
@@ -326,18 +342,227 @@ class ProviderSection(_Section):
     transport_retry_window_s: int = Field(
         default=TRANSPORT_RETRY_WINDOW_S, ge=0, le=TRANSPORT_RETRY_WINDOW_MAX_S
     )
+    subscription_hold_s: int = Field(
+        default=SUBSCRIPTION_HOLD_DEFAULT_S, ge=1, le=SUBSCRIPTION_HOLD_MAX_S
+    )
 
-    @field_validator("transport_retry_window_s", mode="before")
+    @field_validator("transport_retry_window_s", "subscription_hold_s", mode="before")
     @classmethod
-    def _no_bool_window(cls, value: object) -> object:
-        """Refuse ``true`` / ``false`` for the retry window (seconds, not a switch).
+    def _no_bool_window(cls, value: object, info: ValidationInfo) -> object:
+        """Refuse ``true`` / ``false`` for a number of seconds (not a switch).
 
         Raises:
             ValueError: The value is a boolean.
         """
         if isinstance(value, bool):
-            raise ValueError("transport_retry_window_s must be a number of seconds, not a boolean")
+            raise ValueError(f"{info.field_name} must be a number of seconds, not a boolean")
         return value
+
+
+BudgetOnExhausted = Literal["next_hop", "refuse"]
+"""What a chain does when its metered hop is refused (SP-ANTHROPIC-BUDGET-GUARD D3)."""
+
+BudgetPeriod = Literal["monthly", "since"]
+"""The spend window: the calendar month (UTC), or every day from ``since`` (SP-ANTHROPIC-BUDGET-GUARD D9)."""
+
+BUDGET_USD_VAR = "REPOACH_BUDGET_USD"
+BUDGET_PERIOD_VAR = "REPOACH_BUDGET_PERIOD"
+BUDGET_SINCE_VAR = "REPOACH_BUDGET_SINCE"
+
+BUDGET_ENV_ONLY_VAR = "REPOACH_BUDGET_ENV_ONLY"
+"""``1``: the budget comes from the environment alone, ``repoach.toml`` unread (SP-ANTHROPIC-BUDGET-GUARD D10).
+
+``repoach ci review`` sets it in every process it starts: in CI the
+checked-out tree is the pull request under review, whose ``[budget]``
+must not raise the cap of the job's key.  It only narrows what is read."""
+
+
+def budget_period_problem(period: str | None, since: str | None) -> str | None:
+    """Name a window setting the guard refuses, None when the pair resolves (D9).
+
+    ``monthly`` starts on the 1st of each month, so an explicit first day
+    beside it is ambiguous; ``since`` has no window without its first
+    day.  Neither is resolved by picking one: the caller refuses with the
+    sentence.
+
+    Args:
+        period: ``[budget].period`` as resolved (env first), None when unset.
+        since: ``[budget].since`` as resolved (env first), None when unset.
+
+    Returns:
+        The refusal sentence, or None.
+    """
+    if period == "monthly" and since is not None:
+        return (
+            f"budget period conflict: {BUDGET_PERIOD_VAR}=monthly with "
+            f"{BUDGET_SINCE_VAR}={since} -- the monthly window starts on the 1st of each "
+            f"month; unset {BUDGET_SINCE_VAR} ([budget].since) or set {BUDGET_PERIOD_VAR}=since"
+        )
+    if period == "since" and since is None:
+        return (
+            f"budget period since needs a first day: set {BUDGET_SINCE_VAR} "
+            f"([budget].since, YYYY-MM-DD) or {BUDGET_PERIOD_VAR}=monthly"
+        )
+    return None
+
+
+def resolve_budget_period(period: str | None, since: str | None) -> BudgetPeriod:
+    """Return the window period: the one set, else ``since`` when a first day is set, else ``monthly`` (D9).
+
+    Args:
+        period: ``[budget].period`` as resolved (env first), None when unset.
+        since: ``[budget].since`` as resolved (env first), None when unset.
+
+    Returns:
+        ``monthly`` or ``since``.
+
+    Raises:
+        ValueError: :func:`budget_period_problem` names the pair.
+    """
+    problem = budget_period_problem(period, since)
+    if problem is not None:
+        raise ValueError(problem)
+    if period == "monthly" or period == "since":
+        return period
+    return "since" if since is not None else "monthly"
+
+
+class BudgetSection(_Section):
+    """``[budget]``: the metered Anthropic spend the guard admits (SP-ANTHROPIC-BUDGET-GUARD D4).
+
+    Every value is kept as the text a TOML literal or an environment
+    variable gives, normalised, so ``repoach doctor`` prints it as
+    written; :func:`repoach.providers.budget.load_budget_config` turns it
+    into numbers and a date.  ``usd`` is the budget in USD (``0``, the
+    default, refuses every metered call); ``period`` the spend window,
+    ``monthly`` (the calendar month, UTC) or ``since`` (unset: ``since``
+    when ``since`` is set, else ``monthly``; D9); ``since`` the first day
+    counted under ``since`` (ISO date; refused beside ``monthly``);
+    ``warn_ratio`` the share of the budget past which every budget line
+    is prefixed ``WARN``; ``on_exhausted`` whether a refused metered hop
+    falls to the next hop of its chain (``next_hop``, the owner's
+    default of 2026-11-15) or ends the chain (``refuse``).
+    """
+
+    usd: str = "0"
+    period: BudgetPeriod | None = None
+    since: str | None = None
+    warn_ratio: str = "0.8"
+    on_exhausted: BudgetOnExhausted = "next_hop"
+
+    @field_validator("period", mode="before")
+    @classmethod
+    def _period_is_a_name(cls, value: object) -> object:
+        """Read an empty value as unset and a name case-insensitively."""
+        if value is None:
+            return None
+        if isinstance(value, str):
+            name = value.strip().lower()
+            return name or None
+        return value
+
+    @field_validator("usd", mode="before")
+    @classmethod
+    def _usd_is_a_non_negative_amount(cls, value: object) -> str:
+        """Accept an integer, a float or a decimal string of zero or more.
+
+        Raises:
+            ValueError: The value is a boolean, not a number, or negative.
+        """
+        if isinstance(value, bool):
+            raise ValueError("usd must be an amount in USD, not a boolean")
+        try:
+            amount = Decimal(str(value).strip())
+        except InvalidOperation as exc:
+            raise ValueError(f"usd must be an amount in USD, got {value!r}") from exc
+        if not amount.is_finite() or amount < 0:
+            raise ValueError(f"usd must be zero or more, got {value!r}")
+        return str(amount)
+
+    @field_validator("since", mode="before")
+    @classmethod
+    def _since_is_an_iso_date(cls, value: object) -> str | None:
+        """Accept a TOML date or an ISO ``YYYY-MM-DD`` string.
+
+        Raises:
+            ValueError: The value is not a date.
+        """
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        if isinstance(value, date):
+            return value.isoformat()
+        try:
+            return date.fromisoformat(str(value).strip()).isoformat()
+        except ValueError as exc:
+            raise ValueError(f"since must be a date (YYYY-MM-DD), got {value!r}") from exc
+
+    @field_validator("warn_ratio", mode="before")
+    @classmethod
+    def _warn_ratio_is_a_share(cls, value: object) -> str:
+        """Accept a number in ``(0, 1]``.
+
+        Raises:
+            ValueError: The value is a boolean, not a number, or outside ``(0, 1]``.
+        """
+        if isinstance(value, bool):
+            raise ValueError("warn_ratio must be a number, not a boolean")
+        try:
+            ratio = Decimal(str(value).strip())
+        except InvalidOperation as exc:
+            raise ValueError(f"warn_ratio must be a number, got {value!r}") from exc
+        if not ratio.is_finite() or ratio <= 0 or ratio > 1:
+            raise ValueError(f"warn_ratio must be above 0 and at most 1, got {value!r}")
+        return str(ratio)
+
+
+BUDGET_ENV_NAMES: dict[str, str] = {
+    "usd": BUDGET_USD_VAR,
+    "period": BUDGET_PERIOD_VAR,
+    "since": BUDGET_SINCE_VAR,
+    "warn_ratio": "REPOACH_BUDGET_WARN_RATIO",
+    "on_exhausted": "REPOACH_BUDGET_ON_EXHAUSTED",
+}
+"""The environment variable that outranks each ``[budget]`` key (SP-ANTHROPIC-BUDGET-GUARD D4)."""
+
+
+def resolve_budget_section(
+    env: Mapping[str, str], section: BudgetSection | None = None
+) -> BudgetSection:
+    """Lay the ``REPOACH_BUDGET_*`` values of ``env`` over ``section``: the one budget resolver.
+
+    :func:`repoach.providers.budget.load_budget_config` (the guard) and
+    ``repoach ci review``'s preflight both resolve the budget here, so
+    they cannot drift.  A variable set to an empty or blank value counts
+    as unset.  In CI no section is passed: the checkout's ``[budget]`` is
+    written by the pull request under review (D10).
+
+    Args:
+        env: The environment layer, read for :data:`BUDGET_ENV_NAMES` only.
+        section: ``[budget]`` from a trusted ``repoach.toml``; None for
+            the defaults alone.
+
+    Returns:
+        The validated section; its ``period`` may still be unset
+        (:func:`resolve_budget_period` resolves it).
+
+    Raises:
+        ValueError: A value is invalid; the message names the variable
+            or the ``[budget]`` key it came from.
+    """
+    values: dict[str, object] = section.model_dump() if section is not None else {}
+    origin: dict[str, str] = {}
+    for key, name in BUDGET_ENV_NAMES.items():
+        raw = env.get(name)
+        if raw is not None and raw.strip():
+            values[key] = raw.strip()
+            origin[key] = name
+    try:
+        return BudgetSection.model_validate(values)
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        key = ".".join(str(part) for part in first["loc"])
+        where = origin.get(key, f"[budget].{key}")
+        raise ValueError(f"{where}: {first['msg']}") from exc
 
 
 def _relative_glob(value: str) -> str:
@@ -575,6 +800,7 @@ class ProjectConfig(_Section):
     state: StateSection = Field(default_factory=StateSection)
     conventions: ConventionsSection = Field(default_factory=ConventionsSection)
     auto_merge: AutoMergeSection = Field(default_factory=AutoMergeSection)
+    budget: BudgetSection = Field(default_factory=BudgetSection)
 
     def is_set(self, dotted: str) -> bool:
         """Return whether the file set ``section.key`` explicitly.

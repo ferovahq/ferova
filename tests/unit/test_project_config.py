@@ -28,6 +28,8 @@ from repoach.project.config import (
     _decode_error_line,
     load_project_config,
     parse_project_config,
+    resolve_budget_period,
+    resolve_budget_section,
 )
 from repoach.project.measure import census, layout, measure_defaults
 from repoach.project.resolve import effective_rows, resolve_project_config
@@ -469,6 +471,7 @@ class TestAsMapping:
             "state",
             "conventions",
             "auto_merge",
+            "budget",
         ]
         assert mapping["repoach"]["schema"] == 1
         assert mapping["repoach"]["forge"] == "gitlab"
@@ -488,6 +491,68 @@ class TestAsMapping:
         assert "docstring_exempt" not in mapping["gates"]
         assert "require_frontmatter" not in mapping["arch"]
         assert "forge" not in mapping["repoach"]
+
+
+@pytest.mark.parametrize(
+    ("origin", "setting", "value"),
+    [
+        ("env", "REPOACH_BUDGET_USD", "-1"),
+        ("env", "REPOACH_BUDGET_USD", "nope"),
+        ("env", "REPOACH_BUDGET_WARN_RATIO", "0"),
+        ("env", "REPOACH_BUDGET_WARN_RATIO", "1.5"),
+        ("env", "REPOACH_BUDGET_SINCE", "not-a-date"),
+        ("env", "REPOACH_BUDGET_PERIOD", "weekly"),
+        ("file", "usd", "-1"),
+        ("file", "usd", "true"),
+        ("file", "warn_ratio", "1.5"),
+        ("file", "since", '"x"'),
+    ],
+)
+def test_resolve_budget_section_names_the_origin_of_an_invalid_value(
+    origin: str, setting: str, value: str, tmp_path: Path
+) -> None:
+    """SP-ANTHROPIC-BUDGET-GUARD D4: an invalid budget value is refused by the name it came from.
+
+    An environment value reaches :func:`resolve_budget_section`, which
+    names the variable. A ``repoach.toml`` value is refused earlier, by
+    :func:`load_project_config`, as ``key 'budget.<key>'``: a section that
+    reaches the resolver is already valid.
+    """
+    if origin == "env":
+        with pytest.raises(ValueError) as env_info:
+            resolve_budget_section({setting: value})
+        assert str(env_info.value).startswith(f"{setting}: ")
+    else:
+        (tmp_path / "repoach.toml").write_text(f"[budget]\n{setting} = {value}\n", encoding="utf-8")
+        with pytest.raises(ConfigError) as file_info:
+            load_project_config(tmp_path)
+        assert f"key 'budget.{setting}'" in str(file_info.value)
+
+
+@pytest.mark.parametrize(
+    ("period", "since", "expected"),
+    [
+        ("since", "2026-11-15", "since"),
+        ("monthly", None, "monthly"),
+    ],
+)
+def test_resolve_budget_period_honours_an_explicit_period(
+    period: str, since: str | None, expected: str
+) -> None:
+    """SP-ANTHROPIC-BUDGET-GUARD D9: an explicit period that pairs with its first day is the window."""
+    assert resolve_budget_period(period, since) == expected
+
+
+def test_resolve_budget_period_explicit_wins_and_conflict_raises() -> None:
+    """SP-ANTHROPIC-BUDGET-GUARD D9: explicit, default and refused pairs of the period resolver."""
+    assert resolve_budget_period("since", "2026-11-15") == "since"
+    assert resolve_budget_period("monthly", None) == "monthly"
+    assert resolve_budget_period(None, "2026-11-15") == "since"
+    assert resolve_budget_period(None, None) == "monthly"
+    with pytest.raises(ValueError, match="budget period conflict"):
+        resolve_budget_period("monthly", "2026-11-15")
+    with pytest.raises(ValueError, match="needs a first day"):
+        resolve_budget_period("since", None)
 
 
 def test_undeclared_commands_are_skipped_with_a_reason_on_a_foreign_repo(

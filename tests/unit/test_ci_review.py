@@ -21,17 +21,22 @@ import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
+from typing import get_args
 
 import pytest
 import typer
 from typer.testing import CliRunner
 
 from repoach.ci_entry.advisory import (
+    BUDGET_UNSET_MESSAGE,
     EXIT_CODE_TABLE,
+    METERED_MODES,
     CiReviewPlan,
     CiReviewReport,
     Outcome,
+    PlannedProviderMode,
     memory_reachable,
+    metered_budget_problem,
     plan_ci_review,
     run_ci_review,
     subprocess_review_runner,
@@ -43,9 +48,11 @@ from repoach.ci_entry.gateway import (
     gateway_env,
     loopback_gateway,
 )
-from repoach.ci_entry.variables import PASSTHROUGH_VARS
+from repoach.ci_entry.variables import BUDGET_VARS, CI_VARIABLES, PASSTHROUGH_VARS
 from repoach.cli.main import app
+from repoach.core.anthropic_keys import WORKSPACE_ID_VAR
 from repoach.forge import ForgeError
+from repoach.project.config import BUDGET_ENV_NAMES
 from repoach.providers.errors import NO_PROVIDER_MESSAGE
 
 GITLAB_ENV: dict[str, str] = {
@@ -61,7 +68,10 @@ GATEWAY_VARS: dict[str, str] = {
     "REPOACH_ANTHROPIC_AUTH_TOKEN": "gateway-secret",
 }
 
-DIRECT_VARS: dict[str, str] = {"REPOACH_ANTHROPIC_API_KEY": "sk-ant-secret"}
+DIRECT_VARS: dict[str, str] = {
+    "REPOACH_ANTHROPIC_API_KEY": "sk-ant-secret",
+    "REPOACH_BUDGET_USD": "108",
+}
 
 
 GITLAB_CREDENTIALS: dict[str, str] = {
@@ -663,6 +673,157 @@ class TestInProcessProviders:
         assert env["REPOACH_ANTHROPIC_API_KEY"] == "sk-ant-secret"
         assert env["REPOACH_PROVIDER"] == "anthropic"
 
+    @pytest.mark.parametrize("budget", [None, "0", "nope"])
+    @pytest.mark.parametrize("provider", [None, "anthropic"])
+    def test_a_metered_job_without_a_budget_is_refused_by_name_before_it_runs(
+        self,
+        budget: str | None,
+        provider: str | None,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """SP-ANTHROPIC-BUDGET-GUARD: a budget of 0 refuses every metered call, so the job says so first."""
+        monkeypatch.chdir(tmp_path)
+        env = {**GITLAB_ENV, "REPOACH_ANTHROPIC_API_KEY": "sk-ant-secret"}
+        if budget is not None:
+            env["REPOACH_BUDGET_USD"] = budget
+        if provider is not None:
+            env["REPOACH_PROVIDER"] = provider
+        fake = FakeRun()
+        report = _run(env, fake)
+        assert report.outcome == Outcome.CONFIG_ERROR
+        assert "REPOACH_BUDGET_USD unset for an anthropic chain" in report.reason
+        assert fake.review_envs == [] and fake.gateway_envs == []
+
+    @pytest.mark.parametrize(
+        ("name", "value", "fragment"),
+        [
+            ("REPOACH_BUDGET_USD", "-1", "usd must be zero or more"),
+            ("REPOACH_BUDGET_USD", "nope", "usd must be an amount in USD"),
+            ("REPOACH_BUDGET_SINCE", "not-a-date", "since must be a date"),
+            ("REPOACH_BUDGET_WARN_RATIO", "1.5", "warn_ratio must be above 0 and at most 1"),
+        ],
+    )
+    @pytest.mark.parametrize("provider", [None, "anthropic"])
+    def test_a_metered_job_with_an_invalid_budget_value_names_the_variable(
+        self,
+        name: str,
+        value: str,
+        fragment: str,
+        provider: str | None,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """SP-ANTHROPIC-BUDGET-GUARD: an invalid budget value is refused by its variable's name before anything runs."""
+        monkeypatch.chdir(tmp_path)
+        env = {**GITLAB_ENV, "REPOACH_ANTHROPIC_API_KEY": "sk-ant-secret"}
+        if name != "REPOACH_BUDGET_USD":
+            env["REPOACH_BUDGET_USD"] = "108"
+        env[name] = value
+        if provider is not None:
+            env["REPOACH_PROVIDER"] = provider
+        fake = FakeRun()
+        report = _run(env, fake)
+        assert report.outcome == Outcome.CONFIG_ERROR
+        assert f"{name}: " in report.reason
+        assert fragment in report.reason
+        assert BUDGET_UNSET_MESSAGE in report.reason
+        assert fake.review_envs == [] and fake.gateway_envs == []
+
+    @pytest.mark.parametrize("provider", [None, "anthropic"])
+    def test_a_metered_job_with_a_conflicting_period_is_refused_before_it_runs(
+        self, provider: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """SP-ANTHROPIC-BUDGET-GUARD D9: monthly beside an explicit first day is refused by name."""
+        monkeypatch.chdir(tmp_path)
+        env = {
+            **GITLAB_ENV,
+            "REPOACH_ANTHROPIC_API_KEY": "sk-ant-secret",
+            "REPOACH_BUDGET_USD": "108",
+            "REPOACH_BUDGET_PERIOD": "monthly",
+            "REPOACH_BUDGET_SINCE": "2026-11-15",
+        }
+        if provider is not None:
+            env["REPOACH_PROVIDER"] = provider
+        fake = FakeRun()
+        report = _run(env, fake)
+        assert report.outcome == Outcome.CONFIG_ERROR
+        assert "budget period conflict" in report.reason
+        assert fake.review_envs == [] and fake.gateway_envs == []
+        del env["REPOACH_BUDGET_PERIOD"]
+        assert _run(env, FakeRun()).outcome == Outcome.REVIEWED
+
+    @pytest.mark.parametrize(
+        "budget_section",
+        [
+            '[budget]\nusd = "500"\n',
+            '[budget]\nperiod = "since"\n',
+            '[budget]\nusd = "500"\non_exhausted = "refuse"\n',
+        ],
+    )
+    @pytest.mark.parametrize("budget", [None, "108"])
+    def test_the_checkout_budget_section_never_changes_the_ci_verdict(
+        self,
+        budget_section: str,
+        budget: str | None,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """SP-ANTHROPIC-BUDGET-GUARD D10: the pull request writes the checkout's ``[budget]``; CI reads the environment only."""
+        monkeypatch.chdir(tmp_path)
+        env = {**GITLAB_ENV, "REPOACH_ANTHROPIC_API_KEY": "sk-ant-secret"}
+        env["REPOACH_PROVIDER"] = "anthropic"
+        if budget is not None:
+            env["REPOACH_BUDGET_USD"] = budget
+        from_env = _run(env, FakeRun())
+        (tmp_path / "repoach.toml").write_text(budget_section, encoding="utf-8")
+        fake = FakeRun()
+        with_section = _run(env, fake)
+        assert (with_section.outcome, with_section.reason) == (from_env.outcome, from_env.reason)
+        if budget is None:
+            assert with_section.outcome == Outcome.CONFIG_ERROR
+            assert fake.review_envs == []
+        else:
+            assert with_section.outcome == Outcome.REVIEWED
+            assert fake.review_envs[0]["REPOACH_BUDGET_ENV_ONLY"] == "1"
+
+    def test_the_loopback_gateway_reads_the_budget_from_the_environment_only(self) -> None:
+        """SP-ANTHROPIC-BUDGET-GUARD D10: the gateway child is told to read no ``repoach.toml`` either."""
+        child = gateway_env({**GITLAB_ENV, **DIRECT_VARS}, port=9999, auth_token="per-job")
+        assert child["REPOACH_BUDGET_ENV_ONLY"] == "1"
+
+    def test_gateway_env_forwards_budget_vars_and_env_only(self) -> None:
+        """SP-ANTHROPIC-BUDGET-GUARD D10: every set budget value travels stripped, a blank one never."""
+        forwarded = {name: f" value-of-{name} " for name in BUDGET_VARS}
+        parent = {**GITLAB_ENV, **DIRECT_VARS, **forwarded, "REPOACH_BUDGET_ENV_ONLY": "0"}
+        child = gateway_env(parent, port=9999, auth_token="per-job")
+        assert {name: child.get(name) for name in BUDGET_VARS} == {
+            name: f"value-of-{name}" for name in BUDGET_VARS
+        }
+        assert child["REPOACH_BUDGET_ENV_ONLY"] == "1"
+        blank = {**parent, **dict.fromkeys(BUDGET_VARS, "  ")}
+        child = gateway_env(blank, port=9999, auth_token="per-job")
+        assert [name for name in BUDGET_VARS if name in child] == []
+        assert child["REPOACH_BUDGET_ENV_ONLY"] == "1"
+
+    def test_budget_vars_carry_every_resolver_variable(self) -> None:
+        """SP-ANTHROPIC-BUDGET-GUARD D4: the gateway receives every variable the one resolver reads."""
+        assert set(BUDGET_ENV_NAMES.values()) <= set(BUDGET_VARS)
+        assert WORKSPACE_ID_VAR in BUDGET_VARS
+        assert "REPOACH_BUDGET_DB_PATH" in BUDGET_VARS
+
+    def test_ci_variables_name_each_budget_variable_once(self) -> None:
+        """SP-ANTHROPIC-BUDGET-GUARD D4: the variable table lists every budget variable exactly once."""
+        names = [variable.name for variable in CI_VARIABLES]
+        assert len(names) == len(set(names))
+        assert set(BUDGET_VARS) <= set(names)
+
+    def test_the_budget_reaches_the_loopback_gateway(self) -> None:
+        env = {**GITLAB_ENV, **DIRECT_VARS, "REPOACH_BUDGET_SINCE": "2026-11-15"}
+        child = gateway_env(env, port=9999, auth_token="per-job")
+        assert (child["REPOACH_BUDGET_USD"], child["REPOACH_BUDGET_SINCE"]) == ("108", "2026-11-15")
+        assert "REPOACH_GITLAB_TOKEN" not in child
+
     def test_anthropic_without_a_key_is_a_named_skip(self) -> None:
         report = _run({**GITLAB_ENV, "REPOACH_PROVIDER": "anthropic"}, FakeRun())
         assert report.outcome == Outcome.SKIPPED
@@ -701,6 +862,59 @@ class TestInProcessProviders:
         assert isinstance(planned, CiReviewPlan)
         assert planned.provider_mode == "claude_code"
         assert fake.gateway_envs == []
+
+
+def _plan_in(provider_mode: PlannedProviderMode) -> CiReviewPlan:
+    """A dry-run GitLab plan whose only varying field is the provider mode."""
+    return CiReviewPlan(
+        forge="gitlab",
+        forge_source="GITLAB_CI",
+        pr_number=283,
+        pr_source="CI_MERGE_REQUEST_IID",
+        mode="dry-run",
+        provider_mode=provider_mode,
+        forge_token_var="GITLAB_TOKEN",
+    )
+
+
+@pytest.mark.parametrize("budget_env", [{}, {"REPOACH_BUDGET_USD": "-1"}])
+@pytest.mark.parametrize(
+    "provider_mode",
+    [mode for mode in get_args(PlannedProviderMode) if mode not in METERED_MODES],
+)
+def test_metered_budget_problem_returns_none_for_unmetered_modes(
+    provider_mode: PlannedProviderMode, budget_env: dict[str, str]
+) -> None:
+    """SP-ANTHROPIC-BUDGET-GUARD: a job that meters nothing is never refused for its budget.
+
+    The same environment refuses a metered mode, so the unmetered verdict
+    comes from the mode, not from the budget.
+    """
+    assert metered_budget_problem(_plan_in(provider_mode), budget_env) is None
+    for metered in METERED_MODES:
+        assert metered_budget_problem(_plan_in(metered), budget_env) is not None
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+@pytest.mark.parametrize("provider_mode", METERED_MODES)
+def test_metered_budget_problem_reads_a_blank_budget_as_unset(
+    provider_mode: PlannedProviderMode, blank: str
+) -> None:
+    """SP-ANTHROPIC-BUDGET-GUARD D4: a blank ``REPOACH_BUDGET_USD`` is the unset budget, not an invalid value."""
+    problem = metered_budget_problem(_plan_in(provider_mode), {"REPOACH_BUDGET_USD": blank})
+    assert problem == BUDGET_UNSET_MESSAGE
+
+
+@pytest.mark.parametrize("provider_mode", METERED_MODES)
+def test_metered_budget_problem_names_a_negative_budget(
+    provider_mode: PlannedProviderMode,
+) -> None:
+    """SP-ANTHROPIC-BUDGET-GUARD D4: a negative budget is refused by its variable, then the unset sentence."""
+    problem = metered_budget_problem(_plan_in(provider_mode), {"REPOACH_BUDGET_USD": "-1"})
+    assert problem == (
+        "REPOACH_BUDGET_USD: Value error, usd must be zero or more, got '-1' -- "
+        f"{BUDGET_UNSET_MESSAGE}"
+    )
 
 
 @pytest.mark.parametrize(

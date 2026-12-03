@@ -9,6 +9,9 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict
 
+from ..core.anthropic_keys import WORKSPACE_ID_VAR
+from ..project.config import BUDGET_ENV_NAMES, BUDGET_USD_VAR
+
 GITLAB_TOKEN_VARS: tuple[str, ...] = ("GITLAB_TOKEN", "REPOACH_GITLAB_TOKEN")
 """Token ``glab`` posts and reads with, first found wins."""
 
@@ -23,6 +26,17 @@ GATEWAY_TOKEN_VAR = "REPOACH_ANTHROPIC_AUTH_TOKEN"
 
 DIRECT_KEY_VARS: tuple[str, ...] = ("REPOACH_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY")
 """The Anthropic key: read in-process in ``anthropic`` mode, else handed to a loopback gateway."""
+
+BUDGET_VARS: tuple[str, ...] = (
+    *BUDGET_ENV_NAMES.values(),
+    "REPOACH_BUDGET_DB_PATH",
+    WORKSPACE_ID_VAR,
+)
+"""The metered-budget settings (SP-ANTHROPIC-BUDGET-GUARD) a loopback gateway receives with the key.
+
+The first names are :data:`~repoach.project.config.BUDGET_ENV_NAMES`,
+the variables the one budget resolver reads, so the gateway cannot miss
+a variable the resolver gains."""
 
 PROVIDER_VAR = "REPOACH_PROVIDER"
 """A provider kind or preset (``claude_code``, ``anthropic``, ``ollama``, ``gemini``…): the review calls the model itself (SP-UNIVERSAL-PROVIDERS)."""
@@ -172,5 +186,15 @@ CI_VARIABLES: tuple[CiVariable, ...] = (
         for name in MODEL_VARS
     ),
     CiVariable(name=GATEWAY_PORT_VAR, group="model", purpose="direct mode: loopback port"),
+    CiVariable(
+        name=BUDGET_USD_VAR,
+        group="model",
+        purpose="direct and anthropic modes: metered budget in USD (0 or unset refuses the run)",
+    ),
+    *(
+        CiVariable(name=name, group="model", purpose="direct and anthropic modes: metered budget")
+        for name in BUDGET_VARS
+        if name != BUDGET_USD_VAR
+    ),
 )
 """Every variable ``repoach ci review`` reads, in display order."""

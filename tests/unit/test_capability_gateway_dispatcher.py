@@ -275,6 +275,59 @@ async def test_aggregate_sse_skips_done_marker() -> None:
     assert aggregated["stop_reason"] == ""
 
 
+@pytest.mark.parametrize(
+    ("events", "expected_cost", "expected_refusal"),
+    [
+        (
+            [
+                {"type": "repoach_metering", "served_by": "anthropic", "cost_usd": "0.02"},
+                {
+                    "type": "repoach_metering",
+                    "served_by": "anthropic",
+                    "cost_usd": None,
+                    "refusal": "unpriced_model",
+                },
+            ],
+            "0.02",
+            "unpriced_model",
+        ),
+        (
+            [
+                {"type": "repoach_metering", "served_by": "anthropic", "cost_usd": None},
+                {"type": "repoach_metering", "served_by": "anthropic", "cost_usd": "0.02"},
+            ],
+            "0.02",
+            None,
+        ),
+        (
+            [
+                {"type": "repoach_metering", "served_by": "anthropic", "cost_usd": "0.02"},
+                {"type": "repoach_metering", "served_by": "anthropic", "cost_usd": "0.03"},
+            ],
+            "0.05",
+            None,
+        ),
+    ],
+    ids=["cost_then_none", "none_then_cost", "cost_then_cost"],
+)
+@pytest.mark.asyncio
+async def test_metering_events_sum_their_costs_and_a_costless_event_keeps_the_sum(
+    events: list[dict], expected_cost: str, expected_refusal: str | None
+) -> None:
+    """A costless metering event never erases an earlier cost, and costs add up.
+
+    SP-ANTHROPIC-BUDGET-GUARD: every settled metering event of a walk is kept,
+    and the response's ``cost_usd`` is their sum. The first row also carries a
+    refusal on the costless event, which the merge keeps.
+    """
+    stream = _async_chunks(_sse([*events, {"type": "message_stop"}]))
+    aggregated = await aggregate_sse_stream(stream)
+    metering = aggregated["metering"]
+    assert metering is not None
+    assert metering["cost_usd"] == expected_cost
+    assert metering.get("refusal") == expected_refusal
+
+
 # ---------------------------------------------------------------------------
 # End-to-end dispatch
 # ---------------------------------------------------------------------------
