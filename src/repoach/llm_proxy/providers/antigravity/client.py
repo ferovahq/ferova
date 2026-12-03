@@ -550,6 +550,15 @@ def _emit_reply(sse: SSEBuilder, response: str) -> tuple[list[str], bool, int]:
     return events, tool_use_emitted, text_chars_emitted
 
 
+def _error_events(sse: SSEBuilder, message: str) -> list[str]:
+    """Close the turn's open content blocks, then emit ``message`` as the SSE error block.
+
+    Every failure branch of :meth:`AntigravityProvider.stream_response`
+    ends its stream with these events, in this order.
+    """
+    return [*sse.close_content_blocks(), *sse.emit_error(message)]
+
+
 class AntigravityProvider(BaseProvider):
     """Runs one headless ``agy`` child per request and replays its answer as Anthropic SSE."""
 
@@ -704,24 +713,18 @@ class AntigravityProvider(BaseProvider):
             except asyncio.TimeoutError as exc:
                 err = f"agy CLI timed out after {self._subprocess_timeout}s"
                 logger.error("{}_TIMEOUT:{} {}", AGY_LOG_PREFIX, req_tag, err)
-                for event in sse.close_content_blocks():
-                    yield event
-                for event in sse.emit_error(append_request_id(err, request_id)):
+                for event in _error_events(sse, append_request_id(err, request_id)):
                     yield event
                 raise ProviderError(err) from exc
             except OSError as exc:
                 err = f"agy CLI spawn failed: {exc}"
                 logger.error("{}_SPAWN_FAILED:{} {}", AGY_LOG_PREFIX, req_tag, err)
-                for event in sse.close_content_blocks():
-                    yield event
-                for event in sse.emit_error(append_request_id(err, request_id)):
+                for event in _error_events(sse, append_request_id(err, request_id)):
                     yield event
                 raise ProviderError(err) from exc
             except ProviderError as exc:
                 logger.error("{}_ERROR:{} {}", AGY_LOG_PREFIX, req_tag, exc)
-                for event in sse.close_content_blocks():
-                    yield event
-                for event in sse.emit_error(str(exc)):
+                for event in _error_events(sse, str(exc)):
                     yield event
                 raise
             finally:
