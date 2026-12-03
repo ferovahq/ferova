@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -611,6 +612,21 @@ def test_scrub_antigravity_env_matches_the_single_scrubber_plus_keep_list(
         secret_env, "_SECRET_ENV_MARKERS", (*secret_env._SECRET_ENV_MARKERS, "PRIVATE")
     )
     assert "ACME_PRIVATE_THING" not in scrub_antigravity_env()
+
+
+def test_antigravity_module_defines_no_secret_marker_list_of_its_own() -> None:
+    """AC11: the client module reuses ``scrubbed_env`` and carries no marker list or regex.
+
+    The only marker tuple is ``AGY_WORKDIR_MARKERS`` (repository directory
+    names, not secrets) and the only compiled pattern is the version regex.
+    """
+    from repoach.llm_proxy.providers.antigravity import client
+
+    marker_names = {name for name in vars(client) if "MARKER" in name.upper()}
+    assert marker_names == {"AGY_WORKDIR_MARKERS"}
+    patterns = {name for name, value in vars(client).items() if isinstance(value, re.Pattern)}
+    assert patterns == {"_VERSION_RE"}
+    assert "_SECRET_ENV_MARKERS" not in Path(client.__file__).read_text(encoding="utf-8")
 
 
 async def test_antigravity_child_and_version_probe_get_the_scrubbed_env(
