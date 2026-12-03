@@ -79,7 +79,7 @@ jobs:
       && (github.event_name != 'issue_comment'
           || github.event.issue.pull_request != null)
       && github.event.comment.user.type != 'Bot'
-      && contains(fromJSON(vars.REPOACH_ALLOWED_ACTORS || '["jwfaye"]'), github.actor)
+      && contains(fromJSON(vars.REPOACH_ALLOWED_ACTORS || '[]'), github.actor)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -104,7 +104,7 @@ jobs:
       github.event_name == 'pull_request_review'
       && github.event.pull_request.draft != true
       && github.event.review.user.type != 'Bot'
-      && contains(fromJSON(vars.REPOACH_ALLOWED_ACTORS || '["jwfaye"]'), github.actor)
+      && contains(fromJSON(vars.REPOACH_ALLOWED_ACTORS || '[]'), github.actor)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -150,7 +150,7 @@ jobs:
           || github.event.issue.pull_request != null)
       && (github.event_name != 'issue_comment'
           || github.event.comment.user.type != 'Bot')
-      && (contains(fromJSON(vars.REPOACH_ALLOWED_ACTORS || '["jwfaye"]'), github.actor)
+      && (contains(fromJSON(vars.REPOACH_ALLOWED_ACTORS || '[]'), github.actor)
           || (github.event_name == 'workflow_dispatch'
               && github.actor == 'github-actions[bot]'
               && github.event.inputs.retry_of))
@@ -165,7 +165,7 @@ jobs:
                 || github.event.inputs.pr_number }}
       cancel-in-progress: ${{ github.actor != 'github-actions[bot]' }}
     runs-on: ${{ vars.REPOACH_REVIEW_RUNNER || vars.REPOACH_RUNNER || 'self-hosted' }}
-    # SP-CI-SECRETS-ISOLATION follow-up: the six provider keys live
+    # SP-CI-SECRETS-ISOLATION follow-up: the seven provider keys live
     # ONLY in the ``bots`` Environment (no repo-level copies), so this
     # job binds to it too — it boots the proxy sidecar and needs them.
     # Caveat: a future protection rule on ``bots`` (required reviewer,
@@ -482,7 +482,7 @@ jobs:
         # is now proxy-only.  Boot the proxy in the background and
         # block until /health responds, then run the review CLI
         # against it.  All provider API keys (NIM, OpenRouter,
-        # DeepSeek, Kimi, Groq, Cerebras) are consumed by the proxy
+        # DeepSeek, Kimi, Groq, Cerebras, Anthropic) are consumed by the proxy
         # — agent_loop never touches them directly.
         env:
           # Provider credentials — consumed by the proxy.
@@ -492,6 +492,7 @@ jobs:
           REPOACH_KIMI_API_KEY: ${{ secrets.KIMI_API_KEY }}
           REPOACH_GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           REPOACH_CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
+          REPOACH_ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           # Capability chains.  These are not secret — they reference
           # public model names — so we can declare them inline.
           # Match the production .env used on the developer box.
@@ -653,7 +654,7 @@ jobs:
       && ((needs.review.result == 'failure'
            && needs.review.outputs.incomplete_cause == 'transport'
            && !github.event.inputs.retry_of
-           && contains(fromJSON(vars.REPOACH_ALLOWED_ACTORS || '["jwfaye"]'), github.actor))
+           && contains(fromJSON(vars.REPOACH_ALLOWED_ACTORS || '[]'), github.actor))
           || (github.event_name == 'workflow_dispatch'
               && github.actor == 'github-actions[bot]'
               && github.event.inputs.retry_of
@@ -695,6 +696,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           RETRY_OF: ${{ github.event.inputs.retry_of }}
           REVIEW_RESULT: ${{ needs.review.result }}
+          REPOACH_MERGE_ACTOR: ${{ vars.REPOACH_MERGE_ACTOR }}
           REPOACH_LLM_PROXY_BASE_URL: "http://127.0.0.1:8083"
         run: |
           if [ -n "$RETRY_OF" ]; then
@@ -719,7 +721,7 @@ jobs:
     # defence in depth against a future trigger that bypasses review.
     if: >-
       needs.review.outputs.verdict != 'ERROR'
-      && contains(fromJSON(vars.REPOACH_ALLOWED_ACTORS || '["jwfaye"]'), github.actor)
+      && contains(fromJSON(vars.REPOACH_ALLOWED_ACTORS || '[]'), github.actor)
     # SP-AUTO-MERGE-WAITS-FOR-CHECKS-NOT-ITSELF G4: the merge group is
     # shared with merge-on-ci.yml and never cancels a running job.
     # GitHub keeps one pending job per group, so a newer pending job may
@@ -734,7 +736,7 @@ jobs:
     # design (the Coder gates run ruff + the pytest matrix on the
     # fixed tree, and the fix loop edits and pushes that tree).  The
     # containment is therefore the actor gate above plus this
-    # ``bots`` Environment: move the six provider secrets into it so
+    # ``bots`` Environment: move the seven provider secrets into it so
     # they exist only where PR code runs deliberately, and add a
     # required-reviewer protection on the Environment if the threat
     # model ever changes (collaborators, public repo).
@@ -1070,6 +1072,7 @@ jobs:
           REPOACH_KIMI_API_KEY: ${{ secrets.KIMI_API_KEY }}
           REPOACH_GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           REPOACH_CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
+          REPOACH_ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           # SP-LLM-SINGLE-SOURCE-OF-TRUTH (2026-05-05): chains live in
           # the version-controlled ``chains.env`` at the repo root.
           # The startup step below sources it so the same definition
@@ -1293,7 +1296,7 @@ jobs:
     # so a retry run never pushes.
     if: >-
       !failure() && !cancelled()
-      && (contains(fromJSON(vars.REPOACH_ALLOWED_ACTORS || '["jwfaye"]'), github.actor)
+      && (contains(fromJSON(vars.REPOACH_ALLOWED_ACTORS || '[]'), github.actor)
           || (github.event_name == 'workflow_dispatch'
               && github.actor == 'github-actions[bot]'
               && github.event.inputs.retry_of))
@@ -1351,9 +1354,26 @@ jobs:
           name: findings-ledger-${{ needs.review.outputs.pr_number }}
           path: ${{ runner.temp }}
 
+      # SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR D5/D6: the merge pushes
+      # develop as the repoach-merge App, as merge-on-ci.yml does; the
+      # minted token reaches the merge step alone.
+      - name: Mint the merge identity's token
+        id: merge_token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        with:
+          app-id: ${{ vars.REPOACH_MERGE_APP_ID }}
+          private-key: ${{ secrets.REPOACH_MERGE_APP_PRIVATE_KEY }}
+          owner: repoachhq
+          repositories: repoach
+          permission-contents: write
+          permission-pull-requests: write
+          permission-checks: read
+          permission-statuses: read
+
       - name: Run auto-merge
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.merge_token.outputs.token }}
+          REPOACH_MERGE_ACTOR: ${{ vars.REPOACH_MERGE_ACTOR }}
           REPOACH_DB_PATH: ${{ runner.temp }}/repoach_review.db
           REPOACH_LOGS_DIR: ${{ github.workspace }}/logs
           # SP-AUTOMERGE-EVENT-DRIVEN (G4): single CI evaluation, no

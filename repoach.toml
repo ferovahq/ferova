@@ -51,12 +51,34 @@ kind = "gateway"
 # sonnet = ""
 # haiku = ""
 
+# The metered Anthropic budget (SP-ANTHROPIC-BUDGET-GUARD). Left commented:
+# a repoach older than this section refuses it as an unknown key. The
+# REPOACH_BUDGET_* variables outrank it; a budget of 0 refuses every
+# metered call.
+# [budget]
+# Budget in USD per calendar month (100 EUR a month, owner decision
+# 2026-12-01); the window resets at 00:00 UTC on the 1st. Set `since`
+# (and period = "since") instead for one budget counted from a fixed day.
+# REPOACH_BUDGET_PERIOD (monthly or since) overrides `period`.
+# usd = 108
+# period = "monthly"
+# Share of the budget past which the budget line says WARN.
+# warn_ratio = 0.8
+# next_hop: a refused metered hop falls to the chain's next hop, named;
+# refuse: the chain ends there and the review is ERROR.
+# on_exhausted = "next_hop"
+
 [review]
 # Forge login the review bot posts as; markers are trusted from it only.
 # Default: github-actions[bot] on GitHub, nobody on GitLab.
 # bot_username = ""
 # Where a pull request's spec id comes from, in order.
 # spec_sources = ["flag", "description", "branch"]
+
+[[review.generated]]
+path = "tests/fixtures/affected_jobs/pr_runs.json"
+check = ["scripts/check_affected_corpus.sh"]
+sources = [".github/affected-jobs.toml", ".github/workflows/ci.yml", "tests/fixtures/affected_jobs/misses.tsv"]
 
 [gates]
 # Paths exempt from docstring rules. Default: the test roots
@@ -81,7 +103,7 @@ require_frontmatter = true
 # commented: a repoach older than this section refuses it as an unknown key.
 # [auto_merge]
 # Check names the merge waits on. Default: the CI workflow's job names.
-# required_checks = ["Test suite (Python 3.11)", "Test suite (Python 3.13)", "wheel-build", "wheel-smoke (3.11)", "wheel-smoke (3.13)"]
+# required_checks = ["gate", "Test suite (Python 3.11)", "Test suite (Python 3.13)", "wheel-build", "wheel-smoke (3.11)", "wheel-smoke (3.13)"]
 # Workflows whose completion re-arms the merge.
 # rearm_workflows = ["CI", "Auto Review (review bots)"]
 # Seconds an owner-event burst is coalesced into before a review starts.

@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
-# scripts/hooks/git-wrapper.sh — Non-bypassable Tier 2 pre-push enforcement
+# .claude/scripts/git-wrapper.sh — Non-bypassable Tier 2 pre-push enforcement
 #
 # SOURCE this file from ~/.bashrc (done automatically by install-hooks.sh):
-#   source /path/to/repo/scripts/hooks/git-wrapper.sh
+#   source /path/to/repo/.claude/scripts/git-wrapper.sh
 #
 # Effect: defines a `git` shell function that intercepts `git push --no-verify`
-# on protected branches (spec/*, develop, main) and refuses with exit 1.
+# on protected branches (develop, main, master) and refuses with exit 1. The GitHub
+# rulesets on develop and main refuse a direct push server-side as well.
 #
-# Emergency bypass: EMERGENCY_PUSH=1 git push ...
+# Emergency bypass, on the owner's explicit order only: EMERGENCY_PUSH=1 git push ...
 #   - Requires a reason (minimum 20 chars) logged to ~/.push-audit.log
 #   - Non-interactive contexts (no TTY) are refused even with the var set.
 #
-# Install: run ./scripts/install-hooks.sh
-# Uninstall: remove the # tier2-wrapper BEGIN/END block from ~/.bashrc
+# Install: run .claude/scripts/install-hooks.sh
+# Uninstall: remove the # tier2-wrapper-repoach BEGIN/END block from ~/.bashrc
 
 _TIER2_WRAPPER_LOADED=1
 
@@ -27,7 +28,7 @@ git() {
 
     local protected=0
     case "$current_branch" in
-        spec/* | develop | main)
+        develop | main | master)
             protected=1
             ;;
     esac

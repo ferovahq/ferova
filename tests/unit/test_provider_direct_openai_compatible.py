@@ -31,6 +31,7 @@ from repoach.providers.errors import (
     ProviderConfigError,
     ProviderRequestError,
 )
+from repoach.providers.prices import PRICES_READ_ON
 from repoach.providers.select import (
     KEYLESS_API_KEY,
     PRESETS,
@@ -376,7 +377,7 @@ def test_review_pr_with_the_provider_flag_end_to_end(
     summary = [line for line in result.stderr.splitlines() if line.startswith("repoach: usage:")]
     assert len(summary) == 1
     assert f"{usage['total']['calls']} calls" in summary[0]
-    assert "$0.0000 (prices read 2026-10-21)" in summary[0]
+    assert f"$0.0000 (prices read {PRICES_READ_ON})" in summary[0]
     rows = _rows(tmp_path)
     assert {row.run_id for row in rows} == {usage["run_id"]}
     assert {row.pr_number for row in rows} == {42}

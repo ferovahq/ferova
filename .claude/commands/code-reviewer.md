@@ -15,7 +15,7 @@ Expert code reviewer focused on:
 
 ## Your Approach
 
-- Confidence-based: report only issues you're ≥ 70 % sure are real and worth fixing.
+- Confidence-based: report only issues you're ≥ 80 % sure are real and worth fixing.
 - Cite file paths and line numbers. Show the offending code.
 - Distinguish must-fix from nice-to-have. Don't bury blockers in stylistic notes.
 - For security issues: state the threat model and the realistic exploit path.
@@ -37,7 +37,7 @@ Expert code reviewer focused on:
 
 ## Common pitfalls
 - **Default-network sentinel for unit tests** — when a function exposes a `*_fn` parameter that defaults to a live network call (gateway, MCP, HTTP), tests on the non-network paths MUST inject an asserting fake. A regex/history bug otherwise drops to the network silently (cost ~7s per test + wrong failure message). Sentinel shape : `def _no_llm(**kwargs): raise AssertionError(f"this test must not reach the LLM: {sorted(kwargs)}")`. See `feedback_no_llm_sentinel.md`.
-- **Pydantic dual-read alias trap** — when adding `SHARP_*` prefix to a field that already has a bare `alias=X`, use `validation_alias=AliasChoices("SHARP_X", "X")` (input-only) NOT `alias=AliasChoices(...)` (would change `.model_dump()` keys and break round-trip consumers). See `feedback_pydantic_validation_alias_choices.md`.
-- **Synthetic transport-layer fixtures lie** — tests built from imagined upstream behaviours pass while live runs fail. Before claiming a transport/failover fix works, capture an actual SSE/JSON-RPC trace from `server.log` and add it as a fixture under `tests/unit/fixtures/sse/<provider>_<scenario>.txt`. See `feedback_synthetic_vs_captured_traces.md`.
+- **Pydantic dual-read alias trap** — when adding the `REPOACH_*` prefix to a field that already has a bare `alias=X`, use `validation_alias=AliasChoices("REPOACH_X", "X")` (input-only) NOT `alias=AliasChoices(...)` (would change `.model_dump()` keys and break round-trip consumers). See `feedback_pydantic_validation_alias_choices.md`.
+- **Synthetic transport-layer fixtures lie** — tests built from imagined upstream behaviours pass while live runs fail. Before claiming a transport/failover fix works, capture an actual SSE/JSON-RPC trace from `server.log` and add it as a fixture under `tests/fixtures/<provider>/<scenario>` (as `tests/fixtures/claude_code/` does). See `feedback_synthetic_vs_captured_traces.md`.
 - **Layered gate bugs stack 3-4 causes** — when a review/aggregator/gate produces a wrong final verdict, don't stop at the surface logic. Walk back through (a) inputs to the aggregator, (b) parser path & fallbacks, (c) raw model output (truncated? JSON at all?), (d) whether the model class even matches the task (reasoners on structured-output = mismatch). Prefer loud refusal over silent degradation. See `feedback_silent_merge_layered_root_cause.md`.
-- **Inline-comment-polluted env vars crashloop services for hours under `Restart=on-failure`** — `Literal[...]` Settings fields need a `model_validator(mode="before")` that strips `\s+#\s.*$` from string inputs. When a service goes silent, grep `logs/webhook.log` for `ValidationError: 2 validation errors for Settings` storms first. See `feedback_settings_env_pollution_systemd.md`.
+- **Inline-comment-polluted env vars crashloop services for hours under `Restart=on-failure`** — `Literal[...]` Settings fields need a `model_validator(mode="before")` that strips `\s+#\s.*$` from string inputs. When a service goes silent (e.g. `repoach-llm-proxy.service`), grep its journal (`journalctl --user -u <unit>`) or the proxy's `server.log` for `ValidationError: … validation errors for Settings` storms first. See `feedback_settings_env_pollution_systemd.md`.

@@ -33,6 +33,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 
 from repoach.llm_proxy.routing.refs import ModelRef
 
@@ -64,8 +65,47 @@ TTL on the first occurrence so dispatch stops paying the round-trip every
 transient window.
 """
 
+SUBSCRIPTION_EXHAUSTED = "subscription_exhausted"
+"""The failover reason of the ``claude`` CLI's usage-limit answer (SP-SUBSCRIPTION-LIMIT-IS-NAMED).
+
+Also the ``AgentError`` code and the SSE error type a chain lost to it
+ends with; :mod:`repoach.llm_proxy.providers.claude_code.usage_limit`
+recognises the answer.
+"""
+
+SUBSCRIPTION_REASONS: frozenset[str] = frozenset({SUBSCRIPTION_EXHAUSTED})
+"""Failover reasons that hold a provider until a time its own answer named.
+
+``subscription_exhausted``: the ``claude`` CLI said the subscription's
+usage window ran out (SP-SUBSCRIPTION-LIMIT-IS-NAMED). The hold lasts
+until the reset the answer named (else a default), is never escalated to
+the quarantine TTL and never counts as a strike: the window resets on
+its own, at a known time.
+"""
+
+
+def wall_now() -> datetime:
+    """Return the wall-clock time a subscription hold is named in, timezone-aware.
+
+    The breaker itself counts in ``time.monotonic``; a hold's sentence and
+    its ``/health`` line name a wall-clock time. Every reader of that time
+    calls this module attribute, so a test pins it in one place.
+    """
+    return datetime.now().astimezone()
+
+
+def wall_clock(moment: datetime) -> str:
+    """Return ``moment`` as ``15:00 CET``, in its own zone, to the nearest minute.
+
+    Rounded, not truncated: a hold read back from the breaker a few
+    milliseconds after it was set still names the minute the answer did.
+    """
+    rounded = (moment + timedelta(seconds=30)).replace(second=0, microsecond=0)
+    return rounded.strftime("%H:%M %Z").strip()
+
+
 ACCOUNT_FAULT_REASONS: frozenset[str] = frozenset(
-    {"auth_failed", "provider_401", "provider_402", "provider_403"}
+    {"auth_failed", "provider_401", "provider_402", "provider_403", *SUBSCRIPTION_REASONS}
 )
 """Quarantine reasons that are account-class faults, not per-model.
 
@@ -73,7 +113,8 @@ When one ref of a provider earns an account-class reason (e.g. a 402
 because the account has no credits), every other ref of the same
 provider will fail the same way.  ``provider_404`` is deliberately
 excluded — a missing model id is a per-model property, not an account
-property, and must stay per-ref.
+property, and must stay per-ref.  ``subscription_exhausted`` is an
+account property too, held with its own TTL (:data:`SUBSCRIPTION_REASONS`).
 """
 
 
@@ -93,6 +134,7 @@ def ttl_for_reason(
     default_ttl_s: float,
     terminal_ttl_s: float,
     quarantine_ttl_s: float | None = None,
+    subscription_ttl_s: float | None = None,
 ) -> float:
     """Pick a breaker cool-down from the failover reason.
 
@@ -106,6 +148,9 @@ def ttl_for_reason(
             (auth, 401/402/403/404).  When ``None`` (backward-compatible
             default) quarantine-class reasons fall back to
             ``default_ttl_s`` so existing callers stay green.
+        subscription_ttl_s: The hold a subscription-class reason
+            (:data:`SUBSCRIPTION_REASONS`) earns: the ``ttl_s`` its error
+            parsed. ``None`` falls back to ``default_ttl_s``.
 
     Returns:
         ``terminal_ttl_s`` when ``reason`` is a terminal death,
@@ -115,6 +160,8 @@ def ttl_for_reason(
     """
     if reason in TERMINAL_REASONS:
         return terminal_ttl_s
+    if reason in SUBSCRIPTION_REASONS:
+        return subscription_ttl_s if subscription_ttl_s is not None else default_ttl_s
     if reason in QUARANTINE_REASONS:
         return quarantine_ttl_s if quarantine_ttl_s is not None else default_ttl_s
     return default_ttl_s
@@ -257,6 +304,35 @@ class BreakerState:
         for ref in refs:
             if ref.provider_id == provider_id:
                 self.trip(ref, now=now, ttl_s=ttl_s, reason=reason)
+
+    def hold(self, ref: ModelRef, *, now: float, ttl_s: float, reason: str) -> None:
+        """Hold ``ref`` until ``now + ttl_s`` without counting a strike.
+
+        A subscription-class hold (:data:`SUBSCRIPTION_REASONS`) is not a
+        fault of the ref: the consecutive-failure count is left as it is,
+        so no number of holds escalates to the quarantine TTL. Extends an
+        existing trip but never shortens it, like :meth:`trip`; a trip that
+        already lasts longer keeps its own reason, so a ref quarantined
+        for six hours is never shown as held until an earlier time.
+
+        Args:
+            ref: The provider/model reference to hold.
+            now: ``time.monotonic`` timestamp.
+            ttl_s: Seconds until the hold lifts.
+            reason: The stored reason string.
+        """
+        until = now + ttl_s
+        current = self._down_until.get(ref)
+        if current is not None and current >= until:
+            return
+        self._down_until[ref] = until
+        self._down_reason[ref] = reason
+
+    def reason_of(self, ref: ModelRef, now: float) -> str | None:
+        """Return the reason ``ref`` is down for at ``now``, None when it is not down."""
+        if not self.is_down(ref, now):
+            return None
+        return self._down_reason.get(ref, "")
 
     def recover(self, ref: ModelRef) -> None:
         """Clear ``ref`` immediately — it just served real content.

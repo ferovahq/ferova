@@ -36,6 +36,7 @@ from ..core.config import get_settings
 from ..core.logging import get_logger
 from .protocol import (
     ARCHIVE_MARKER,
+    MERGE_ATTEMPTS_MARKER,
     BranchProtection,
     CheckRun,
     CheckStatus,
@@ -76,6 +77,7 @@ _MAINTAINER_ROLES = frozenset({"admin", "maintain"})
 """GitHub collaborator roles that count as an owner (SP-OWNER-SETTLES-A-FINDING)."""
 
 DEFAULT_REQUIRED_CHECK_NAMES: tuple[str, ...] = (
+    "gate",
     "Test suite (Python 3.11)",
     "Test suite (Python 3.13)",
     "wheel-build",
@@ -85,17 +87,36 @@ DEFAULT_REQUIRED_CHECK_NAMES: tuple[str, ...] = (
 """The configured fallback of required check names (SP-CI-CHECKNAME-SYNC).
 
 Every job of the ``CI`` workflow, matrix expanded
-(SP-AUTO-MERGE-WAITS-FOR-CHECKS-NOT-ITSELF D4): both test suites, the
-wheel build and both wheel smokes. Used whenever neither
+(SP-AUTO-MERGE-WAITS-FOR-CHECKS-NOT-ITSELF D4): the ``gate`` job that
+selects the affected jobs (SP-CI-JOBS-NO-OP-WHEN-NOT-AFFECTED D4), both
+test suites, the wheel build and both wheel smokes. Used whenever neither
 ``[auto_merge].required_checks`` nor ``.github/workflows/ci.yml`` names
 them, and by :meth:`GitHubForge.ci_status` when the branch protection
 cannot be read or names no required check.
 """
 
-_FAIL_CONCLUSIONS: frozenset[str] = frozenset(
-    {"FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"}
+SKIPPED_CONCLUSION = "SKIPPED"
+"""The conclusion GitHub gives a job that never ran (SP-SKIPPED-REQUIRED-CHECK-IS-NOT-GREEN)."""
+
+REQUIRED_CHECK_FAIL_CONCLUSIONS: frozenset[str] = frozenset(
+    {"FAILURE", SKIPPED_CONCLUSION, "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"}
 )
-_SUCCESS_CONCLUSIONS: frozenset[str] = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
+"""Conclusions that fail a required check (SP-SKIPPED-REQUIRED-CHECK-IS-NOT-GREEN D1).
+
+``SKIPPED`` is a non-judgement: the job never ran (a false job condition
+or a failed need), so it is a failure, as the GitLab forge reads
+``skipped``. ``CANCELLED`` is not here: :func:`classify_required_checks`
+adds it locally, and :func:`repoach.review.merge_wait.judge_required_checks`
+keeps its own ``cancelled`` bucket.
+"""
+
+REQUIRED_CHECK_SUCCESS_CONCLUSIONS: frozenset[str] = frozenset({"SUCCESS", "NEUTRAL"})
+"""Conclusions that make a required check green; ``NEUTRAL`` is a verdict (D1)."""
+
+SKIPPED_NOTE = "the job never ran: a false job condition or a failed need"
+"""What a ``SKIPPED`` required check means, written beside its name (D2)."""
+
+_CLASSIFY_FAIL_CONCLUSIONS: frozenset[str] = REQUIRED_CHECK_FAIL_CONCLUSIONS | {"CANCELLED"}
 _PENDING_STATUSES: frozenset[str] = frozenset(
     {"QUEUED", "IN_PROGRESS", "PENDING", "WAITING", "EXPECTED", "REQUESTED"}
 )
@@ -220,6 +241,24 @@ def comment_author_login(comment: object) -> str | None:
     return login if isinstance(login, str) and login else None
 
 
+def failed_entry(name: str, conclusion: str) -> str:
+    """Render one failed required check, ``name=CONCLUSION``.
+
+    A ``SKIPPED`` check carries :data:`SKIPPED_NOTE`, so the line says the
+    job never ran rather than that it failed (SP-SKIPPED-REQUIRED-CHECK-IS-NOT-GREEN D2).
+
+    Args:
+        name: The required check name.
+        conclusion: Its upper-cased conclusion.
+
+    Returns:
+        ``name=CONCLUSION``, with ``(<SKIPPED_NOTE>)`` appended when skipped.
+    """
+    if conclusion == SKIPPED_CONCLUSION:
+        return f"{name}={conclusion} ({SKIPPED_NOTE})"
+    return f"{name}={conclusion}"
+
+
 def classify_required_checks(
     rollup: Iterable[dict],
     required_names: Sequence[str] = DEFAULT_REQUIRED_CHECK_NAMES,
@@ -234,7 +273,9 @@ def classify_required_checks(
     stale-cancelled-over-fresh-green pinning (PR #3, 2026-07-03) means
     iteration order must never decide.  ISO-8601 timestamps compare
     lexicographically; an entry without one is treated as oldest.  An
-    unknown conclusion bucket is treated as a failure (fail-closed).
+    unknown conclusion bucket is treated as a failure (fail-closed).  A
+    ``SKIPPED`` check never ran, so it fails as
+    ``name=SKIPPED (<SKIPPED_NOTE>)`` (SP-SKIPPED-REQUIRED-CHECK-IS-NOT-GREEN).
     """
     by_name: dict[str, dict] = {}
     for entry in rollup:
@@ -256,9 +297,9 @@ def classify_required_checks(
             continue
         conclusion = str(match.get("conclusion") or "").upper()
         status = str(match.get("status") or "").upper()
-        if conclusion in _FAIL_CONCLUSIONS:
-            failed.append(f"{required}={conclusion}")
-        elif conclusion in _SUCCESS_CONCLUSIONS:
+        if conclusion in _CLASSIFY_FAIL_CONCLUSIONS:
+            failed.append(failed_entry(required, conclusion))
+        elif conclusion in REQUIRED_CHECK_SUCCESS_CONCLUSIONS:
             continue
         elif status in _PENDING_STATUSES or not conclusion:
             pending.append(required)
@@ -526,6 +567,7 @@ class GitHubForge:
         bot_login: str | None = None,
         read_only: bool = False,
         refusal: WriteRefusal = WriteRefusal.POSTING_DISABLED,
+        merge_login: str | None = None,
     ) -> None:
         """Initialise the wrapper.
 
@@ -543,12 +585,18 @@ class GitHubForge:
                 (SP-DRY-RUN-NEVER-POSTS); :attr:`barrier` can also be
                 closed later.
             refusal: The reason a ``read_only`` handle names.
+            merge_login: The merge identity's login, trusted beside
+                ``bot_login`` for :data:`~repoach.forge.protocol.MERGE_ATTEMPTS_MARKER`
+                only (SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR D9). Defaults
+                to :attr:`~repoach.core.config.Settings.merge_actor`; empty
+                trusts nobody new.
         """
         self._barrier = ForgeWriteBarrier(refusal if read_only else None)
         self._cwd = cwd or Path.cwd()
         self._gh = gh_path or shutil.which("gh") or shutil.which(str(Path.home() / ".local/bin/gh"))
         self._timeout = timeout_s
         self._bot_login = bot_login if bot_login is not None else get_settings().review_bot_login
+        self._merge_login = merge_login if merge_login is not None else get_settings().merge_actor
         self._protection_cache: dict[str, BranchProtection] = {}
         self.merge_status_retry_s = 2.0
 
@@ -584,6 +632,23 @@ class GitHubForge:
         identity must never widen trust (SP-EVIDENCE-SENTINEL-AUTHOR).
         """
         return bool(self._bot_login) and comment_author_login(comment) == self._bot_login
+
+    def _is_marker_author(self, comment: object, marker: str) -> bool:
+        """True when a raw comment payload may carry ``marker``.
+
+        The review bot may carry every marker. The merge identity may carry
+        :data:`~repoach.forge.protocol.MERGE_ATTEMPTS_MARKER` alone: the
+        merge lanes write that comment with its token, and it never vouches
+        for a review verdict (SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR D9).
+        An empty merge identity matches nobody.
+        """
+        if self._is_trusted_author(comment):
+            return True
+        return (
+            marker == MERGE_ATTEMPTS_MARKER
+            and bool(self._merge_login)
+            and comment_author_login(comment) == self._merge_login
+        )
 
     def is_trusted_author(self, comment: Comment) -> bool:
         """True when ``comment`` was authored by :attr:`bot_username` (fail-closed)."""
@@ -1164,7 +1229,8 @@ class GitHubForge:
         """Return ``(trusted comment payloads marker opens, api_error)`` for a PR.
 
         Each issue comment that :func:`~repoach.forge.protocol.carries_marker`,
-        was authored by :attr:`bot_username` and has an integer id, oldest
+        was authored by an author :meth:`_is_marker_author` admits for
+        ``marker`` and has an integer id, oldest
         (lowest id) first; ``api_error`` is set when the listing itself
         failed or did not decode.
         """
@@ -1187,7 +1253,7 @@ class GitHubForge:
             for c in comments
             if isinstance(c, dict)
             and carries_marker(str(c.get("body") or ""), marker)
-            and self._is_trusted_author(c)
+            and self._is_marker_author(c, marker)
             and _int_or_none(c.get("id")) is not None
         ]
         return sorted(found, key=lambda c: _int_or_none(c.get("id")) or 0), None
@@ -2057,6 +2123,10 @@ GhCli = GitHubForge
 
 __all__ = [
     "DEFAULT_REQUIRED_CHECK_NAMES",
+    "REQUIRED_CHECK_FAIL_CONCLUSIONS",
+    "REQUIRED_CHECK_SUCCESS_CONCLUSIONS",
+    "SKIPPED_CONCLUSION",
+    "SKIPPED_NOTE",
     "ArchiveFetch",
     "GhCli",
     "GhResult",
@@ -2064,6 +2134,7 @@ __all__ = [
     "check_state",
     "classify_required_checks",
     "comment_author_login",
+    "failed_entry",
     "flatten_paginated_pages",
     "raise_for_gh",
 ]

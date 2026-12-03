@@ -18,6 +18,7 @@ decision refuses, one reason per line, when:
 | `<n> unverified blocking finding(s): …` | a blocking finding has no verifier, or is still proposed |
 | `<n> unresolved review thread(s)` | review threads are open on the pull request (a nit opens none, see below) |
 | `review threads unreadable: <why>` | the forge could not say how many threads are open |
+| `review incomplete …` after `budget exhausted: <spent> of <budget> USD, window <first>..<last> (monthly); next hop not taken` (the default `monthly` period) or `budget exhausted: <spent> of <budget> USD since <date>; next hop not taken` (the `since` period) | the metered Anthropic budget refused the reviewers' calls under `[budget].on_exhausted = "refuse"` (or on the `anthropic` kind, which has no next hop), so the review ended `ERROR` (SP-ANTHROPIC-BUDGET-GUARD D7, D9); under the default `next_hop` the review finishes on the chain's next hop and its report says `reviewed on the subscription`, which refuses nothing |
 
 When any of these refuses, the lines naming the findings of older heads
 still blocking after their re-check at head follow them.
@@ -143,12 +144,143 @@ only re-arms. A run whose every job is skipped concludes `skipped`,
 which `merge-on-ci.yml` does not admit; the `rearm` job is what makes a
 reply's run conclude `success`.
 
+## A job the diff does not affect is a green no-op
+
+Rule (SP-CI-JOBS-NO-OP-WHEN-NOT-AFFECTED, 2026-11-17). `ci.yml` always
+runs, on every trigger it had, and on a `push` to `develop` too. Its
+first job, `gate`, selects once with `repoach ci affected select`
+against `.github/affected-jobs.toml` (named once, by
+`env.REPOACH_AFFECTED_JOBS_TABLE`), then runs the arch check, the
+attribution and CONTRIBUTING lints and the `[gate].pytest` suites. It
+publishes `job_test`, `job_wheel_build`, `job_wheel_smoke`, `mode` and
+`reason`.
+
+- Every other job needs `gate`, keeps its name and matrix, and starts
+  with an unconditional `Selection` step printing
+  `::notice::<job>: <affected|not affected> by this diff (<mode>, <reason>); selection in the gate job summary`.
+  Every later step runs only when the job's own output is `'true'`. An
+  unaffected job therefore runs, expands its matrix and concludes
+  `success` in seconds with every step but `Selection` `skipped`. A
+  job-level `if` would have reported a matrix job under its unexpanded
+  name, and the expanded names would then be `missing`.
+- `Selection` refuses an output that is neither `true` nor `false` by
+  name (`::error::<job>: the gate output for this job is '<value>',
+  neither true nor false`), so a renamed output is a red, not a run that
+  silently skips its tests.
+- Where to read the selection: the `gate` job summary (mode, reason,
+  rows hit, jobs selected) and each job's `Selection` notice.
+- `mode` is `narrowed` only for a pull request into the integration
+  branch. A `push` to `main` or `develop` (`full: push on origin/<branch>`),
+  the release pull request (`full: pull_request on main`) and a
+  `workflow_dispatch` run every step.
+- A red `gate` (the selection exits 2 or 3, a lint or a gate suite
+  fails) skips every other job through `needs`: the run is `failure` and
+  the pull request is red with the named reason, never merged on a
+  guess.
+- `CI not green at head` reads the same names as before plus `gate`:
+  `DEFAULT_REQUIRED_CHECK_NAMES` and the names derived from `ci.yml` are
+  `gate`, both test suites, `wheel-build` and both wheel smokes. Until
+  the next release `merge-on-ci.yml` runs `main`'s code, which requires
+  the other five; they keep their names and conclude `success`, so both
+  lists are satisfied.
+- A red on a full run after a narrowed green follows the procedure
+  below.
+
+## A skipped required check is a failed check
+
+Rule (SP-SKIPPED-REQUIRED-CHECK-IS-NOT-GREEN, 2026-11-17). A required
+check whose job never ran is not a verdict, so it is never green.
+
+- GitHub concludes a job `skipped` when its `if` is false (an actor
+  outside the allowlist, a fork) or one of its `needs` failed. Both
+  GitHub readers of the required checks (`judge_required_checks`, used
+  by `review gate` and `review merge`, and the forge's
+  `classify_required_checks`) read it as a failure:
+  `required_check_failed: wheel-build=SKIPPED (the job never ran: a false job condition or a failed need)`.
+  The outcome is `SKIP_CI_FAILED`, exit 5, recorded in the merge
+  attempts comment; a new run at the head re-arms it like any failed
+  check. The GitLab forge already read `skipped` this way.
+- `NEUTRAL` stays green: it is a check's verdict that it has nothing to
+  say about the head. `CANCELLED` is unchanged: ignored when another run
+  of the same name exists, `cancelled with no other run` otherwise.
+- A matrix job that never expanded reports one check under its template
+  name, so its expanded names are `missing`. The refusal names the
+  template it saw:
+  `wheel-smoke (3.11): missing; the job reported unexpanded as "wheel-smoke (${{ matrix.python-version }})"=SKIPPED`.
+  When a check also failed, these lines follow the failed ones in the
+  `required_check_failed` line.
+- A later run at the same head that did expand wins on each expanded
+  name (the latest `startedAt` per name), so a head re-run after a
+  skipped run is judged on the run that ran.
+- A job whose every step is skipped concludes `success` (the no-op legs
+  above), not `skipped`, and stays green.
+- The Coder reads green the same way: `fetch_ci_status` takes a red
+  from any failed `gh pr checks` row, and takes green only from the
+  merge gate's verdict on the required checks. A head whose required
+  checks were skipped, are missing or were only cancelled is
+  `CI_UNKNOWN` (`coder.ci_required_not_green` in the log), so the Coder
+  neither opens nor closes a CI-failure finding on it.
+- Replayed on release PR #307's head `79b9321`: the skipped run
+  44071742332 reads `required_check_failed` with `wheel-build=SKIPPED`
+  and four annotated `missing` names; with the later run 44081266335 the
+  head reads green (`tests/unit/test_skipped_required_check.py`, over
+  `tests/fixtures/check_runs/head_79b9321_*.json`).
+
+## The ledger names its format
+
+Rule (SP-LEDGER-FORMAT-IS-VERSIONED, 2026-11-17). `merge-on-ci.yml` runs
+`main`'s code on a ledger written by the review run of `develop`'s code,
+so the reader can be older than the writer. A value the reader does not
+define is a named refusal, never a traceback.
+
+- The review run stamps the ledger after its last write (`review pr`,
+  and `review fix` before the coder job re-uploads it): table
+  `ledger_meta`, rows `format` (`LEDGER_FORMAT`, 1 today),
+  `written_by` (`repoach.__version__`) and `written_at`. A ledger
+  without `ledger_meta` is format 0, unstamped, read as before.
+- Both gate entry points, `review merge` (`run_auto_merge`) and
+  `review gate`, check the ledger before any row is read, right after
+  the base and state checks. The first of these refuses: a format newer
+  than the reader's; a declared column of `pr_findings`,
+  `pr_review_integrity`, `pr_spec_coverage`, `pr_merges` or
+  `generated_checks` the file lacks (on an unstamped or older ledger,
+  the columns the reader's own migrations add on open are exempt: it
+  heals them, as it always did); a value, among the pull request's
+  rows, of `pr_findings.claim_type`, `severity` or `status`,
+  `pr_spec_coverage.contract`, `generated_checks.state` or
+  `script_ref` outside the vocabulary the reader decodes it into; a
+  value of a JSON column (`generated_checks.argv`, `sources_changed`,
+  `producer_inputs_changed`, `pr_merges.pending_checks`,
+  `pr_spec_coverage.origins`) that does not decode as its declared
+  shape (`list[str]`, `dict[str, str]`).
+- The outcome is `SKIP_LEDGER_SKEW`, exit 5, recorded in `pr_merges`
+  and in the merge attempts comment:
+  `SKIP_LEDGER_SKEW — ledger skew: pr_findings.severity='later' is not a Severity this reader knows (written by repoach 0.2.0.dev14+gabc1234; this gate is repoach 0.1.0); a release carrying format 2 is needed before this lane can judge this head`.
+  The pull request merges after the release, on the next re-arm; no
+  admin merge. `review gate` prints the same line on stderr and exits 5;
+  on a readable ledger it prints `ledger: format 1, written by repoach
+  <v>` or `ledger: unstamped (pre-format), values known`.
+- `LEDGER_FORMAT` is held to the shape by
+  `tests/fixtures/ledger_format/<N>.json`: an enum value, a column or a
+  table changed without a bump and a new snapshot file is red
+  (`test_live_snapshot_matches_the_committed_format`). Bump the format
+  in the same pull request as the shape change.
+- `pr_spec_coverage.rule_version` stays its own number: it versions a
+  grading rule the gate re-computes at head, the format versions a
+  shape an older reader cannot re-compute.
+- Bootstrap: the pull request that introduced the format added no enum
+  value and no column, so format 1 is the shape the ledger already had.
+  Until the release that carries it, `main`'s gate has no check;
+  `ledger_meta` is a table it never selects, so the stamp cannot crash
+  it. `scripts/skew_replay.sh origin/main origin/develop` measures the
+  skew at release time (`docs/releasing.md`).
+
 ## A red after a narrowed green
 
 Rule (SP-AFFECTED-JOBS-MISSES-ARE-TEST-CASES D4, 2026-11-17). A pull
 request into `develop` runs only the `CI` jobs its diff selects in
-`.github/affected-jobs.toml`; `main`, the release pull request and, once
-SP-CI-JOBS-NO-OP-WHEN-NOT-AFFECTED lands, `develop` run every job. When
+`.github/affected-jobs.toml`; `main`, the release pull request and
+`develop` run every job (SP-CI-JOBS-NO-OP-WHEN-NOT-AFFECTED, above). When
 one of those full runs goes red on something a narrowed pull request let
 through:
 
@@ -223,6 +355,26 @@ token maximum…`), the candidate is not tripped, and the caller receives
 Sentinel's answer on #288 was four replies of thinking and nothing else,
 $2.16 a try, and its failure tripped `claude_code/opus`, so the judge
 calls that followed found no opus candidate left.
+
+A Claude subscription that ran out of its usage window is not a
+transport error either. The `claude` CLI's usage-limit answer
+(`api_error` `usage_limit_reached`, status 429, `You've hit your 5-hour
+limit · resets 1:50pm (Europe/Paris)`; the error class `rate_limit` alone
+is shared with temporary throttles and is not enough) is the failover
+reason `subscription_exhausted`: one answer holds every `claude_code/*`
+ref of every configured chain at once, until the reset time the answer
+named, `[provider].subscription_hold_s` of `repoach.toml` (1800 s by
+default) when it named none or a time already past, never more than
+18 000 s (the window is five hours). The hold counts no strike, so
+it never escalates to the six-hour quarantine, and the first request
+after the reset is dispatched. A review whose chain loses its last hop
+to the hold ends `ERROR` with `[parse_failed:TRANSPORT] provider refused,
+not retried — SubscriptionExhaustedError: subscription exhausted on
+claude_code until 15:00 CET (the CLI's own answer); …`, which no loop
+and no `retry` job repeats (`incomplete_cause` is `other`); `/health`
+lists `holds` and `repoach chain-status` prints `claude_code:
+subscription_exhausted until 15:00 CET`
+(SP-SUBSCRIPTION-LIMIT-IS-NAMED).
 
 In CI each job proxy keeps its breaker in its own `runner.temp`
 (`REPOACH_BREAKER_PROBE_SEED_DB`), so one job's trips never lock the

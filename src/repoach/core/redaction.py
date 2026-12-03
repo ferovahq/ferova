@@ -11,16 +11,23 @@ from __future__ import annotations
 
 import re
 
-SECRET_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
+SECRET_TOKEN_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"glrt-[A-Za-z0-9_-]{10,}"),
     re.compile(r"glpat-[A-Za-z0-9_-]{10,}"),
     re.compile(r"GR1348941[A-Za-z0-9_-]{10,}"),
     re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"),
     re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
+)
+"""Forge token shapes: GitLab runner, personal and runner-registration tokens, GitHub tokens."""
+
+MAILBOX_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
         r"(?<![\\\w])[A-Za-z0-9][A-Za-z0-9._%+-]*[A-Za-z0-9]@(?!incoming\.)[A-Za-z0-9-]+\.[a-z]{2,}"
     ),
 )
+"""Email addresses, a GitLab ``incoming.`` reply address excepted."""
+
+SECRET_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = SECRET_TOKEN_PATTERNS + MAILBOX_PATTERNS
 """Values that must never appear in a fixture: forge tokens and email addresses."""
 
 _URL_USERINFO = re.compile(r"(?<=://)(?:(?!://)\S)+@")

@@ -29,7 +29,7 @@ from pydantic import ValidationError
 
 from .. import __version__
 from ..ci_entry.cli import ci_doctor_lines
-from ..core.config import Settings, _anchored_env_files
+from ..core.config import Settings, _anchored_env_files, configured_env_value
 from ..core.paths import (
     NotARepositoryError,
     require_project_root,
@@ -43,7 +43,11 @@ from ..gates.config import (
     load_gates_config,
     resolve_refuter_max_judged,
 )
-from ..gates.verifiers import availability_table, node_install_hint
+from ..gates.verifiers import (
+    availability_table,
+    missing_toolchain_install_hints,
+    node_install_hint,
+)
 from ..project.config import ConfigError, config_path, load_project_config
 from ..project.resolve import (
     UNDECLARED_COMMAND_NOTE,
@@ -52,6 +56,15 @@ from ..project.resolve import (
     resolve_project_config,
 )
 from ..project.toml_write import toml_value
+from ..providers.budget import (
+    USER_KEY_WARNING,
+    WORKSPACE_ID_VAR,
+    BudgetRefusedError,
+    budget_state,
+    key_kind,
+    load_budget_config,
+    render_budget_line,
+)
 from ..providers.errors import NO_PROVIDER_MESSAGE, ProviderConfigError
 from ..providers.select import (
     ANTHROPIC_CREDENTIAL_NAMES,
@@ -80,12 +93,14 @@ from ..review.merge_wait import (
 )
 
 DOCTOR_BINARIES: tuple[str, ...] = ("git", "gh", "glab", "claude")
+"""External executables whose presence ``doctor`` reports."""
 
 _NONE_NOTES: dict[str, str] = {
     "auto_merge.required_checks": "not declared: the CI workflow's job names",
+    "budget.period": "not declared: since when budget.since is set, else monthly",
+    "budget.since": "not declared: the window is the calendar month (UTC)",
 }
 """What an undeclared key means, when it is not an undeclared command."""
-"""External executables whose presence ``doctor`` reports."""
 
 GATEWAY_SECRET_NAME = "REPOACH_ANTHROPIC_AUTH_TOKEN"
 GATEWAY_URL_NAME = "REPOACH_LLM_PROXY_BASE_URL"
@@ -256,6 +271,52 @@ def _provider_report(
     return lines, problems, warnings
 
 
+def budget_report(root: Path, settings: Settings) -> tuple[list[str], list[str], list[str]]:
+    """Return the budget and Anthropic key lines ``doctor`` prints, the problems and the warnings (D4, D6).
+
+    ``budget=`` names the setting (a budget of 0 refuses every metered
+    call); ``anthropic_key_kind=`` names the kind of the Anthropic key the
+    environment layer holds, never a character of it.  A user-level key
+    without ``REPOACH_ANTHROPIC_WORKSPACE_ID`` is a warning, not a problem
+    (SP-ANTHROPIC-BUDGET-GUARD amendment 0.11): it is sent without the
+    header, which the API accepted on 2026-12-02.
+
+    Args:
+        root: The project root.
+        settings: The resolved settings (the default table location).
+
+    Returns:
+        ``(stdout lines, problems, stderr warnings)``.
+    """
+    lines: list[str] = []
+    problems: list[str] = []
+    warnings: list[str] = []
+    try:
+        config = load_budget_config(root, Path(settings.db_path))
+        state = budget_state(config)
+    except (BudgetRefusedError, ProviderConfigError) as exc:
+        lines.append(f"budget=unreadable ({type(exc).__name__})")
+        problems.append(str(exc))
+    else:
+        if config.budget_usd == 0:
+            lines.append(
+                "budget=0 USD (every metered call is refused -- set REPOACH_BUDGET_USD "
+                "or [budget].usd)"
+            )
+        else:
+            line = render_budget_line(state, warn_ratio=config.warn_ratio)
+            lines.append(f"budget={line}; on_exhausted={config.on_exhausted}")
+    found = anthropic_credential(root)
+    if found is not None:
+        kind = key_kind(found[1])
+        workspace = configured_env_value((WORKSPACE_ID_VAR,), root)
+        note = f"; {WORKSPACE_ID_VAR} present" if workspace else ""
+        lines.append(f"anthropic_key_kind={kind} ({found[0]}{note})")
+        if kind == "user" and not workspace:
+            warnings.append(USER_KEY_WARNING)
+    return lines, problems, warnings
+
+
 EXIT_UNUSABLE = 2
 """Exit code when the project, forge or provider is not usable."""
 
@@ -397,6 +458,9 @@ def print_gates(root: Path) -> None:
             f"{row.language.value:<11} {'yes' if row.declared else 'no':<9} "
             f"{','.join(row.extensions):<24} {row.selector_kind or '-':<8} {verifiers}"
         )
+        if row.declared:
+            for binary, hint in missing_toolchain_install_hints(row.language):
+                typer.echo(f"  {binary}_install=missing: {binary} -- install: {hint}")
     hint = node_install_hint(root)
     if hint is not None:
         typer.echo(f"node_install=node_modules absent -- run: {hint}")
@@ -486,6 +550,13 @@ def doctor(
     for warning in provider_warnings:
         typer.echo(f"repoach: {warning}", err=True)
     problems.extend(provider_problems)
+
+    budget_lines, budget_problems, budget_warnings = budget_report(root, settings)
+    for line in budget_lines:
+        typer.echo(line)
+    for warning in budget_warnings:
+        typer.echo(f"repoach: {warning}", err=True)
+    problems.extend(budget_problems)
 
     for name in DOCTOR_BINARIES:
         typer.echo(_binary_line(name))

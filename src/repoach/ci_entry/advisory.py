@@ -38,6 +38,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
+from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
 from typing import Literal
@@ -47,7 +48,12 @@ from pydantic import BaseModel, ConfigDict
 
 from ..core.logging import get_logger
 from ..forge import ForgeError, WriteRefusal
-from ..project.config import ForgeName
+from ..project.config import (
+    BUDGET_ENV_ONLY_VAR,
+    ForgeName,
+    budget_period_problem,
+    resolve_budget_section,
+)
 from ..providers.errors import NO_PROVIDER_MESSAGE
 from ..providers.select import PRESETS, provider_credential_names, provider_needs_key
 from .context import (
@@ -492,7 +498,10 @@ def review_env(
     In ``anthropic`` mode the review calls the API itself, so the key
     stays in and ``REPOACH_PROVIDER`` names the mode; in ``claude_code``
     mode no key exists and the CLI's own login (``HOME``,
-    ``CLAUDE_CODE_OAUTH_TOKEN``) is inherited.
+    ``CLAUDE_CODE_OAUTH_TOKEN``) is inherited.  ``REPOACH_BUDGET_ENV_ONLY=1``
+    is always set: the review's budget guard reads the job's variables,
+    never the ``[budget]`` of the checkout under review
+    (SP-ANTHROPIC-BUDGET-GUARD D10).
 
     Args:
         plan: The run plan.
@@ -508,6 +517,7 @@ def review_env(
     if plan.provider_mode in IN_PROCESS_MODES:
         child[PROVIDER_VAR] = plan.provider_name or plan.provider_mode
     child.update(forge_env(plan, env))
+    child[BUDGET_ENV_ONLY_VAR] = "1"
     if memory_off:
         child.update(dict.fromkeys(MEMORY_SWITCHES, "false"))
     if gateway is not None:
@@ -678,6 +688,57 @@ def interpret_review(
     )
 
 
+METERED_MODES: tuple[PlannedProviderMode, ...] = ("direct", "anthropic")
+"""Modes whose every review call is a metered Anthropic call (SP-ANTHROPIC-BUDGET-GUARD)."""
+
+BUDGET_UNSET_MESSAGE = (
+    "REPOACH_BUDGET_USD unset for an anthropic chain: the metered budget defaults to 0 and "
+    "refuses every call, so the review would end ERROR -- set REPOACH_BUDGET_USD (USD) in the "
+    "job; the window is the calendar month (REPOACH_BUDGET_PERIOD=monthly) unless "
+    "REPOACH_BUDGET_SINCE (YYYY-MM-DD) is set"
+)
+
+
+def metered_budget_problem(plan: CiReviewPlan, env: Mapping[str, str]) -> str | None:
+    """Refuse, before anything runs, a metered job whose budget is unset, zero or windowless.
+
+    The ``direct`` mode's loopback gateway and the ``anthropic`` mode's
+    in-process provider admit every call against the budget; with none
+    set every call is refused and the review ends ``ERROR`` after the job
+    has spent its time. Only the environment counts, in both modes: the
+    checkout's ``repoach.toml`` is the pull request under review, whose
+    ``[budget]`` is never trusted in CI (SP-ANTHROPIC-BUDGET-GUARD D10;
+    :func:`review_env` and the gateway tell their children the same). A
+    ``REPOACH_BUDGET_PERIOD`` and ``REPOACH_BUDGET_SINCE`` pair the guard
+    refuses (``monthly`` with a first day, ``since`` without one; D9) is
+    refused here too.
+
+    The budget is resolved by
+    :func:`~repoach.project.config.resolve_budget_section`, the resolver
+    the guard itself uses, with no section: the preflight and the guard
+    cannot drift.
+
+    Args:
+        plan: The planned review; only its ``provider_mode`` is read.
+        env: The job's environment, the only source of the budget (D10).
+
+    Returns:
+        :data:`BUDGET_UNSET_MESSAGE` (or the invalid value named), the
+        window refusal of :func:`~repoach.project.config.budget_period_problem`,
+        None when the budget is above zero with a window or the mode is
+        not metered.
+    """
+    if plan.provider_mode not in METERED_MODES:
+        return None
+    try:
+        budget = resolve_budget_section(env)
+    except ValueError as exc:
+        return f"{exc} -- {BUDGET_UNSET_MESSAGE}"
+    if Decimal(budget.usd) <= 0:
+        return BUDGET_UNSET_MESSAGE
+    return budget_period_problem(budget.period, budget.since)
+
+
 def run_ci_review(
     plan: CiReviewPlan,
     env: Mapping[str, str],
@@ -712,6 +773,9 @@ def run_ci_review(
         "provider_mode": plan.provider_mode,
         "provider": plan.provider_name or plan.provider_mode,
     }
+    budget_problem = metered_budget_problem(plan, env)
+    if budget_problem is not None:
+        return finish(Outcome.CONFIG_ERROR, budget_problem, strict=plan.strict, **common)
     if plan.mode == "post" and plan.forge == "gitlab" and not bot_username:
         return finish(
             Outcome.CONFIG_ERROR,

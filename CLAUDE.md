@@ -1,5 +1,11 @@
 # Notes for Claude / AI agents working on this repo
 
+This file holds what is specific to repoach and the conventions its
+hooks and CI enforce. The maintainer's agent-behaviour rules shared
+across projects (reply style, end of session, verification method,
+`/dream` consolidation) live in `~/.claude/CLAUDE.md`; outside
+contributors can ignore that pointer. Budget: 20 000 bytes.
+
 ## Project context
 
 Repoach — an autonomous, self-evolving software factory. You plug it
@@ -41,12 +47,16 @@ layers:
 
 ## Stack
 
-- Python 3.11+ (Conda env `repoach`).
+- Python 3.11+ (CI runs 3.11 and 3.13) in a project virtualenv:
+  `python -m venv .venv && source .venv/bin/activate`, then
+  `pip install -e ".[dev]"`.
 - Pydantic v2 + pydantic-settings for models and config.
 - SQLAlchemy + SQLite for storage.
 - Typer for the CLI, FastAPI/uvicorn for the llm_proxy sidecar.
-- LLM proxy with chain failover across NIM, OpenRouter, claude_code
-  (see `chains.env`).
+- LLM proxy with chain failover (see `chains.env`): every tier leads
+  with Claude via the direct Anthropic API, then NIM, OpenRouter,
+  DeepSeek and Kimi refs. The `claude_code` provider still exists but
+  is out of the chains since #321.
 - Keep `pyproject.toml` minimal — add deps with the code that uses them.
 
 ## Conventions
@@ -72,7 +82,8 @@ src/repoach/
   review/          # PR review factory (the system that builds the system)
 prompts/review/    # versioned reviewer/coder/developer prompts (semver)
 scripts/           # ci_local.sh, safe_merge.sh, lint gates
-tests/unit/        # the suite CI requires green
+tests/unit/        # unit suite, required green in CI
+tests/integration/ # integration suite, also run by the CI test job
 ```
 
 ## Branch convention
@@ -83,14 +94,18 @@ tests/unit/        # the suite CI requires green
   branches target `develop`. The review-bot team can auto-merge
   into `develop` once verdict is APPROVE and CI is green; bots
   must NEVER auto-merge into `main`.
-- Feature branches (`feat/…`, `fix/…`, `chore/…`) → PR against `develop`.
+- Work branches are `<type>/<slug>`, `<type>` being any commit type
+  the `commit-msg` hook accepts (`feat fix perf refactor docs test
+  build ci chore style revert`), and open a PR against `develop`.
 
 ## Review-bot team
 
 - Module: `src/repoach/review/` — 4 reviewers (Architect /
   Sentinel / Tester / Scribe) + Coder owner + **Developer** (SP-DEV),
-  all via `agent_engine/agent_loop.py` over the local proxy (no
-  Anthropic quota burn).
+  all via `agent_engine/agent_loop.py` over the local proxy. The
+  chains start with Claude on the direct Anthropic API (#321, key
+  `REPOACH_ANTHROPIC_API_KEY`), so a review spends metered Anthropic
+  credit before it fails over to the other providers.
 - Workflow: `.github/workflows/auto-review.yml` runs on
   `pull_request {opened,synchronize,reopened,ready_for_review}`
   against `develop`.
@@ -145,7 +160,7 @@ auto_merge → develop  (then human merges develop → main)
 ```bash
 pip install -e ".[dev]"
 pytest tests/unit
-ruff check src tests scripts && ruff format --check src tests scripts
+python -P -m ruff check src tests && python -P -m ruff format --check src tests
 python scripts/lint_no_inline_comments.py --summary
 python scripts/lint_no_silent_except.py --summary
 repoach --help
@@ -168,7 +183,10 @@ scripts/ci_local.sh --affected [<base>] # only what the diff from <base> affects
 runs the gate (arch check, the CONTRIBUTING and attribution lints,
 `[gate].pytest`), the lint, pytest and smoke blocks when `test` is
 selected, and the `--wheel` block when a wheel job is; that block refuses
-by name when `build`, `twine` or `pipx` is missing.
+by name when `build`, `twine` or `pipx` is missing. In GitHub Actions the
+`gate` job of `ci.yml` runs the same selection, and a job it does not
+select concludes `success` as a named no-op
+(SP-CI-JOBS-NO-OP-WHEN-NOT-AFFECTED, `docs/merge_gate.md`).
 The path-to-job table is `.github/affected-jobs.toml`
 (SP-AFFECTED-JOBS-TABLE). `repoach ci affected harvest --merged 30`
 rewrites its corpus (`tests/fixtures/affected_jobs/pr_runs.json`) from
@@ -181,23 +199,34 @@ latter (SP-AFFECTED-JOBS-MISSES-ARE-TEST-CASES, procedure in
 Pair with `repoach review pr <N>` to run the review-bot team
 locally too.
 
-## Branch-protection equivalent (client-side)
+## Branch protection
 
-One-time bootstrap on a fresh clone:
+Server-side, GitHub rulesets (`gh api repos/repoachhq/repoach/rulesets`):
+
+- `develop` — pull requests only, no force-push, no deletion, review
+  threads resolved, squash or merge commits, required checks `gate`,
+  `Test suite (Python 3.11)` and `Test suite (Python 3.13)`.
+- `main` — pull requests only, merge commits only, no force-push, no
+  deletion, review threads resolved.
+
+Client-side, one-time bootstrap on a fresh clone:
 
 ```bash
 git config core.hooksPath .githooks
 ```
 
-- **`.githooks/pre-commit`** — ruff check + format, no-inline-comments
-  lint, shellcheck on staged files.
+- **`.githooks/pre-commit`** — on staged `.py`: ruff check, ruff
+  format --check, no-inline-comments, no-silent-except,
+  no-duplicate-test-basenames and `repoach arch check --staged` (edge
+  honesty); on staged `.sh`: `shellcheck -S warning` when installed.
+  `scripts/` is linted by ruff only here, on staged files; CI and
+  `ci_local.sh` run ruff on `src tests`.
 - **`.githooks/commit-msg`** — strips AI attribution trailers and
   footers from the message, then refuses a non-Conventional header or
   one over 72 characters (SP-CONVENTIONS-GATE G9).
 - **`.githooks/pre-push`** — refuses any direct push to `develop` or
-  `main` (PR-only on protected branches), then runs
-  `scripts/ci_local.sh --fast`. Override only for hook-internal
-  repairs with `git push --no-verify`.
+  `main`, then runs `scripts/ci_local.sh --fast`. Do not bypass it
+  with `--no-verify`; fix the cause.
 
 Use **`scripts/safe_merge.sh <PR>`** instead of `gh pr merge`. It
 enforces: base = `develop`, full local CI, `repoach review pr`, the

@@ -46,6 +46,14 @@ _log = get_logger(__name__)
 ARCHIVE_MARKER = "<!-- repoach-review-archive -->"
 """HTML marker identifying the sticky review-archive comment / note."""
 
+MERGE_ATTEMPTS_MARKER = "<!-- repoach-merge-attempts:v1 -->"
+"""Marker of the one PR comment holding the recent merge attempts.
+
+Written by the merge lanes with the merge identity's token, so a forge
+also trusts that identity for this marker, and for no other
+(SP-RELEASE-PR-CI-RUNS-FOR-THE-BOT-ACTOR D9).
+"""
+
 PullRequestState = Literal["open", "merged", "closed", "locked", "unknown"]
 MergeRefusal = Literal[
     "pending",

@@ -75,8 +75,8 @@ LANGUAGE_TABLE: tuple[LanguageSpec, ...] = (
         ("eslint", "ts_imports", "jsdoc"),
         "vitest",
     ),
-    LanguageSpec(Language.GO, (".go",), (), (), "go"),
-    LanguageSpec(Language.RUST, (".rs",), (), (), ""),
+    LanguageSpec(Language.GO, (".go",), (), ("go_vet",), "go"),
+    LanguageSpec(Language.RUST, (".rs",), (), ("cargo_check",), "cargo"),
     LanguageSpec(Language.VERILOG, (".v", ".sv", ".vh", ".svh"), (), ("verilator",), ""),
     LanguageSpec(Language.C, (".c", ".h"), (), ("gcc",), ""),
     LanguageSpec(

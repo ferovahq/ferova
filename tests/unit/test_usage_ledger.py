@@ -19,6 +19,7 @@ import pytest
 from structlog.testing import capture_logs
 from typer.testing import CliRunner
 
+from repoach.agent_engine.adapters import GatewayError
 from repoach.agent_engine.agent_loop import AgentLoop
 from repoach.cli.main import app
 from repoach.core import config as core_config
@@ -27,6 +28,7 @@ from repoach.providers import prices as prices_module
 from repoach.providers import usage as usage_module
 from repoach.providers.prices import (
     ANTHROPIC_HOST,
+    PREVIOUS_READ_ON,
     PRICES,
     PRICES_READ_ON,
     price_call,
@@ -59,6 +61,8 @@ def clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for name in PROVIDER_ENV:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv("REPOACH_LLM_PROXY_BASE_URL", raising=False)
+    monkeypatch.setenv("REPOACH_BUDGET_USD", "100")
+    monkeypatch.setenv("REPOACH_BUDGET_DB_PATH", str(tmp_path / "spend.db"))
     repo = _repo(tmp_path / "clone")
     monkeypatch.chdir(repo)
     monkeypatch.setattr(core_config, "_settings", None)
@@ -107,12 +111,12 @@ def test_anthropic_calls_are_priced_from_the_table_and_attributed(
     assert {(r.run_id, r.pr_number, r.command) for r in rows} == {(run.run_id, 7, "review pr")}
     assert rows[0].cost_usd == pytest.approx((12 * 2 + 9 * 10) / 1_000_000)
     assert rows[1].cost_usd == pytest.approx((12 * 5 + 9 * 25) / 1_000_000)
-    assert rows[0].price_source == f"anthropic/claude-sonnet-5 read {PRICES_READ_ON}"
+    assert rows[0].price_source == f"anthropic/claude-sonnet-5 read {PREVIOUS_READ_ON}"
     line = run_summary_line(run)
     assert line.startswith(
         "usage: 2 calls, 42 tokens (in 24, out 18, cache_read 0, cache_write 0), "
     )
-    assert "$0.0004 (prices read 2026-10-21)" in line
+    assert f"$0.0004 (prices read {PRICES_READ_ON})" in line
     document = run_usage_json(run)
     assert [entry["reviewer"] for entry in document["per_reviewer"]] == [
         "(unattributed)",
@@ -124,16 +128,22 @@ def test_anthropic_calls_are_priced_from_the_table_and_attributed(
 def test_a_call_at_another_host_is_never_priced_at_list_price(
     clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An Anthropic model reached through a proxy host is unpriced, not billed at the API's list price."""
+    """An Anthropic model reached through a proxy host is never billed at the API's list price.
+
+    The budget guard cannot sum what it cannot price, so the call is
+    refused before it is sent (SP-ANTHROPIC-BUDGET-GUARD D5) and its row
+    carries the refusal and no cost.
+    """
     monkeypatch.setenv("REPOACH_PROVIDER", "anthropic")
     monkeypatch.setenv("REPOACH_ANTHROPIC_API_KEY", "some-key-value")
     with FakeAnthropicServer(text="ok") as server:
         monkeypatch.setenv("REPOACH_ANTHROPIC_BASE_URL", server.base_url)
-        with usage_run("review pr", 7) as run:
+        with usage_run("review pr", 7), pytest.raises(GatewayError, match="unpriced model"):
             AgentLoop(capability=CapabilityTier.SONNET).run_oneshot("x")
+    assert server.requests == []
     (row,) = read_rows(tmp_path / "review.db")
     assert (row.model, row.cost_usd, row.price_source) == ("claude-sonnet-5", None, None)
-    assert run_summary_line(run).endswith("cannot say (1 unpriced calls)")
+    assert row.error is not None and row.error.startswith("UnpricedModelError: ")
 
 
 def test_claude_code_is_tokens_only_never_a_dollar_figure(
@@ -156,6 +166,7 @@ def test_claude_code_is_tokens_only_never_a_dollar_figure(
 def test_rejected_key_is_a_row_with_its_error_and_no_cost(
     clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    _price_the_fake_host(monkeypatch, "claude-sonnet-5")
     monkeypatch.setenv("REPOACH_PROVIDER", "anthropic")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "rejected-key-value")
     with FakeAnthropicServer(status=401) as server:
@@ -179,6 +190,7 @@ def test_unwritable_ledger_never_fails_the_call_and_says_so(
     blocker = tmp_path / "not-a-dir"
     blocker.write_text("")
     monkeypatch.setenv("REPOACH_DB_PATH", str(blocker / "review.db"))
+    _price_the_fake_host(monkeypatch, "claude-sonnet-5")
     monkeypatch.setenv("REPOACH_PROVIDER", "anthropic")
     monkeypatch.setenv("REPOACH_ANTHROPIC_API_KEY", "some-key-value")
     monkeypatch.setattr(
@@ -214,7 +226,7 @@ def test_every_price_row_names_its_source_and_day() -> None:
     assert PRICES
     for row in PRICES:
         assert row.source_url.startswith("https://")
-        assert row.read_on == date(2026, 10, 21)
+        assert row.read_on in {PREVIOUS_READ_ON, PRICES_READ_ON}
     assert {(r.provider, r.model) for r in PRICES} >= {
         ("anthropic", "claude-opus-5"),
         ("anthropic", "claude-sonnet-5"),
