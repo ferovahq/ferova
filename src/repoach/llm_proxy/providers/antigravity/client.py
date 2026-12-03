@@ -164,6 +164,10 @@ class AgyToolUseError(ProviderError):
     """A tool step other than ``finish`` appeared on the ``agy`` stdout stream."""
 
 
+class AgyOutputLineError(ProviderError):
+    """One ``agy`` stdout line outgrew :data:`AGY_STDOUT_LINE_LIMIT`."""
+
+
 def scrub_antigravity_env() -> dict[str, str]:
     """Return the environment an ``agy`` child (turn or version probe) runs with.
 
@@ -618,7 +622,7 @@ class AntigravityProvider(BaseProvider):
                     exc,
                 )
             lines: list[str] = []
-            while raw := await proc.stdout.readline():
+            while raw := await self._read_stdout_line(proc.stdout, request_id):
                 line = raw.decode("utf-8", errors="replace")
                 lines.append(line)
                 event = _json_object(line)
@@ -636,6 +640,24 @@ class AntigravityProvider(BaseProvider):
             if not stderr_task.done():
                 stderr_task.cancel()
         return "".join(lines), stderr_b.decode("utf-8", errors="replace")
+
+    @staticmethod
+    async def _read_stdout_line(stdout: asyncio.StreamReader, request_id: str | None) -> bytes:
+        """Return the next stdout line, or ``b""`` at end of stream.
+
+        Raises:
+            AgyOutputLineError: The line outgrew :data:`AGY_STDOUT_LINE_LIMIT`;
+                ``readline`` reports that as a ``ValueError``.
+        """
+        try:
+            return await stdout.readline()
+        except ValueError as exc:
+            raise AgyOutputLineError(
+                append_request_id(
+                    f"agy stdout line longer than {AGY_STDOUT_LINE_LIMIT} bytes: {exc}",
+                    request_id,
+                )
+            ) from exc
 
     async def _ensure_version(self, req_tag: str) -> None:
         """Run ``agy --version`` once per provider and refuse an old or unreadable ``agy``.

@@ -33,6 +33,7 @@ from repoach.llm_proxy.providers.antigravity import (
     AGY_DROPPED_HANDLES,
     AGY_KEPT_ENV,
     AGY_SESSION_SETTINGS,
+    AgyOutputLineError,
     AgyToolUseError,
     AgyVersionError,
     AgyWorkdirError,
@@ -871,6 +872,30 @@ async def test_antigravity_non_ascii_prompt_round_trips_through_stdin(fake_agy: 
     sent = json.loads(turn["stdin"])["message"]["content"]
     assert _delimited_messages(sent)[1] == [("user", _NON_ASCII_PROMPT)]
     assert _text_deltas(chunks) == [sent]
+
+
+async def test_antigravity_stdout_line_over_the_limit_fails_the_turn(
+    fake_agy: FakeAgy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stdout line longer than ``AGY_STDOUT_LINE_LIMIT`` raises ``AgyOutputLineError``.
+
+    The limit is lowered to 1 KiB so the over-long line stays small; the
+    child is killed and the workdir removed like any failed turn.
+    """
+    monkeypatch.setattr(cli_common, "SUBPROCESS_KILL_GRACE_S", 0.5)
+    monkeypatch.setattr(client, "AGY_STDOUT_LINE_LIMIT", 1024)
+    fake_agy.configure(
+        lines=[_result_event(response="x" * 4096), _result_event(response="short")],
+        sleep_after_s=30.0,
+    )
+    emitted, exc = await _collect_until_error(_provider(fake_agy), make_request())
+    assert type(exc) is AgyOutputLineError
+    assert "1024" in str(exc)
+    assert _text_deltas(emitted) == [str(exc)]
+    assert "message_delta" not in [name for name, _ in _parse_sse_events(emitted)]
+    (turn,) = fake_agy.turns()
+    assert _wait_dead(turn["pid"])
+    assert not Path(turn["cwd"]).exists()
 
 
 async def test_antigravity_cancelled_turn_kills_child_and_removes_workdir(
