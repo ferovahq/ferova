@@ -68,6 +68,7 @@ from repoach.llm_proxy.providers.cli_common import (
 )
 from repoach.llm_proxy.providers.defaults import AGY_DEFAULT_MODEL
 from repoach.llm_proxy.providers.exceptions import (
+    AuthenticationError,
     InvalidRequestError,
     OutputCapExceededError,
     ProviderError,
@@ -146,10 +147,11 @@ AGY_STDOUT_LINE_LIMIT = 64 * 1024 * 1024
 AGY_MODEL_SLUG_PATTERN = r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}"
 """The only shape a ``--model`` value may take (G14): no leading dash, no whitespace."""
 
-AGY_CLI_PATH_PATTERN = r"[^\s\x00-\x1f\x7f-][^\s\x00-\x1f\x7f]{0,4095}"
+AGY_CLI_PATH_PATTERN = r"[^\x00-\x1f\x7f-][^\x00-\x1f\x7f]{0,4095}"
 """The only shape the ``agy`` executable path may take (G14).
 
-No leading dash, no whitespace and no control character. Kept as a plain
+No leading dash and no control character; spaces are allowed because
+``argv[0]`` is never parsed as an option. Kept as a plain
 string: the module's only compiled pattern is the version regex (AC11).
 """
 
@@ -213,23 +215,31 @@ def parse_agy_version(text: str) -> tuple[int, int, int] | None:
     return major, minor, patch
 
 
-def checked_argv_value(name: str, value: str, pattern: str) -> str:
+def checked_argv_value(
+    name: str,
+    value: str,
+    pattern: str,
+    error: type[ProviderError] = InvalidRequestError,
+) -> str:
     """Return ``value`` when the whole of it matches ``pattern``, else refuse it (G14).
 
     Every ``agy`` argv token taken from request or settings data goes
-    through here before any child is spawned, so none can start with a
-    dash or carry whitespace and be read by ``agy`` as a flag of its own.
+    through here before any child is spawned, so none can pass for a flag
+    of its own. A request value is refused as ``InvalidRequestError``
+    (400); a settings value is refused at construction with the class
+    the registry uses for an invalid provider configuration.
 
     Args:
         name: What the value is, for the error text.
         value: The candidate argv token.
         pattern: The allow pattern the whole value must match.
+        error: The class raised on a mismatch.
 
     Raises:
-        InvalidRequestError: ``value`` does not match ``pattern``.
+        ProviderError: ``error`` when ``value`` does not match ``pattern``.
     """
     if re.fullmatch(pattern, value) is None:
-        raise InvalidRequestError(f"agy {name} {value[:200]!r} is not a valid {name}")
+        raise error(f"agy {name} {value[:200]!r} is not a valid {name}")
     return value
 
 
@@ -404,12 +414,14 @@ class AntigravityProvider(BaseProvider):
                 a private 0700 directory of the current user.
 
         Raises:
-            InvalidRequestError: ``cli_path``, the executable it resolves to,
-                or ``default_model`` is not a safe argv value (G14).
+            AuthenticationError: ``cli_path``, the executable it resolves to,
+                or ``default_model`` is not a safe argv value (G14); the
+                class the registry raises for an invalid provider
+                configuration.
         """
         super().__init__(config)
-        checked_argv_value("cli path", cli_path, AGY_CLI_PATH_PATTERN)
-        checked_argv_value("model", default_model, AGY_MODEL_SLUG_PATTERN)
+        checked_argv_value("cli path", cli_path, AGY_CLI_PATH_PATTERN, AuthenticationError)
+        checked_argv_value("model", default_model, AGY_MODEL_SLUG_PATTERN, AuthenticationError)
         resolved = shutil.which(cli_path)
         if resolved is None:
             logger.warning(
@@ -417,7 +429,9 @@ class AntigravityProvider(BaseProvider):
                 AGY_LOG_PREFIX,
                 cli_path,
             )
-        self._cli_path = checked_argv_value("cli path", resolved or cli_path, AGY_CLI_PATH_PATTERN)
+        self._cli_path = checked_argv_value(
+            "cli path", resolved or cli_path, AGY_CLI_PATH_PATTERN, AuthenticationError
+        )
         self._default_model = default_model
         self._subprocess_timeout = subprocess_timeout
         self._workdir_parent = workdir_parent

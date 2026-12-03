@@ -47,6 +47,7 @@ from repoach.llm_proxy.providers.antigravity.client import AGY_LOG_PREFIX
 from repoach.llm_proxy.providers.antigravity.workdir import AGY_WORKDIR_MARKERS
 from repoach.llm_proxy.providers.base import ProviderConfig
 from repoach.llm_proxy.providers.exceptions import (
+    AuthenticationError,
     InvalidRequestError,
     OutputCapExceededError,
     ProviderError,
@@ -641,17 +642,27 @@ async def test_antigravity_passes_a_valid_model_as_the_token_after_model_flag(
         ("cli_path", ""),
         ("cli_path", "-agy"),
         ("cli_path", "--dangerously-skip-permissions"),
-        ("cli_path", "/opt/my agy"),
         ("cli_path", "agy\n"),
+        ("cli_path", "/opt/agy\x00"),
+        ("cli_path", "/opt/agy\x7f"),
+        ("cli_path", "/" + "a" * 4096),
         ("default_model", ""),
         ("default_model", "--agent"),
         ("default_model", "gemini flash"),
     ],
 )
 def test_antigravity_refuses_an_unsafe_cli_path_or_default_model(field: str, value: str) -> None:
-    """AC19: the settings values that reach argv are held to the same rule, at construction."""
-    with pytest.raises(InvalidRequestError):
+    """AC19: a bad settings value is an invalid provider configuration, refused at construction."""
+    with pytest.raises(AuthenticationError) as raised:
         AntigravityProvider(ProviderConfig(api_key="antigravity-cli"), **{field: value})
+    assert type(raised.value) is AuthenticationError
+
+
+@pytest.mark.parametrize("cli_path", ["/opt/my agy/bin/agy", " agy", "a" * 4096])
+def test_antigravity_accepts_a_cli_path_with_spaces(cli_path: str) -> None:
+    """AC19: whitespace in the executable path is no flag risk, so it is accepted."""
+    provider = AntigravityProvider(ProviderConfig(api_key="antigravity-cli"), cli_path=cli_path)
+    assert provider._cli_path == cli_path
 
 
 async def test_antigravity_runs_the_text_only_agent_in_a_fresh_workdir(
