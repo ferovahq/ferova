@@ -218,6 +218,12 @@ PROVIDER_DESCRIPTORS: dict[str, ProviderDescriptor] = {
         base_url_attr="gemini_base_url",
         capabilities=("chat", "streaming", "tools"),
     ),
+    "antigravity": ProviderDescriptor(
+        provider_id="antigravity",
+        transport_type="anthropic_messages",
+        static_credential="antigravity-cli",
+        capabilities=("chat", "tools", "native_anthropic", "subscription"),
+    ),
 }
 
 

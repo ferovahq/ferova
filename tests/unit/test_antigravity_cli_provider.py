@@ -1,0 +1,638 @@
+"""Tests for SP-PROVIDER-ANTIGRAVITY-CLI, the ``agy`` subprocess transport.
+
+Every turn runs against a fake ``agy`` executable: a real child process that
+reads its argv, cwd, environment and stdin, records them, and prints the
+NDJSON stream a scenario asks for. Nothing of the provider itself is patched.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from loguru import logger
+
+from repoach.llm_proxy.providers import cli_common
+from repoach.llm_proxy.providers.antigravity import (
+    AGY_DROPPED_HANDLES,
+    AGY_KEPT_ENV,
+    AGY_SESSION_SETTINGS,
+    AgyToolUseError,
+    AgyVersionError,
+    AgyWorkdirError,
+    AntigravityProvider,
+    make_turn_workdir,
+    scrub_antigravity_env,
+)
+from repoach.llm_proxy.providers.antigravity.client import AGY_WORKDIR_MARKERS
+from repoach.llm_proxy.providers.base import ProviderConfig
+from repoach.llm_proxy.providers.exceptions import (
+    OutputCapExceededError,
+    ProviderError,
+    SubscriptionLimitError,
+)
+from repoach.review import secret_env
+
+_FAKE_AGY_SOURCE = """
+import json, os, pathlib, signal, subprocess, sys, time
+
+here = pathlib.Path(__file__).resolve().parent
+config = json.loads((here / "agy_config.json").read_text(encoding="utf-8"))
+record = {"argv": sys.argv[1:], "cwd": os.getcwd(), "env": dict(os.environ), "pid": os.getpid()}
+
+
+def append(entry):
+    with open(here / "agy_calls.jsonl", "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry) + "\\n")
+
+
+if sys.argv[1:] == ["--version"]:
+    append(record)
+    sys.stdout.write(config["version"] + "\\n")
+    sys.exit(config["version_exit"])
+
+cwd = pathlib.Path.cwd()
+record["files"] = sorted(str(p.relative_to(cwd)) for p in cwd.rglob("*") if p.is_file())
+agent = cwd / ".agents" / "agents" / "repoach-text-only.md"
+record["agent"] = agent.read_text(encoding="utf-8") if agent.is_file() else None
+record["stdin"] = sys.stdin.read()
+if config["ignore_sigterm"]:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+if config["grandchild"]:
+    grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    record["grandchild"] = grandchild.pid
+append(record)
+for line in config["lines"]:
+    print(json.dumps(line), flush=True)
+time.sleep(config["sleep_after_s"])
+sys.exit(config["exit_code"])
+"""
+
+
+def _result_event(
+    *,
+    status: str = "SUCCESS",
+    response: str = "PONG",
+    error: str = "",
+    input_tokens: int = 7385,
+    cache_read_tokens: int = 7000,
+    output_tokens: int = 12,
+) -> dict[str, Any]:
+    """Build the terminal ``result`` event in the shape ``agy`` prints (F3)."""
+    return {
+        "event": "result",
+        "result": {
+            "conversation_id": "c1",
+            "status": status,
+            "response": response,
+            "error": error,
+            "duration_seconds": 0.2,
+            "num_turns": 1,
+            "usage": {
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "thinking_tokens": 0,
+                "cache_read_tokens": cache_read_tokens,
+                "total_tokens": input_tokens + output_tokens,
+            },
+        },
+    }
+
+
+def _tool_step(tool_name: str) -> dict[str, Any]:
+    """Build a ``step_update`` tool step event (F3)."""
+    return {
+        "event": "step_update",
+        "step_update": {"step_type": "tool", "tool_name": tool_name, "state": "ACTIVE"},
+    }
+
+
+class FakeAgy:
+    """A fake ``agy`` binary in its own directory, with its recorded invocations."""
+
+    def __init__(self, root: Path) -> None:
+        self.dir = root / "fakebin"
+        self.dir.mkdir()
+        self.path = self.dir / "agy"
+        self.path.write_text(f"#!{sys.executable}\n{_FAKE_AGY_SOURCE}", encoding="utf-8")
+        self.path.chmod(0o755)
+        self.configure()
+
+    def configure(
+        self,
+        *,
+        version: str = "1.5.10",
+        version_exit: int = 0,
+        lines: list[dict[str, Any]] | None = None,
+        exit_code: int = 0,
+        sleep_after_s: float = 0.0,
+        ignore_sigterm: bool = False,
+        grandchild: bool = False,
+    ) -> None:
+        """Set what the next invocations print and do."""
+        config = {
+            "version": version,
+            "version_exit": version_exit,
+            "lines": lines if lines is not None else [_result_event()],
+            "exit_code": exit_code,
+            "sleep_after_s": sleep_after_s,
+            "ignore_sigterm": ignore_sigterm,
+            "grandchild": grandchild,
+        }
+        (self.dir / "agy_config.json").write_text(json.dumps(config), encoding="utf-8")
+
+    def calls(self) -> list[dict[str, Any]]:
+        """Every recorded invocation, in order."""
+        log = self.dir / "agy_calls.jsonl"
+        if not log.exists():
+            return []
+        return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+    def turns(self) -> list[dict[str, Any]]:
+        """The recorded invocations that were turns, not version probes."""
+        return [call for call in self.calls() if call["argv"] != ["--version"]]
+
+
+def _outside_any_repository(path: Path) -> bool:
+    resolved = path.resolve()
+    return not any(
+        (ancestor / marker).exists()
+        for ancestor in (resolved, *resolved.parents)
+        for marker in AGY_WORKDIR_MARKERS
+    )
+
+
+@pytest.fixture(autouse=True)
+def temp_root_outside_any_repository(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """Point the system temp dir at a fresh directory no repository encloses.
+
+    The provider refuses a workdir under a ``.git`` or ``.agents`` tree (G9),
+    and pytest's own ``tmp_path`` may sit inside one (a ``TMPDIR`` under a
+    checkout). The fake ``agy`` itself still lives under ``tmp_path``.
+    """
+    candidates = (Path(tempfile.gettempdir()), Path("/tmp"), Path("/var/tmp"), Path("/dev/shm"))
+    base = next((c for c in candidates if c.is_dir() and _outside_any_repository(c)), None)
+    if base is None:
+        pytest.fail(f"no temp dir outside a repository among {[str(c) for c in candidates]}")
+    root = Path(tempfile.mkdtemp(prefix="agy_test_root_", dir=base))
+    monkeypatch.setattr(tempfile, "tempdir", str(root))
+    yield root
+    shutil.rmtree(root)
+
+
+@pytest.fixture
+def fake_agy(tmp_path: Path) -> FakeAgy:
+    return FakeAgy(tmp_path)
+
+
+def _provider(fake: FakeAgy, **kwargs: Any) -> AntigravityProvider:
+    return AntigravityProvider(
+        ProviderConfig(api_key="antigravity-cli"), cli_path=str(fake.path), **kwargs
+    )
+
+
+def _request(**overrides: Any) -> SimpleNamespace:
+    fields: dict[str, Any] = {
+        "model": "antigravity/haiku",
+        "system": "",
+        "messages": [{"role": "user", "content": "Hi"}],
+        "tools": None,
+        "thinking": None,
+    }
+    fields.update(overrides)
+    return SimpleNamespace(**fields)
+
+
+async def _collect(provider: AntigravityProvider, request: Any, **kwargs: Any) -> list[str]:
+    return [chunk async for chunk in provider.stream_response(request, **kwargs)]
+
+
+async def _collect_until_error(
+    provider: AntigravityProvider, request: Any, **kwargs: Any
+) -> tuple[list[str], ProviderError]:
+    emitted: list[str] = []
+    with pytest.raises(ProviderError) as exc_info:
+        async for chunk in provider.stream_response(request, **kwargs):
+            emitted.append(chunk)
+    return emitted, exc_info.value
+
+
+def _parse_sse_events(chunks: list[str]) -> list[tuple[str, dict[str, Any]]]:
+    events: list[tuple[str, dict[str, Any]]] = []
+    for block in "".join(chunks).strip().split("\n\n"):
+        event_name = ""
+        data_obj: dict[str, Any] = {}
+        for line in block.splitlines():
+            if line.startswith("event: "):
+                event_name = line.removeprefix("event: ").strip()
+            elif line.startswith("data: "):
+                data_obj = json.loads(line.removeprefix("data: ").strip())
+        if event_name:
+            events.append((event_name, data_obj))
+    return events
+
+
+def _text_deltas(chunks: list[str]) -> list[str]:
+    return [
+        data["delta"]["text"]
+        for name, data in _parse_sse_events(chunks)
+        if name == "content_block_delta" and data.get("delta", {}).get("type") == "text_delta"
+    ]
+
+
+def _is_dead(pid: int) -> bool:
+    """True when ``pid`` is gone or a zombie (exited, awaiting its reaper)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    stat = Path(f"/proc/{pid}/stat")
+    try:
+        fields = stat.read_text(encoding="utf-8").rsplit(")", 1)[1].split()
+    except FileNotFoundError:
+        return True
+    return fields[0] == "Z"
+
+
+def _wait_dead(pid: int, timeout_s: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if _is_dead(pid):
+            return True
+        time.sleep(0.05)
+    return _is_dead(pid)
+
+
+async def test_antigravity_stream_response_parses_stream_json_result_and_usage(
+    fake_agy: FakeAgy,
+) -> None:
+    """AC2: SSE text and token counts come from the result event; argv has no --effort."""
+    fake_agy.configure(
+        lines=[
+            {"event": "init", "init": {"conversation_id": "c1"}},
+            _result_event(
+                response="Hello from Antigravity",
+                input_tokens=7385,
+                cache_read_tokens=7000,
+                output_tokens=15,
+            ),
+        ]
+    )
+    request = _request(
+        model="antigravity/sonnet",
+        system="Be concise.",
+        messages=[{"role": "user", "content": "Say hello"}],
+        thinking={"type": "disabled"},
+    )
+    chunks = await _collect(_provider(fake_agy), request, input_tokens=10, request_id="r1")
+    events = _parse_sse_events(chunks)
+    assert [name for name, _ in events] == [
+        "message_start",
+        "content_block_start",
+        "content_block_delta",
+        "content_block_stop",
+        "message_delta",
+        "message_stop",
+    ]
+    assert _text_deltas(chunks) == ["Hello from Antigravity"]
+    msg_delta = dict(events)["message_delta"]
+    assert msg_delta["delta"]["stop_reason"] == "end_turn"
+    assert msg_delta["usage"]["input_tokens"] == 385
+    assert msg_delta["usage"]["cache_read_input_tokens"] == 7000
+    assert msg_delta["usage"]["output_tokens"] == 15
+
+    (turn,) = fake_agy.turns()
+    assert turn["argv"] == [
+        "--disable-slash-commands",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--model",
+        "gemini-4-argon-medium",
+        "--settings",
+        AGY_SESSION_SETTINGS,
+        "--agent",
+        "repoach-text-only",
+    ]
+    assert "--effort" not in turn["argv"]
+    stdin_event = json.loads(turn["stdin"])
+    assert stdin_event["event"] == "user"
+    assert "[system]\nBe concise." in stdin_event["message"]["content"]
+    assert "[user]\nSay hello" in stdin_event["message"]["content"]
+
+
+async def test_antigravity_emulates_tool_use_blocks(fake_agy: FakeAgy) -> None:
+    """AC3: a <tool_use> block in result.response becomes a native tool_use SSE block."""
+    fake_agy.configure(
+        lines=[
+            _result_event(
+                response='Let me check.\n<tool_use>{"name": "read_file", "args": {"path": "a.py"}}</tool_use>',
+                output_tokens=24,
+            )
+        ]
+    )
+    request = _request(
+        model="antigravity/opus",
+        messages=[{"role": "user", "content": "Inspect a.py"}],
+        tools=[
+            {
+                "name": "read_file",
+                "description": "Read a file",
+                "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}},
+            }
+        ],
+    )
+    events = _parse_sse_events(await _collect(_provider(fake_agy), request, input_tokens=20))
+    tool_starts = [
+        data
+        for name, data in events
+        if name == "content_block_start" and data["content_block"]["type"] == "tool_use"
+    ]
+    assert [start["content_block"]["name"] for start in tool_starts] == ["read_file"]
+    tool_inputs = [
+        json.loads(data["delta"]["partial_json"])
+        for name, data in events
+        if name == "content_block_delta" and data["delta"]["type"] == "input_json_delta"
+    ]
+    assert tool_inputs == [{"path": "a.py"}]
+    msg_delta = [data for name, data in events if name == "message_delta"][-1]
+    assert msg_delta["delta"]["stop_reason"] == "tool_use"
+    assert "TOOL CALL PROTOCOL" in json.loads(fake_agy.turns()[0]["stdin"])["message"]["content"]
+
+
+async def test_antigravity_error_status_and_nonzero_exit_surface_error_text(
+    fake_agy: FakeAgy,
+) -> None:
+    """AC4: error text reaches the ProviderError; output cap is named; quota/auth are not."""
+    provider = _provider(fake_agy)
+
+    fake_agy.configure(
+        lines=[_result_event(status="ERROR", response="", error="invalid model selection: foo")],
+        exit_code=1,
+    )
+    emitted, exc = await _collect_until_error(provider, _request(model="foo"), request_id="req_42")
+    assert type(exc) is ProviderError
+    assert str(exc) == "agy CLI exited 1: invalid model selection: foo (request_id=req_42)"
+    assert _text_deltas(emitted) == [str(exc)]
+
+    fake_agy.configure(lines=[_result_event(status="ERROR", response="", error="x" * 2500)])
+    _, exc = await _collect_until_error(provider, _request(), request_id="req_7")
+    assert type(exc) is ProviderError
+    assert str(exc) == "x" * cli_common.CLI_ERROR_TEXT_MAX_CHARS + " (request_id=req_7)"
+
+    fake_agy.configure(
+        lines=[_result_event(status="ERROR", response="", error="max_output_tokens")], exit_code=1
+    )
+    _, exc = await _collect_until_error(provider, _request())
+    assert isinstance(exc, OutputCapExceededError)
+
+    for text in (
+        "RESOURCE_EXHAUSTED: quota exceeded for gemini-3.8-flash-medium, retry after 3h",
+        "authentication required: run agy login",
+    ):
+        fake_agy.configure(
+            lines=[_result_event(status="ERROR", response="", error=text)], exit_code=1
+        )
+        _, exc = await _collect_until_error(provider, _request())
+        assert type(exc) is ProviderError
+        assert not isinstance(exc, SubscriptionLimitError)
+        assert text in str(exc)
+
+    fake_agy.configure(lines=[], exit_code=2)
+    _, exc = await _collect_until_error(provider, _request(), request_id="req_9")
+    assert type(exc) is ProviderError
+    assert str(exc).startswith("agy CLI exited 2:")
+    assert str(exc).endswith("(request_id=req_9)")
+
+
+def test_antigravity_model_mapping_aliases_and_explicit_slugs() -> None:
+    """AC5: tier aliases map to their slugs; explicit slugs pass through unchanged."""
+    provider = AntigravityProvider(ProviderConfig(api_key="antigravity-cli"))
+    assert provider._cli_model_for("opus") == "gemini-4-argon-high"
+    assert provider._cli_model_for("antigravity/opus") == "gemini-4-argon-high"
+    assert provider._cli_model_for("sonnet") == "gemini-4-argon-medium"
+    assert provider._cli_model_for("antigravity/sonnet") == "gemini-4-argon-medium"
+    assert provider._cli_model_for("haiku") == "gemini-3.8-flash-medium"
+    assert provider._cli_model_for("antigravity/haiku") == "gemini-3.8-flash-medium"
+    assert provider._cli_model_for("gemini-3.8-flash-low") == "gemini-3.8-flash-low"
+    assert provider._cli_model_for("antigravity/claude-sonnet-5-5-high") == "claude-sonnet-5-5-high"
+    assert provider._cli_model_for("antigravity/gemini-4-argon-high") == "gemini-4-argon-high"
+    assert provider._cli_model_for("gpt-oss-120b-medium") == "gpt-oss-120b-medium"
+    assert provider._cli_model_for("") == "gemini-3.8-flash-medium"
+
+
+async def test_antigravity_runs_the_text_only_agent_in_a_fresh_workdir(fake_agy: FakeAgy) -> None:
+    """AC7: each turn runs in its own workdir holding only the text-only agent file."""
+    provider = _provider(fake_agy)
+    for _ in range(2):
+        await _collect(provider, _request())
+        cwd = Path(fake_agy.turns()[-1]["cwd"])
+        assert not cwd.exists()
+    first, second = fake_agy.turns()
+    assert first["cwd"] != second["cwd"]
+    for turn in (first, second):
+        cwd = Path(turn["cwd"])
+        assert cwd != Path.cwd().resolve()
+        assert turn["files"] == [".agents/agents/repoach-text-only.md"]
+        assert "tools: [finish]" in turn["agent"]
+        assert not any((ancestor / ".git").exists() for ancestor in cwd.parents)
+
+
+async def test_antigravity_fails_closed_on_any_tool_step(
+    fake_agy: FakeAgy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC8: a non-finish tool step discards the turn and kills the child; finish is accepted.
+
+    The kill cannot undo a tool that already started (G7): the test only
+    asserts that the turn yields no reply and the child is dead.
+    """
+    monkeypatch.setattr(cli_common, "SUBPROCESS_KILL_GRACE_S", 0.5)
+    provider = _provider(fake_agy)
+    fake_agy.configure(
+        lines=[_tool_step("search_web"), _result_event(response="leaked answer")],
+        sleep_after_s=30.0,
+    )
+    started = time.monotonic()
+    emitted, exc = await _collect_until_error(provider, _request())
+    assert time.monotonic() - started < 5.0
+    assert isinstance(exc, AgyToolUseError)
+    assert "search_web" in str(exc)
+    assert _text_deltas(emitted) == [str(exc)]
+    assert "message_delta" not in [name for name, _ in _parse_sse_events(emitted)]
+    assert _wait_dead(fake_agy.turns()[-1]["pid"])
+
+    fake_agy.configure(lines=[_tool_step("finish"), _result_event(response="done")])
+    assert _text_deltas(await _collect(provider, _request())) == ["done"]
+
+
+@pytest.mark.parametrize(
+    ("version", "version_exit", "accepted"),
+    [
+        ("1.5.7", 0, False),
+        ("1.4.12", 0, False),
+        ("not a version", 0, False),
+        ("2.0.14 (Claude Code)", 0, False),
+        ("1.5.10", 3, False),
+        ("1.5.8", 0, True),
+        ("1.5.10", 0, True),
+        ("v2.0.0", 0, True),
+        ("2.0.0", 0, True),
+    ],
+)
+async def test_antigravity_refuses_versions_below_the_floor(
+    fake_agy: FakeAgy, version: str, version_exit: int, accepted: bool
+) -> None:
+    """AC9: an old, unreadable or failing agy is refused before any turn is spawned."""
+    fake_agy.configure(version=version, version_exit=version_exit)
+    provider = _provider(fake_agy)
+    if accepted:
+        assert _text_deltas(await _collect(provider, _request())) == ["PONG"]
+        assert len(fake_agy.turns()) == 1
+    else:
+        _, exc = await _collect_until_error(provider, _request())
+        assert isinstance(exc, AgyVersionError)
+        assert fake_agy.turns() == []
+    assert fake_agy.calls()[0]["argv"] == ["--version"]
+
+
+async def test_antigravity_subprocess_timeout_kills_child_and_raises(
+    fake_agy: FakeAgy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC10: on timeout the child and its grandchild die, under ANTIGRAVITY_ teardown tags."""
+    monkeypatch.setattr(cli_common, "SUBPROCESS_KILL_GRACE_S", 0.5)
+    fake_agy.configure(lines=[], sleep_after_s=30.0, ignore_sigterm=True, grandchild=True)
+    provider = _provider(fake_agy, subprocess_timeout=1.0)
+    messages: list[str] = []
+    sink_id = logger.add(lambda message: messages.append(message.record["message"]), level="DEBUG")
+    try:
+        emitted, exc = await _collect_until_error(provider, _request(), request_id="req_timeout")
+    finally:
+        logger.remove(sink_id)
+    assert "timed out after 1.0s" in str(exc)
+    assert _text_deltas(emitted) == ["agy CLI timed out after 1.0s (request_id=req_timeout)"]
+    (turn,) = fake_agy.turns()
+    assert _wait_dead(turn["pid"])
+    assert _wait_dead(turn["grandchild"])
+    assert not Path(turn["cwd"]).exists()
+    kill_tags = [m for m in messages if "_SUBPROCESS_KILL_" in m]
+    assert kill_tags
+    assert all(m.startswith("ANTIGRAVITY_SUBPROCESS_KILL_") for m in kill_tags)
+    assert not any("CLAUDE_CODE_" in m for m in messages)
+
+
+_SYNTHETIC_ENV = {
+    "DATABASE_URL": "postgres://user:pw@db/app",
+    "STRIPE_KEY": "sk_live_x",
+    "NPM_CONFIG__AUTH": "npm-auth",
+    "X_BEARER": "bearer-x",
+    "SSH_AUTH_SOCK": "/run/ssh.sock",
+    "SSH_AGENT_PID": "4242",
+    "GPG_AGENT_INFO": "/run/gpg:1:1",
+    "KRB5CCNAME": "FILE:/tmp/krb5cc",
+    "REPOACH_GEMINI_API_KEY": "repoach-gemini",
+    "ANTHROPIC_API_KEY": "foreign-secret",
+    "GEMINI_API_KEY": "kept-gemini-key",
+    "GOOGLE_APPLICATION_CREDENTIALS": "/home/u/adc.json",
+    "AGY_ADC_AUTH": "true",
+}
+_DROPPED = (
+    "DATABASE_URL",
+    "STRIPE_KEY",
+    "NPM_CONFIG__AUTH",
+    "X_BEARER",
+    "SSH_AUTH_SOCK",
+    "SSH_AGENT_PID",
+    "GPG_AGENT_INFO",
+    "KRB5CCNAME",
+    "REPOACH_GEMINI_API_KEY",
+    "ANTHROPIC_API_KEY",
+)
+_KEPT = ("GEMINI_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "AGY_ADC_AUTH", "PATH", "HOME")
+
+
+def _set_synthetic_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in _SYNTHETIC_ENV.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("HOME", os.environ.get("HOME", "/home/u"))
+
+
+def test_scrub_antigravity_env_matches_the_single_scrubber_plus_keep_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC11: the child env is scrubbed_env() plus the keep-list, minus the handles."""
+    _set_synthetic_env(monkeypatch)
+    env = scrub_antigravity_env()
+    expected = {k: v for k, v in secret_env.scrubbed_env().items() if k not in AGY_DROPPED_HANDLES}
+    expected.update({name: os.environ[name] for name in AGY_KEPT_ENV if name in os.environ})
+    assert env == expected
+    for name in _DROPPED:
+        assert name not in env
+    for name in _KEPT:
+        assert env[name] == os.environ[name]
+
+    monkeypatch.setenv("ACME_PRIVATE_THING", "x")
+    assert "ACME_PRIVATE_THING" in scrub_antigravity_env()
+    monkeypatch.setattr(
+        secret_env, "_SECRET_ENV_MARKERS", (*secret_env._SECRET_ENV_MARKERS, "PRIVATE")
+    )
+    assert "ACME_PRIVATE_THING" not in scrub_antigravity_env()
+
+
+async def test_antigravity_child_and_version_probe_get_the_scrubbed_env(
+    fake_agy: FakeAgy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC11: the version probe and the turn both receive the scrubbed environment."""
+    _set_synthetic_env(monkeypatch)
+    await _collect(_provider(fake_agy), _request())
+    probe, turn = fake_agy.calls()
+    assert probe["argv"] == ["--version"]
+    for call in (probe, turn):
+        for name in _DROPPED:
+            assert name not in call["env"]
+        for name in _KEPT:
+            assert call["env"][name] == os.environ[name]
+
+
+async def test_antigravity_refuses_a_workdir_inside_a_repository(
+    fake_agy: FakeAgy, temp_root_outside_any_repository: Path
+) -> None:
+    """AC12: a workdir parent under a .git tree raises AgyWorkdirError and spawns no turn."""
+    repo = temp_root_outside_any_repository / "repo"
+    nested = repo / "nested"
+    nested.mkdir(parents=True)
+    make_turn_workdir(nested)
+    for leftover in nested.iterdir():
+        shutil.rmtree(leftover)
+    (repo / ".git").mkdir()
+    with pytest.raises(AgyWorkdirError):
+        make_turn_workdir(nested)
+    assert list(nested.iterdir()) == []
+
+    _, exc = await _collect_until_error(_provider(fake_agy, workdir_parent=nested), _request())
+    assert isinstance(exc, AgyWorkdirError)
+    assert fake_agy.turns() == []
+    assert list(nested.iterdir()) == []
+
+
+def test_antigravity_module_imports_in_a_fresh_interpreter() -> None:
+    """AC14: the client imports alone, without loading repoach.review at import time."""
+    probe = (
+        "import sys, repoach.llm_proxy.providers.antigravity.client; "
+        "print(sorted(m for m in sys.modules if m.startswith('repoach.review')))"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, check=False, timeout=60
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.strip() == "[]"

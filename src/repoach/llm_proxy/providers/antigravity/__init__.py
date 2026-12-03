@@ -1,0 +1,43 @@
+"""Antigravity CLI (``agy``) subprocess provider package (SP-PROVIDER-ANTIGRAVITY-CLI)."""
+
+from repoach.llm_proxy.providers.antigravity.client import (
+    AGY_AGENT_MARKDOWN,
+    AGY_DEFAULT_MODEL,
+    AGY_DENIED_TOOLS,
+    AGY_DROPPED_HANDLES,
+    AGY_KEPT_ENV,
+    AGY_MIN_VERSION,
+    AGY_SESSION_SETTINGS,
+    AGY_TEXT_ONLY_AGENT,
+    AGY_TIER_MODELS,
+    AgyToolUseError,
+    AgyVersionError,
+    AgyWorkdirError,
+    AntigravityProvider,
+    agy_exit_error,
+    agy_result_error,
+    make_turn_workdir,
+    parse_agy_version,
+    scrub_antigravity_env,
+)
+
+__all__ = [
+    "AGY_AGENT_MARKDOWN",
+    "AGY_DEFAULT_MODEL",
+    "AGY_DENIED_TOOLS",
+    "AGY_DROPPED_HANDLES",
+    "AGY_KEPT_ENV",
+    "AGY_MIN_VERSION",
+    "AGY_SESSION_SETTINGS",
+    "AGY_TEXT_ONLY_AGENT",
+    "AGY_TIER_MODELS",
+    "AgyToolUseError",
+    "AgyVersionError",
+    "AgyWorkdirError",
+    "AntigravityProvider",
+    "agy_exit_error",
+    "agy_result_error",
+    "make_turn_workdir",
+    "parse_agy_version",
+    "scrub_antigravity_env",
+]
