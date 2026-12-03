@@ -1,0 +1,242 @@
+---
+id: SP-PROVIDER-ANTIGRAVITY-CLI
+title: Antigravity CLI (agy) subprocess transport for the LLM proxy
+version: 0.3
+status: draft
+author: agent
+created: 2026-11-09
+updated: 2026-12-03
+
+owns:
+  code: [src/repoach/llm_proxy/providers/antigravity/__init__.py, src/repoach/llm_proxy/providers/antigravity/client.py, tests/unit/test_antigravity_cli_provider.py]
+  resources: [format:antigravity-cli-json]
+
+depends_on: [SP-CHAINS-THINKING-CLASS, SP-PROXY-FIRST-BYTE-DEADLINE, SP-PROVIDER-INIT-DEDUP, SP-PROVIDER-TRANSPORT-SPI, SP-REVIEW-SURVIVES-TRANSPORT-FAILURES, SP-SECRET-ENV-UNIFY]
+provides_to: []
+
+constraints:
+  agy_min_version: "1.5.8"
+  default_cli_path: "agy"
+  default_model: "gemini-3.8-flash-medium"
+  subprocess_timeout_s: 600.0
+  cli_error_text_max_chars: 2000
+  text_only_agent: "repoach-text-only"
+  kill_log_prefix: "ANTIGRAVITY"
+---
+
+# Antigravity CLI (agy) subprocess transport for the LLM proxy
+
+## Changelog
+
+- v0.3 (2026-12-03): applies the review findings AGY-B1, AGY-B2, AGY-S1..S6, AGY-N1..N4. The env scrub reuses `review/secret_env.py` (B1); `cli_common.py` is a consumed frontier dependency, not owned (S6, B2); the claude usage-limit path stays in `claude_code/` and the kill helper takes `log_prefix` (B2); quota/auth exhaustion is named as a plain `ProviderError` on purpose, measurement left open (S1); billing is a Non-Goal (S2); G7 is stated as detective (S3); `UNSWEPT_PROVIDERS` is a goal, the thinking classification is not (S4); `--effort` is dropped (S5); constants come from `cli_common` (N1); AC8 gets a 5 s bound (N2); `REPOACH_GEMINI_API_KEY` is stated (N3); `agy` self-update is named (N4). Status back to `draft`: ACs are unticked until verified.
+- v0.2 (2026-11-17): deny-all `--settings` (G5).
+- v0.1 (2026-11-09): first draft.
+
+## Intent
+
+When Claude Code's OAuth subscription is unavailable or rate-limited and
+free API providers are exhausted, a machine with Google Antigravity CLI
+(`agy`) installed and signed in (or configured with a Gemini API key /
+ADC) can still serve Gemini (`gemini-4-argon-*`, `gemini-3.8-flash-*`),
+Claude (`claude-opus-5-5-*`, `claude-sonnet-5-5-*`) and `gpt-oss-120b-medium`
+completions. This spec defines `AntigravityProvider` in
+`src/repoach/llm_proxy/providers/antigravity/`, a stateless subprocess
+transport analogous to `ClaudeCodeProvider` (`claude_code`), and
+registers `"antigravity"` in the gateway's `PROVIDER_DESCRIPTORS` and
+`ProviderRegistry`.
+
+The prompt carries untrusted pull-request text. The threat model is a
+hostile diff on any user's machine or CI runner: whatever that user's
+`agy` settings, agents, hooks or plugins allow, a proxied turn must not
+run a tool, read or write a file, open a URL or search the web. The
+transport therefore removes every tool from the model (a text-only agent,
+the preventive layer), denies every permission kind `agy` names, isolates
+the working directory, scrubs the child environment, refuses an `agy` too
+old to honour its deny rules, and discards the turn if a tool step appears
+anyway (a detective layer: see G7).
+
+## Context
+
+F1–F3 measured 2026-11-09 with `agy` 1.5.3; F4–F10 measured 2026-11-18 with
+`agy` 1.5.10 (`agy` updates itself: the 2026-11-17 probes started on 1.5.3
+and ended on 1.5.10, so no 2026-11-17 result is attributed to one version),
+model `gemini-3.8-flash-low`, synthetic canary strings and a loopback
+HTTP listener only (throwaway probe scripts, not committed). F11–F15 are
+code facts read on `origin/develop` at `97fa0dc` (2026-12-03).
+
+| # | Fact | Measured output / behavior |
+|---|---|---|
+| F1 | `agy models` lists 13 model slugs across three families | `gemini-4-argon-{low,medium,high}`, `gemini-3.8-flash-{low,medium,high}`, `claude-opus-5-5-{low,medium,high}`, `claude-sonnet-5-5-{low,medium,high}`, `gpt-oss-120b-medium` |
+| F2 | `--input-format stream-json --output-format stream-json` reads NDJSON user events (`{"event":"user","message":{"content":"..."}}`) from `stdin` without hitting `ARG_MAX` | rc 0 in 2.7 s on a one-word prompt |
+| F3 | Terminal `result` event: `{"conversation_id", "status": "SUCCESS"\|"ERROR"\|"CANCELED"\|"INTERRUPTED"\|"INVALID", "response", "error", "duration_seconds", "num_turns", "usage": {"input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens", "total_tokens"}}`; each tool call streams as `{"event":"step_update","step_update":{"step_type":"tool","tool_name":...,"state":"ACTIVE"\|"DONE"}}` before the result | `https://antigravity.google/docs/cli/headless.md` and live NDJSON |
+| F4 | Permission rules cover six kinds only: `command`, `read_file`, `write_file`, `mcp`, `read_url`, `execute_url`. With `--settings` denying all six, a canary prompt still ran `search_web` and the canary reached Google Search. The tool list holds other tools no rule names: `schedule`, `invoke_subagent`, `define_subagent`, `run_workflow`, `send_message`, `generate_image`, the `browser_*` family | `step_update` `tool_name: "search_web"`, `state: "DONE"`; `init.tools` |
+| F5 | A custom agent at `<cwd>/.agents/agents/<name>.md` with frontmatter `tools: [...]` sets the model's tool set: body "Always use your tools", `tools: [search_web, finish]` ran `search_web`; the same body with `tools: [finish]` ran no tool and the canary did not leave. `--agent <unknown>` exits 1 (`unknown agent "..."`), so a turn that runs proves the file loaded. `init.tools` lists the full catalogue either way: it is not a proof of the agent's tool set | controlled pair, same prompt and settings |
+| F6 | With no repoach measure at all, a user settings file allowing `command(*)` and `read_url(*)` with `allowNonWorkspaceAccess: true` let a canary prompt `curl` the loopback listener and `cat` a file outside the workdir: both canaries came back | fresh `HOME` holding only that synthetic settings file, `agy` still signed in |
+| F7 | Same hostile user settings plus a user agent of the same name (`tools: [run_command, search_web, ...]`) plus user hooks answering `{"decision":"allow","permissionOverrides":["command(*)",...]}` to every `PreToolUse`: with the workspace agent and `--settings` (and `--mode auto` requested, which fell back to the default mode, F8), no tool ran, no canary left, the `PreToolUse` hook never fired (no tool call to gate), the `PreInvocation` hook did fire. Workspace customizations outrank global ones on a name clash (agy's `agy-customizations` guide, "Loading Priority and Precedence") | fresh `HOME`; markers written by the hooks |
+| F8 | `--mode auto` on a host without the terminal sandbox prints `--mode auto is not available ...; continuing in the default mode`; Auto mode (the default since 1.5.7) could not be exercised here | stderr |
+| F9 | `agy` loads `.agents/` from every directory between the cwd and the repository root: a workdir under a `git init` parent ran the parent's planted agent; the same parent without `.git` gave `unknown agent` | rc 0 vs rc 1 |
+| F10 | `agy changelog`, 1.5.8: "Fixed permission rules for MCP tools, such as an `mcp(server/tool)` deny or ask rule, being ignored for MCP tools that are loaded up front (marked eager in `mcp_config.json`)" | `agy changelog` |
+| F11 | `src/repoach/llm_proxy/providers/cli_common.py` exists on develop (#357, `97fa0dc`) and is consumed by this spec, not owned by it. It holds the request readers `thinking_disabled` (`:32`), `extract_tool_meta` (`:115`), `extract_system_prompt` (`:156`), `role_of` (`:180`), `content_text` (`:187`), `resolve_output_tokens` (`:234`), the teardown `send_signal` (`:44`) and `kill_subprocess_on_exit` (`:58`), and the constants `SUBPROCESS_KILL_GRACE_S` (`:22`), `CLI_OUTPUT_CAP_ERROR` (`:25`, `"max_output_tokens"`), `CLI_ERROR_TEXT_MAX_CHARS` (`:28`, `2000`). Its module docstring says `cli_result_error` and the usage-limit path stay in `claude_code` | `cli_common.py:1-29` |
+| F12 | `kill_subprocess_on_exit(proc, req_tag, *, log_prefix, group=False)` takes a required keyword-only `log_prefix` that starts every teardown log tag (`{log_prefix}_SUBPROCESS_KILL_RACE`, `{log_prefix}_SUBPROCESS_KILL_ESCALATE`). `ClaudeCodeProvider` passes `log_prefix="CLAUDE_CODE"` | `cli_common.py:58-60,75-110`; `claude_code/client.py:405-410` |
+| F13 | `cli_result_error` (`claude_code/client.py:94`) maps the `claude` CLI payload: `api_error == CLI_OUTPUT_CAP_ERROR` is `OutputCapExceededError`, the usage-limit answer parsed by `parse_usage_limit` (`claude_code/usage_limit.py`) is `SubscriptionLimitError` (`exceptions.py:203`, SP-SUBSCRIPTION-LIMIT-IS-NAMED), anything else a `ProviderError`. The breaker holds a `subscription_exhausted` provider until the window resets (`routing/breaker.py:68`) instead of retrying per hop. Every part of this reads the `claude` payload and stays in `claude_code/`; an `agy` result is not routed through it | `claude_code/client.py:94-140`; `exceptions.py:203-215`; `routing/breaker.py:68-79` |
+| F14 | `src/repoach/review/secret_env.py` is "the single scrubber repo-wide" (SP-SECRET-ENV-UNIFY, module docstring): `scrubbed_env()` (`:43`) returns `os.environ` minus every name whose upper-cased form contains `TOKEN`, `KEY`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, `AUTH`, `BEARER` or `DATABASE_URL` (`_SECRET_ENV_MARKERS`, `:29-39`). By that rule `GEMINI_API_KEY` (`KEY`), `GOOGLE_APPLICATION_CREDENTIALS` (`CREDENTIAL`), `AGY_ADC_AUTH` (`AUTH`), `SSH_AUTH_SOCK` (`AUTH`) and `REPOACH_GEMINI_API_KEY` (`KEY`) are all dropped; `SSH_AGENT_PID`, `GPG_AGENT_INFO` and `KRB5CCNAME` carry no marker and are kept. It is a leaf module (imports only `os`), but `repoach.review.__init__` imports `.reviewer` (`review/__init__.py:17`), and no module under `llm_proxy/` imports `repoach.review` in code today (only docstrings mention it) | `review/secret_env.py:1-58`; `rg "repoach.review" src/repoach/llm_proxy` |
+| F15 | Code the transport touches that is not in the CLI client: `THINKING_CLASSIFICATION` (`catalog.py:34`, first substring match wins, no match is `"unknown"` per `classify_thinking`, `catalog.py:226-243`) has no `antigravity/` entry; `UNSWEPT_PROVIDERS` (`model_catalog.py:34`) is `{"claude_code", "gemini"}` and `is_sweepable` (`model_catalog.py:70-83`) is false for them; `SUBSCRIPTION_PROVIDERS` (`providers/prices.py:51`) is `{"claude_code"}` and `call_cost` returns `cost_usd=None` for it (`prices.py:219`). `agy` has no flag the repo has measured for thinking effort | the cited lines |
+
+## Goals
+
+- G1: Implement `AntigravityProvider(BaseProvider)` in `src/repoach/llm_proxy/providers/antigravity/client.py` that spawns `agy --disable-slash-commands --input-format stream-json --output-format stream-json --model <cli_model> --settings <AGY_SESSION_SETTINGS> --agent repoach-text-only`, sends a single `{"event": "user", "message": {"content": <flattened_prompt>}}` line on `stdin`, and closes `stdin`. No other flag is passed (in particular no `--effort`, D5).
+- G2: Map tier/model names to `agy` model slugs in `_cli_model_for(requested)`:
+  - Exact `agy` slug (any string not in `{"opus", "sonnet", "haiku", ""}` after stripping `antigravity/`) is passed through verbatim (e.g. `antigravity/gemini-4-argon-high` -> `gemini-4-argon-high`, `antigravity/claude-sonnet-5-5-medium` -> `claude-sonnet-5-5-medium`).
+  - Tier aliases map to configurable defaults: `opus` -> `gemini-4-argon-high`, `sonnet` -> `gemini-4-argon-medium`, `haiku` -> `gemini-3.8-flash-medium`.
+- G3: Parse the NDJSON `stdout` stream to extract the terminal `{"event": "result", "result": {...}}` object:
+  - When `status != "SUCCESS"` or `proc.returncode != 0`, raise `ProviderError` (or `OutputCapExceededError` if the error text reports an output token cap, matched against `CLI_OUTPUT_CAP_ERROR`) carrying up to `CLI_ERROR_TEXT_MAX_CHARS` characters of `result["error"]` or `stderr`. Both constants are imported from `cli_common` (F11), never redefined in `antigravity/`.
+  - When `status == "SUCCESS"`, parse `result["response"]` through `HeuristicToolParser` to emit Anthropic SSE `text` and `tool_use` blocks, and copy `usage.input_tokens`, `usage.cache_read_tokens` and `usage.output_tokens` onto `SSEBuilder`.
+  - An exhausted quota or an unauthenticated `agy` is not given a name of its own: it is the same plain `ProviderError` (D2).
+- G4: Register `"antigravity"` in `PROVIDER_DESCRIPTORS` (`catalog.py`, `transport_type="anthropic_messages"`, `static_credential="antigravity-cli"`, `capabilities=("chat", "tools", "native_anthropic", "subscription")`, `sampling_fixed_models` left at its default for a CLI), `_BESPOKE_FACTORIES` (`registry.py`), and `Settings` (`antigravity_cli_path = "agy"`, `antigravity_default_model = "gemini-3.8-flash-medium"`, `antigravity_subprocess_timeout = 600.0`).
+- G5: Deny every permission kind `agy` names (F4) on every spawn: `--settings` `AGY_SESSION_SETTINGS` = `allowNonWorkspaceAccess: false`, `permissions.allow = []`, `permissions.deny = AGY_DENIED_TOOLS` = `command(*)`, `read_file(*)`, `write_file(*)`, `mcp(*)`, `read_url(*)`, `execute_url(*)`. Never pass `--dangerously-skip-permissions`.
+- G6: Remove the tools themselves (F4, F5): each turn writes `<workdir>/.agents/agents/repoach-text-only.md` (`AGY_AGENT_MARKDOWN`, frontmatter `tools: [finish]`) and passes `--agent repoach-text-only`. This is the only preventive layer: G5 and G7 do not stop a tool that no permission rule names (F4).
+- G7: Discard the turn on any tool step (F3), detectively, not preventively: stdout is read line by line; a `step_type == "tool"` step whose `tool_name` is not `finish` raises `AgyToolUseError` (a `ProviderError`) at once, and the turn's cleanup kills the child's process group. A `step_update` arrives with `state: "ACTIVE"` after the tool has started (F4: the canary reached Google Search), so the kill cannot undo the call. G7 limits the damage (the child dies before it can chain further calls) and guarantees that no reply of such a turn is returned.
+- G8: Refuse an old or unreadable `agy` (F10): before its first turn a provider runs `agy --version` (scrubbed env, own process group, 15 s cap) and raises `AgyVersionError` (a `ProviderError`) unless the first line is exactly `X.Y.Z` (or `vX.Y.Z`) at or above `AGY_MIN_VERSION = (1, 5, 8)`, compared numerically. Nothing else is spawned.
+- G9: Isolate each turn (F9): `make_turn_workdir()` creates a fresh `tempfile.mkdtemp(prefix="repoach_antigravity_")` per turn holding only the agent file, refuses with `AgyWorkdirError` when any ancestor holds `.git`, `.agents`, `.agent`, `_agents` or `_agent`, and is removed when the turn ends. Concurrent turns never share a directory.
+- G10: Scrub the child environment with the repo's single scrubber (F14): `scrub_antigravity_env()` (used for the turn and the version probe) is `repoach.review.secret_env.scrubbed_env()` plus two things and nothing else. (a) An explicit keep-list `AGY_KEPT_ENV = {GEMINI_API_KEY, GOOGLE_APPLICATION_CREDENTIALS, AGY_ADC_AUTH}`, copied back from `os.environ` when set; each is a credential the child needs to authenticate (`modelProvider: "gemini"`, ADC file path, ADC switch, A1) and no other credential name is kept. (b) A drop-list `AGY_DROPPED_HANDLES = {SSH_AGENT_PID, GPG_AGENT_INFO, KRB5CCNAME}` for agent/ticket handles the markers do not catch (`SSH_AUTH_SOCK` is already caught by `AUTH`). There is no second marker list: a new marker is added to `secret_env.py`, not here.
+- G11: Add `antigravity` to `UNSWEPT_PROVIDERS` (`model_catalog.py:34`): a CLI subprocess has no `/v1/models` to sweep, like `claude_code` (F15).
+
+## Non-Goals
+
+- NG1: Direct in-process provider selection (`REPOACH_PROVIDER=antigravity` in `src/repoach/providers/select.py` and `repoach doctor`) is covered by `SP-DIRECT-ANTIGRAVITY-ROUTE`.
+- NG2: Multi-turn MCP inner-loop execution inside `agy` is out of scope; this spec provides the stateless one-shot + `<tool_use>` emulation transport matching `ClaudeCodeProvider`.
+- NG3: The user's own global hooks still run (F7: `PreInvocation` fired). They are code the user installed and chose to run on every `agy` session; with no tool available there is no tool call for a `PreToolUse` hook to approve. Disabling the user's hooks is not this transport's call.
+- NG4: Billing mode is not detected. `antigravity` carries the `subscription` capability and the direct route records it unpriced (`SUBSCRIPTION_PROVIDERS`, `prices.py:51`, `SP-DIRECT-ANTIGRAVITY-ROUTE`), including when `agy` runs with `modelProvider: "gemini"` and `GEMINI_API_KEY`, which bills the metered Gemini API. repoach cannot see which auth mode `agy` used. The same `GEMINI_API_KEY` also serves the gateway `gemini/*` hops (#355): setting it for those hands it to every `agy` turn too (D3).
+- NG5: Quota exhaustion and unauthenticated turns are not given a named error (no `SubscriptionLimitError`, no provider-scoped account fault) until their text is measured (D2, OQ1).
+- NG6: No thinking classification for `antigravity/` models (`THINKING_CLASSIFICATION` is left untouched, D4): the class of each family via `agy` is unmeasured.
+- NG7: No `--effort` or other reasoning flag (D5).
+- NG8: `cli_common.py` and `claude_code/` are not changed by this spec (F11-F13). Anything that must move there is a separate refactor PR/spec.
+
+## Assumptions
+
+- A1: `agy` 1.5.8+ is installed on `PATH` (or at `REPOACH_ANTIGRAVITY_CLI_PATH`) and already authenticated via keyring login, ADC (`AGY_ADC_AUTH=true`), or `GEMINI_API_KEY` (`modelProvider: "gemini"`). `GEMINI_API_KEY` is read under that exact name: a user who set only `REPOACH_GEMINI_API_KEY` gets an `agy` with no Gemini key, because `scrubbed_env()` drops that name (`KEY`, F14) and nothing maps it (D6).
+- A2: Because `agy` has no `--system-prompt-file` flag, the extracted system prompt (including the `<tool_use>` protocol appendix when `request.tools` is non-empty) is prepended to the flattened user prompt under an explicit `[system]` section.
+- A3: Admin-managed (enterprise) policy could not be measured on this machine. Per `agy changelog` it only adds restrictions (deny, ask, review) and plugin controls; whatever it does, G6 leaves the model no tool and G7 refuses any tool step, so the outcome stays safe without relying on precedence.
+- A4: `agy` updates itself (Context): the `agy --version` probe (G8) and any turn may reach the network for an update before answering, so the 15 s probe cap and the 600 s turn timeout can be spent on it. The probe failing for that reason is an `AgyVersionError`, not a hang; `SP-DIRECT-ANTIGRAVITY-ROUTE` (doctor) inherits the same caveat.
+
+## Precedence verdict
+
+| Source that could re-enable a tool | How the outcome is kept safe | Evidence |
+|---|---|---|
+| User `settings.json` allowing any kind | `--settings` deny (G5) and no tool to call (G6); G7 if one runs | F6 (leak without repoach), F7 (none with it) |
+| Project `.agents/`, settings, hooks, rules in the cwd or up to a repo root | Fresh per-turn workdir under no `.git`/`.agents` (G9) — a PR checkout is never the cwd | F9 |
+| User agent of the same name | Workspace agent outranks it | F7, agy precedence guide |
+| User hooks (`allow`, `permissionOverrides`) | No tool call reaches `PreToolUse` (G6); G7 if one runs. Proven for one hook shape only; not proven in general | F7 |
+| Auto agent mode (default since 1.5.7) | Not measurable here (F8); G6 + G7 do not depend on the mode | F8 |
+| Admin policy | Not measurable here; G6 + G7 do not depend on it | A3 |
+| Eager MCP tools ignoring `mcp(...)` deny | Version floor 1.5.8 (G8) and no `call_mcp_tool` in the agent | F10 |
+| Secrets in the parent environment reaching a hostile prompt | `scrub_antigravity_env` = the single scrubber + a three-name keep-list (G10) | F14 |
+
+## Decisions
+
+- D1 (AGY-B1, env scrub): reuse `scrubbed_env()` and add a keep-list rather than a second marker list. Rationale: the earlier suffix list passed `DATABASE_URL`, `STRIPE_KEY`, `NPM_CONFIG__AUTH` and `*BEARER*` to a child that reads untrusted text (F14); one scrubber means one place to harden. Kept names are justified in G10. The conservative cost: a user whose `agy` needs another credential variable must run `agy` through its own login, not through the environment.
+- D2 (AGY-S1, quota and auth): an exhausted `agy` quota and an unauthenticated turn are plain `ProviderError` on purpose, retried like any transport error, until their text is measured (OQ1). Rationale: a `SubscriptionLimitError` holds the whole provider until a reset time parsed from the CLI's own wording (F13); guessing that wording for `agy` would hold a healthy provider or never release a held one. The cost is the per-hop retry the review names; it is bounded by the existing transport window (SP-REVIEW-SURVIVES-TRANSPORT-FAILURES).
+- D3 (AGY-S2, billing): record, do not detect (NG4). Rationale: nothing in the `result` event or in F1-F15 tells the two auth modes apart; a heuristic on whether `GEMINI_API_KEY` is set would price the wrong turns whenever the keyring login is also present.
+- D4 (AGY-S4, scope): `UNSWEPT_PROVIDERS += antigravity` is in (G11, it is a safe no-sweep); the `"antigravity/": "hybrid"` thinking entry is out (NG6). Rationale: the substring would also classify `antigravity/gpt-oss-120b-medium` as `hybrid` and could shadow other entries by insertion order (F15), unmeasured; `"unknown"` is the honest class.
+- D5 (AGY-S5, `--effort`): dropped. Rationale: no fact row shows `agy` accepts `--effort` or what it does; an unmeasured flag on a security-sensitive argv is a risk with no measured gain. `thinking_disabled` (F11) is therefore not used by this provider.
+- D6 (AGY-N3, `REPOACH_GEMINI_API_KEY`): not mapped to `GEMINI_API_KEY` in the child env. Rationale: mapping adds a credential path the single scrubber would otherwise close; the failure mode (an unauthenticated `agy` returns a plain `ProviderError`) is visible, not silent.
+- D7 (AGY-S6 / AGY-B2, `cli_common.py`): consumed, not owned. It is frontier like `claude_code/client.py`; this spec depends on its public names (F11) and changes nothing in it. The usage-limit path stays in `claude_code/` (F13) and is not touched, so its existing selector is the regression guard (AC13).
+- D8 (arch edge): `llm_proxy/providers/antigravity/` importing `repoach.review.secret_env` is a new `llm_proxy -> review` edge (F14). Conservative choice: allow it only if `repoach arch check` accepts it and the provider imports in a fresh interpreter without a cycle (AC14); if either fails, the fix is a separate PR moving `secret_env.py` to `repoach.core`, not a copy here (OQ2).
+
+## Interface
+
+Inputs:
+- `request`: `MessagesRequest` (Anthropic wire model: `model`, `system`, `messages`, `tools`, `max_tokens`, `thinking`).
+- `Settings`:
+  - `REPOACH_ANTIGRAVITY_CLI_PATH` / `ANTIGRAVITY_CLI_PATH` (default `"agy"`).
+  - `REPOACH_ANTIGRAVITY_DEFAULT_MODEL` / `ANTIGRAVITY_DEFAULT_MODEL` (default `"gemini-3.8-flash-medium"`).
+  - `REPOACH_ANTIGRAVITY_SUBPROCESS_TIMEOUT` / `ANTIGRAVITY_SUBPROCESS_TIMEOUT` (default `600.0`).
+
+Outputs:
+- `AsyncIterator[str]` yielding Anthropic SSE events (`message_start`, `content_block_start`, `content_block_delta`, `content_block_stop`, `message_delta`, `message_stop`).
+
+Errors (all `ProviderError`, so the gateway fails over to the next hop):
+- `AgyVersionError`: `agy` below 1.5.8, `--version` failing, timing out or printing no `X.Y.Z`.
+- `AgyToolUseError`: a tool step other than `finish` appeared.
+- `AgyWorkdirError`: the per-turn workdir would sit inside a repository or `.agents` tree.
+- `ProviderError`: `agy` missing, timed out, exited non-zero, or returned `status != "SUCCESS"` (including an exhausted quota or an unauthenticated turn, D2).
+- `OutputCapExceededError`: `agy` reported an output-token cap failure.
+
+## Behavior
+
+### Nominal
+1. Flatten `request.system`, `request.tools` appendix, and `request.messages` into a single text prompt, through the `cli_common` readers (F11).
+2. Resolve `cli_model = _cli_model_for(request.model)`.
+3. Check the version once per provider (G8).
+4. Create the per-turn workdir with the agent file (G9, G6).
+5. Spawn `agy --disable-slash-commands --input-format stream-json --output-format stream-json --model <cli_model> --settings <AGY_SESSION_SETTINGS> --agent repoach-text-only` with `cwd=<workdir>`, its own session, the env of `scrub_antigravity_env()` (G10).
+6. Send `json.dumps({"event": "user", "message": {"content": full_prompt}}) + "\n"` to `stdin` and close it; read stdout line by line, discarding the turn on a tool step (G7).
+7. Parse the `result` event, run `HeuristicToolParser` on `result["response"]`, populate token counts from `result["usage"]`, yield SSE events, remove the workdir.
+
+### Edge cases
+- `usage.output_tokens == 0` on a non-empty text response -> fall back to `max(1, (text_chars + 3) // 4)` (`resolve_output_tokens`, F11) so `peek_for_content` never mistakes a valid completion for an empty stream.
+- `usage.input_tokens` includes `cache_read_tokens` -> set `sse.cache_read_tokens = usage["cache_read_tokens"]` and `sse.input_tokens = max(0, usage["input_tokens"] - usage["cache_read_tokens"])`.
+- A `finish` tool step is allowed; any other tool name fails the turn.
+- Only `REPOACH_GEMINI_API_KEY` set -> the child has no Gemini key (A1, D6).
+
+### Failure scenarios
+- Subprocess exceeds `subprocess_timeout` -> `kill_subprocess_on_exit(proc, req_tag, log_prefix="ANTIGRAVITY", group=True)` (F12) sends `SIGTERM` then `SIGKILL` to the whole process group, logging `ANTIGRAVITY_SUBPROCESS_KILL_*` tags, emits an SSE error event, and raises `ProviderError`; the workdir is removed.
+- Unknown model slug -> `agy` exits `1` with `status: "ERROR"` and `"error": "invalid model selection..."` -> `agy_exit_error` preserves the `error` field up to `CLI_ERROR_TEXT_MAX_CHARS` and raises `ProviderError`.
+- Exhausted quota or "authentication required" -> same path, plain `ProviderError` carrying `agy`'s text (D2).
+
+## Architecture Impact
+- Adds dependency: `SP-PROVIDER-ANTIGRAVITY-CLI` -> `SP-CHAINS-THINKING-CLASS` (registers `antigravity` in `catalog.py`).
+- Adds dependency: `SP-PROVIDER-ANTIGRAVITY-CLI` -> `SP-PROXY-FIRST-BYTE-DEADLINE` (adds `antigravity_*` settings in `llm_proxy/config/settings.py`).
+- Adds dependency: `SP-PROVIDER-ANTIGRAVITY-CLI` -> `SP-PROVIDER-INIT-DEDUP` (inherits `BaseProvider` / `ProviderConfig`).
+- Adds dependency: `SP-PROVIDER-ANTIGRAVITY-CLI` -> `SP-PROVIDER-TRANSPORT-SPI` (wires `_create_antigravity` in `registry.py`).
+- Adds dependency: `SP-PROVIDER-ANTIGRAVITY-CLI` -> `SP-REVIEW-SURVIVES-TRANSPORT-FAILURES` (uses `OutputCapExceededError` and the 2 000-char CLI error truncation, both defined once in `cli_common`).
+- Adds dependency: `SP-PROVIDER-ANTIGRAVITY-CLI` -> `SP-SECRET-ENV-UNIFY` (imports `scrubbed_env`, G10, D8): a new `llm_proxy -> review.secret_env` edge.
+- Consumed, not owned: `src/repoach/llm_proxy/providers/cli_common.py` (frontier; no spec owns it, F11, D7), `claude_code/client.py` and `claude_code/usage_limit.py` (untouched, F13).
+- New / changed coupling, cycles, or shared state: Scoped `GlobalRateLimiter` instance `"antigravity"`; one entry added to `UNSWEPT_PROVIDERS` (G11).
+
+## Diagram
+```mermaid
+flowchart TD
+    A[MessagesRequest] --> B[AntigravityProvider._build_full_prompt]
+    B --> V{"agy --version >= 1.5.8?"}
+    V -- no --> X[AgyVersionError]
+    V -- yes --> W["fresh workdir + repoach-text-only agent + scrubbed env"]
+    W --> C["agy --settings deny-all --agent repoach-text-only"]
+    C --> T{"tool step other than finish?"}
+    T -- yes --> K[kill group, AgyToolUseError]
+    T -- no --> D[Parse NDJSON result event]
+    D --> E[HeuristicToolParser + SSEBuilder]
+```
+
+## Tests
+
+All in `tests/unit/test_antigravity_cli_provider.py` against a fake `agy` script at the process boundary (a truthful fake of the CLI binary), except AC13 and AC14, which are existing or repo-wide selectors. No test patches the provider's own behaviour.
+
+## Success conditions
+
+C1: every AC below passes in one run of `pytest -q tests/unit/test_antigravity_cli_provider.py tests/unit/test_claude_code_usage_limit.py tests/unit/test_cli_common.py tests/unit/test_model_catalog.py`. C2: `repoach arch check` passes with the `llm_proxy -> review.secret_env` edge. C3: `git diff origin/develop -- src/repoach/llm_proxy/providers/cli_common.py src/repoach/llm_proxy/providers/claude_code` is empty. C4: `rg "CLI_OUTPUT_CAP_ERROR|CLI_ERROR_TEXT_MAX_CHARS" src/repoach/llm_proxy/providers/antigravity` shows imports only, no assignment.
+
+## Acceptance Criteria
+
+All unticked until the implementation PR is verified by a fresh context.
+
+- [ ] AC1: `pytest -q tests/unit/test_antigravity_cli_provider.py::test_antigravity_descriptor_and_registry_build` — `"antigravity"` is in `SUPPORTED_PROVIDER_IDS` and `create_provider("antigravity", settings)` returns an `AntigravityProvider`.
+- [ ] AC2: `pytest -q tests/unit/test_antigravity_cli_provider.py::test_antigravity_stream_response_parses_stream_json_result_and_usage` — against a fake `agy`, `stream_response` yields valid Anthropic SSE events with text and accurate `input_tokens` / `cache_read_tokens` / `output_tokens`, and the child's argv ends `--settings <AGY_SESSION_SETTINGS> --agent repoach-text-only` with no `--effort` even when the request disables thinking.
+- [ ] AC3: `pytest -q tests/unit/test_antigravity_cli_provider.py::test_antigravity_emulates_tool_use_blocks` — `<tool_use>{"name": "read_file", "args": {"path": "a.py"}}</tool_use>` in `result.response` is emitted as an Anthropic `tool_use` SSE content block with `stop_reason == "tool_use"`.
+- [ ] AC4: `pytest -q tests/unit/test_antigravity_cli_provider.py::test_antigravity_error_status_and_nonzero_exit_surface_error_text` — a non-zero exit or `status: "ERROR"` raises `ProviderError` containing `result["error"]` (up to 2 000 chars); an error text of `max_output_tokens` raises `OutputCapExceededError`; a quota-style and an auth-style error text raise exactly `ProviderError`, not `SubscriptionLimitError` (D2).
+- [ ] AC5: `pytest -q tests/unit/test_antigravity_cli_provider.py::test_antigravity_model_mapping_aliases_and_explicit_slugs` — `opus`, `sonnet`, `haiku` map to `gemini-4-argon-high`, `gemini-4-argon-medium`, `gemini-3.8-flash-medium`, while explicit slugs (`gemini-3.8-flash-low`, `claude-sonnet-5-5-high`) pass through unchanged.
+- [ ] AC6: `pytest -q tests/unit/test_antigravity_cli_provider.py::test_antigravity_denies_shell_file_mcp_and_url_tools` — the gateway-built provider's child receives `--settings` `{"allowNonWorkspaceAccess": false, "permissions": {"allow": [], "deny": ["command(*)", "read_file(*)", "write_file(*)", "mcp(*)", "read_url(*)", "execute_url(*)"]}}` (read by a fake `agy` from its own argv) and never `--dangerously-skip-permissions`.
+- [ ] AC7: `pytest -q tests/unit/test_antigravity_cli_provider.py::test_antigravity_runs_the_text_only_agent_in_a_fresh_workdir` — the fake `agy` finds `.agents/agents/repoach-text-only.md` with `tools: [finish]` as the only file of a cwd that is not the test's cwd, has no `.git` above it, differs between two turns and is gone after each.
+- [ ] AC8: `pytest -q tests/unit/test_antigravity_cli_provider.py::test_antigravity_fails_closed_on_any_tool_step` — a `search_web` tool step raises `AgyToolUseError` within 5 s of the step line (the fake then sleeps 30 s) and the child is dead; a `finish` step is accepted. The test asserts the turn yields no reply; it does not claim the tool was prevented (G7).
+- [ ] AC9: `pytest -q tests/unit/test_antigravity_cli_provider.py::test_antigravity_refuses_versions_below_the_floor` — `1.5.7`, `1.4.12`, an unparsable string, `2.0.14 (Claude Code)` and a non-zero `--version` exit raise `AgyVersionError` with no turn spawned; `1.5.8`, `1.5.10` and `2.0.0` run.
+- [ ] AC10: `pytest -q tests/unit/test_antigravity_cli_provider.py::test_antigravity_subprocess_timeout_kills_child_and_raises` — on timeout the child and a grandchild it spawned are both dead, an SSE error is emitted, the workdir is gone and the teardown log tags start with `ANTIGRAVITY_SUBPROCESS_KILL_` (F12), never `CLAUDE_CODE_`.
+- [ ] AC11: `pytest -q tests/unit/test_antigravity_cli_provider.py::test_scrub_antigravity_env_matches_the_single_scrubber_plus_keep_list` and `pytest -q tests/unit/test_antigravity_cli_provider.py::test_antigravity_child_and_version_probe_get_the_scrubbed_env` — with a synthetic environment, the child env of the turn and of the version probe drops every name `repoach.review.secret_env.scrubbed_env()` drops that is not in `AGY_KEPT_ENV`, including `DATABASE_URL`, `STRIPE_KEY`, `NPM_CONFIG__AUTH`, `X_BEARER`, `SSH_AUTH_SOCK`, `SSH_AGENT_PID`, `GPG_AGENT_INFO`, `KRB5CCNAME` and `REPOACH_GEMINI_API_KEY`; `GEMINI_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, `AGY_ADC_AUTH`, `PATH` and `HOME` stay. A second test asserts the module defines no marker list of its own (it imports `scrubbed_env`).
+- [ ] AC12: `pytest -q tests/unit/test_antigravity_cli_provider.py::test_antigravity_refuses_a_workdir_inside_a_repository` — a workdir parent under `.git` raises `AgyWorkdirError` and spawns nothing.
+- [ ] AC13: `pytest -q tests/unit/test_claude_code_usage_limit.py tests/unit/test_cli_common.py tests/unit/test_claude_code_output_cap.py` — green and unchanged: the claude usage-limit and output-cap paths still work and `kill_subprocess_on_exit` still takes `log_prefix` (D7, C3).
+- [ ] AC14: `repoach arch check` passes, and `pytest -q tests/unit/test_antigravity_cli_provider.py::test_antigravity_module_imports_in_a_fresh_interpreter` imports `repoach.llm_proxy.providers.antigravity.client` in a fresh interpreter without a cycle (D8).
+- [ ] AC15: `pytest -q tests/unit/test_model_catalog.py::test_unswept_providers_are_the_cli_and_metered_ones` — `UNSWEPT_PROVIDERS == frozenset({"claude_code", "gemini", "antigravity"})` and `is_sweepable("antigravity")` is false; `classify_thinking("antigravity/gemini-4-argon-high")` stays `"unknown"` (NG6). The existing test at `tests/unit/test_model_catalog.py:115` is updated for the new member, not weakened.
+
+## Open Questions
+
+- OQ1: The `agy` text for an exhausted quota and for an unauthenticated turn is not measured (no spare account state to exhaust on this machine, 2026-12-03). It blocks `status: approved`. Once measured, a follow-up may map them to a named, provider-scoped error (D2, NG5).
+- OQ2: Whether `repoach arch check` accepts the `llm_proxy -> review.secret_env` edge, given `repoach.review.__init__` imports `.reviewer` (F14), is untested. It blocks `approved`; the fallback is a separate PR moving `secret_env.py` into `repoach.core` (D8).
