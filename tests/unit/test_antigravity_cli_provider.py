@@ -1119,14 +1119,21 @@ async def test_antigravity_refuses_a_workdir_parent_that_is_not_private(
     assert list(loose.iterdir()) == []
 
 
+@pytest.mark.parametrize(("planted_on_call", "probes_spawned"), [(1, 0), (2, 1)])
 async def test_antigravity_rechecks_markers_just_before_spawn(
-    fake_agy: FakeAgy, temp_root_outside_any_repository: Path, monkeypatch: pytest.MonkeyPatch
+    fake_agy: FakeAgy,
+    temp_root_outside_any_repository: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    planted_on_call: int,
+    probes_spawned: int,
 ) -> None:
-    """AC12 (D10): a ``.git`` planted after the workdir is set up and before the spawn is refused.
+    """AC12 (D10), AC18: a ``.git`` planted after a workdir is set up and before a spawn is refused.
 
-    The wrapper stands in for another process racing the provider: it lets
-    the real :func:`make_turn_workdir` run, then plants the marker. The
-    check under test, ``check_turn_workdir`` before the spawn, is not touched.
+    The first workdir is the version probe's, the second the turn's; each
+    is re-checked before its own spawn. The wrapper stands in for another
+    process racing the provider: it lets the real :func:`make_turn_workdir`
+    run, then plants the marker on the chosen call. The check under test,
+    ``check_turn_workdir`` before the spawn, is not touched.
     """
     real_make_turn_workdir = client.make_turn_workdir
     created: list[Path] = []
@@ -1134,7 +1141,8 @@ async def test_antigravity_rechecks_markers_just_before_spawn(
     def make_then_plant(parent: Path | None = None, *, log_prefix: str) -> Path:
         workdir = real_make_turn_workdir(parent, log_prefix=log_prefix)
         created.append(workdir)
-        (temp_root_outside_any_repository / ".git").mkdir()
+        if len(created) == planted_on_call:
+            (temp_root_outside_any_repository / ".git").mkdir()
         return workdir
 
     monkeypatch.setattr(client, "make_turn_workdir", make_then_plant)
@@ -1143,8 +1151,64 @@ async def test_antigravity_rechecks_markers_just_before_spawn(
     assert ".git would let agy load" in str(exc)
     assert _text_deltas(emitted) == [str(exc)]
     assert fake_agy.turns() == []
-    assert len(created) == 1
-    assert not created[0].exists()
+    assert len(_version_probes(fake_agy)) == probes_spawned
+    assert len(created) == planted_on_call
+    assert not any(workdir.exists() for workdir in created)
+
+
+async def test_antigravity_version_probe_runs_in_a_private_workdir(
+    fake_agy: FakeAgy,
+    temp_root_outside_any_repository: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC18: ``agy --version`` runs in a fresh private workdir, never in the process cwd.
+
+    The process cwd is a checkout-like directory holding ``.git`` and
+    ``.agents``; the probe's cwd is a fresh directory under the same private
+    parent as turns, distinct from the turn's, and removed afterwards.
+    """
+    checkout = tmp_path / "checkout"
+    (checkout / ".git").mkdir(parents=True)
+    (checkout / ".agents").mkdir()
+    monkeypatch.chdir(checkout)
+    private_parent = (temp_root_outside_any_repository / "repoach" / "antigravity").resolve()
+    assert _text_deltas(await collect_stream(_provider(fake_agy), make_request())) == ["PONG"]
+    (probe,) = _version_probes(fake_agy)
+    (turn,) = fake_agy.turns()
+    probe_cwd = Path(probe["cwd"])
+    assert probe_cwd.parent == private_parent
+    assert not probe_cwd.is_relative_to(checkout.resolve())
+    assert probe_cwd != Path(turn["cwd"])
+    assert not probe_cwd.exists()
+    assert list(private_parent.iterdir()) == []
+
+
+async def test_antigravity_probe_workdir_failure_matches_a_turn_failure(
+    fake_agy: FakeAgy, temp_root_outside_any_repository: Path
+) -> None:
+    """AC18: a probe whose workdir cannot be made private fails like a turn, spawning nothing."""
+    loose = temp_root_outside_any_repository / "loose"
+    loose.mkdir()
+    loose.chmod(0o755)
+    emitted, probe_exc = await _collect_until_error(
+        _provider(fake_agy, workdir_parent=loose), make_request()
+    )
+    assert fake_agy.calls() == []
+    assert _text_deltas(emitted) == [str(probe_exc)]
+
+    private = temp_root_outside_any_repository / "private"
+    private.mkdir(mode=0o700)
+    private.chmod(0o700)
+    provider = _provider(fake_agy, workdir_parent=private)
+    assert _text_deltas(await collect_stream(provider, make_request())) == ["PONG"]
+    private.chmod(0o755)
+    _, turn_exc = await _collect_until_error(provider, make_request())
+    assert len(fake_agy.turns()) == 1
+
+    assert type(probe_exc) is type(turn_exc) is AgyWorkdirError
+    assert "mode 0755, not 0700" in str(probe_exc)
+    assert "mode 0755, not 0700" in str(turn_exc)
 
 
 def test_antigravity_modules_import_no_private_name_from_another_module() -> None:

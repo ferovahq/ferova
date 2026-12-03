@@ -589,7 +589,28 @@ class AntigravityProvider(BaseProvider):
             self._version_checked = True
 
     async def _probe_version(self, req_tag: str) -> str:
-        """Return the stdout of ``agy --version`` (scrubbed env, own process group, capped)."""
+        """Return the stdout of ``agy --version``, run in its own private workdir like a turn.
+
+        The probe never runs in the proxy's cwd: a checkout's ``.agents``
+        or ``.git`` customizations (a PreInvocation hook among them) would
+        load next to an environment that may hold ``GEMINI_API_KEY`` (G9).
+        It gets a fresh workdir from :func:`make_turn_workdir` under the
+        same parent as turns, re-checked by :func:`check_turn_workdir`, and
+        removed afterwards.
+
+        Raises:
+            AgyWorkdirError: The workdir cannot be made private, as for a turn.
+            AgyVersionError: The probe could not start, timed out or failed.
+        """
+        workdir = make_turn_workdir(self._workdir_parent, log_prefix=AGY_LOG_PREFIX)
+        try:
+            check_turn_workdir(workdir)
+            return await self._run_version_probe(workdir, req_tag)
+        finally:
+            remove_workdir(workdir, req_tag, AGY_LOG_PREFIX)
+
+    async def _run_version_probe(self, workdir: Path, req_tag: str) -> str:
+        """Run ``agy --version`` in ``workdir`` (scrubbed env, own process group, capped)."""
         try:
             proc = await asyncio.create_subprocess_exec(
                 self._cli_path,
@@ -597,6 +618,7 @@ class AntigravityProvider(BaseProvider):
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                cwd=str(workdir),
                 start_new_session=True,
                 env=scrub_antigravity_env(),
             )
