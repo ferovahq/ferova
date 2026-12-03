@@ -81,6 +81,10 @@ if config["grandchild"]:
     grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     record["grandchild"] = grandchild.pid
 append(record)
+if config["echo"]:
+    content = json.loads(record["stdin"])["message"]["content"]
+    result = {"status": "SUCCESS", "response": content, "usage": {}}
+    print(json.dumps({"event": "result", "result": result}, ensure_ascii=False), flush=True)
 for line in config["lines"]:
     print(line if isinstance(line, str) else json.dumps(line), flush=True)
 sys.stderr.write(config["stderr"])
@@ -152,12 +156,16 @@ class FakeAgy:
         grandchild: bool = False,
         version_sleep_s: float = 0.0,
         close_stdin: bool = False,
+        echo: bool = False,
     ) -> None:
         """Set what the next invocations print and do.
 
         A string in ``lines`` is printed verbatim; any other value as JSON.
+        With ``echo``, a ``SUCCESS`` result whose ``response`` is the prompt
+        read from stdin is printed first, as UTF-8 JSON.
         """
         config = {
+            "echo": echo,
             "stderr": stderr,
             "version": version,
             "version_exit": version_exit,
@@ -762,6 +770,45 @@ async def test_antigravity_child_closing_stdin_early_is_handled(fake_agy: FakeAg
     assert any(m.startswith("ANTIGRAVITY_STDIN_CLOSED") for m in messages)
     (turn,) = fake_agy.turns()
     assert turn["stdin"] is None
+
+
+_NON_ASCII_PROMPT = "Résumé for Tsitsipas, S. — 東京の天気は？ 你好，世界 🎾🚀 ünïcödé"
+
+
+async def test_antigravity_non_ascii_prompt_round_trips_through_stdin(fake_agy: FakeAgy) -> None:
+    """Accents, CJK and emoji reach the child intact and come back intact in the reply.
+
+    The fake reads the prompt from its stdin and answers with it, so the
+    UTF-8 stdin write, the child's decode and the stdout read all apply.
+    """
+    fake_agy.configure(echo=True, lines=[])
+    chunks = await _collect(
+        _provider(fake_agy), _request(messages=[{"role": "user", "content": _NON_ASCII_PROMPT}])
+    )
+    (turn,) = fake_agy.turns()
+    sent = json.loads(turn["stdin"])["message"]["content"]
+    assert _delimited_messages(sent)[1] == [("user", _NON_ASCII_PROMPT)]
+    assert _text_deltas(chunks) == [sent]
+
+
+async def test_antigravity_cancelled_turn_kills_child_and_removes_workdir(
+    fake_agy: FakeAgy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A caller cancelling mid-turn kills the child's process group and removes the workdir."""
+    monkeypatch.setattr(cli_common, "SUBPROCESS_KILL_GRACE_S", 0.5)
+    fake_agy.configure(lines=[], sleep_after_s=30.0, grandchild=True)
+    task = asyncio.ensure_future(_collect(_provider(fake_agy), _request()))
+    deadline = time.monotonic() + 10.0
+    while not fake_agy.turns() and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+    (turn,) = fake_agy.turns()
+    assert Path(turn["cwd"]).exists()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert _wait_dead(turn["pid"])
+    assert _wait_dead(turn["grandchild"])
+    assert not Path(turn["cwd"]).exists()
 
 
 async def test_antigravity_subprocess_timeout_kills_child_and_raises(
