@@ -57,6 +57,8 @@ def test_antigravity_descriptor_and_registry_build(monkeypatch: pytest.MonkeyPat
     provider = create_provider("antigravity", Settings(_env_file=None))
     assert isinstance(provider, AntigravityProvider)
     assert provider._cli_model_for("") == "gemini-4-argon-medium"
+    assert provider._cli_path == "/custom/agy"
+    assert provider._subprocess_timeout == 300.0
 
 
 def test_antigravity_default_model_has_one_source() -> None:
