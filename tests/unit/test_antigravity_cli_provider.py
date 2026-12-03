@@ -71,6 +71,8 @@ if sys.argv[1:] == ["--version"]:
     append(record)
     time.sleep(config["version_sleep_s"])
     sys.stdout.write(config["version"] + "\\n")
+    if config["disable_after_version"]:
+        os.chmod(__file__, 0o644)
     sys.exit(config["version_exit"])
 
 cwd = pathlib.Path.cwd()
@@ -164,15 +166,19 @@ class FakeAgy:
         version_sleep_s: float = 0.0,
         close_stdin: bool = False,
         echo: bool = False,
+        disable_after_version: bool = False,
     ) -> None:
         """Set what the next invocations print and do.
 
         A string in ``lines`` is printed verbatim; any other value as JSON.
         With ``echo``, a ``SUCCESS`` result whose ``response`` is the prompt
-        read from stdin is printed first, as UTF-8 JSON.
+        read from stdin is printed first, as UTF-8 JSON. With
+        ``disable_after_version``, the version probe drops the executable's
+        exec bit, so the turn spawn that follows fails.
         """
         config = {
             "echo": echo,
+            "disable_after_version": disable_after_version,
             "stderr": stderr,
             "version": version,
             "version_exit": version_exit,
@@ -874,6 +880,56 @@ async def test_antigravity_non_ascii_prompt_round_trips_through_stdin(fake_agy: 
     assert _text_deltas(chunks) == [sent]
 
 
+@pytest.mark.parametrize(
+    ("system", "messages"),
+    [
+        ("", []),
+        ("  \n", [{"role": "user", "content": "   "}, {"role": "assistant", "content": "\n\t"}]),
+    ],
+    ids=["no-message", "blank-messages"],
+)
+async def test_antigravity_empty_request_yields_empty_placeholder_prompt(
+    fake_agy: FakeAgy, system: str, messages: list[dict[str, str]]
+) -> None:
+    """A request with no non-blank text sends the ``(empty)`` placeholder, with no delimiters."""
+    chunks = await collect_stream(
+        _provider(fake_agy), make_request(system=system, messages=messages)
+    )
+    assert _text_deltas(chunks) == ["PONG"]
+    (turn,) = fake_agy.turns()
+    assert turn["stdin"] == '{"event": "user", "message": {"content": "(empty)"}}\n'
+
+
+_NON_ASCII_NAMES = ("Tsitsipas, S.", "Đoković, N.", "Müller, J.", "Ségolène Laurençon")
+
+
+async def test_antigravity_non_ascii_names_travel_unescaped_on_the_stdin_line(
+    fake_agy: FakeAgy,
+) -> None:
+    """The stdin JSON line carries non-ASCII names as UTF-8, not ``\\u`` escapes.
+
+    One name sits in the system prompt and the others in the user message,
+    so both message kinds of the flattened prompt go through the
+    ``ensure_ascii=False`` line.
+    """
+    system_name, *user_names = _NON_ASCII_NAMES
+    request = make_request(
+        system=f"Reviewer: {system_name}",
+        messages=[{"role": "user", "content": "Players: " + "; ".join(user_names)}],
+    )
+    assert _text_deltas(await collect_stream(_provider(fake_agy), request)) == ["PONG"]
+    (turn,) = fake_agy.turns()
+    raw = turn["stdin"]
+    assert "\\u" not in raw
+    for name in _NON_ASCII_NAMES:
+        assert name in raw
+    _, messages = _delimited_messages(json.loads(raw)["message"]["content"])
+    assert messages == [
+        ("system", f"Reviewer: {system_name}"),
+        ("user", "Players: " + "; ".join(user_names)),
+    ]
+
+
 async def test_antigravity_stdout_line_over_the_limit_fails_the_turn(
     fake_agy: FakeAgy, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -896,6 +952,119 @@ async def test_antigravity_stdout_line_over_the_limit_fails_the_turn(
     (turn,) = fake_agy.turns()
     assert _wait_dead(turn["pid"])
     assert not Path(turn["cwd"]).exists()
+
+
+async def test_antigravity_ignores_step_updates_that_are_not_tool_steps(fake_agy: FakeAgy) -> None:
+    """A ``step_update`` whose body is not an object, or whose step is not a tool, is no tool step."""
+    fake_agy.configure(
+        lines=[
+            "",
+            "   ",
+            {"event": "step_update", "step_update": "planning"},
+            {"event": "step_update", "step_update": {"step_type": "thought", "tool_name": "x"}},
+            _result_event(response="no tool here"),
+        ]
+    )
+    assert _text_deltas(await collect_stream(_provider(fake_agy), make_request())) == [
+        "no tool here"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("response", "block_types", "stop_reason"),
+    [
+        (
+            '<tool_use>{"name": "read_file", "args": {"path": "a.py"}}</tool_use>',
+            ["tool_use"],
+            "tool_use",
+        ),
+        ("", [], "end_turn"),
+    ],
+    ids=["tool-use-only", "empty"],
+)
+async def test_antigravity_reply_without_text_emits_no_text_block(
+    fake_agy: FakeAgy, response: str, block_types: list[str], stop_reason: str
+) -> None:
+    """A reply holding only a ``<tool_use>`` block, or nothing, opens no text block."""
+    fake_agy.configure(lines=[_result_event(response=response)])
+    events = _parse_sse_events(await collect_stream(_provider(fake_agy), make_request()))
+    started = [
+        data["content_block"]["type"] for name, data in events if name == "content_block_start"
+    ]
+    assert started == block_types
+    assert dict(events)["message_delta"]["delta"]["stop_reason"] == stop_reason
+
+
+async def test_antigravity_tools_appendix_skips_nameless_tools_and_bare_schemas(
+    fake_agy: FakeAgy,
+) -> None:
+    """A tool with no name is left out; one with no properties gets no ``args`` line."""
+    tools = [
+        {"name": "", "description": "ghost", "input_schema": {"properties": {"a": {}}}},
+        {"name": "ping", "description": "", "input_schema": {"type": "object"}},
+    ]
+    await collect_stream(_provider(fake_agy), make_request(tools=tools))
+    (turn,) = fake_agy.turns()
+    _, messages = _delimited_messages(json.loads(turn["stdin"])["message"]["content"])
+    system_text = dict(messages)["system"]
+    assert "ghost" not in system_text
+    ping_line = "- **ping**: (no description)"
+    assert ping_line in system_text
+    after_ping = system_text.split(ping_line, 1)[1].splitlines()
+    assert not after_ping[1].lstrip().startswith("args:")
+
+
+async def test_antigravity_turn_spawn_failure_is_a_provider_error(
+    fake_agy: FakeAgy, temp_root_outside_any_repository: Path
+) -> None:
+    """An ``agy`` that cannot be executed at turn time raises ``agy CLI spawn failed``."""
+    fake_agy.configure(disable_after_version=True)
+    emitted, exc = await _collect_until_error(_provider(fake_agy), make_request())
+    assert type(exc) is ProviderError
+    assert str(exc).startswith("agy CLI spawn failed: ")
+    assert _text_deltas(emitted) == [str(exc)]
+    assert fake_agy.turns() == []
+    parent = temp_root_outside_any_repository / "repoach" / "antigravity"
+    assert list(parent.iterdir()) == []
+
+
+async def test_antigravity_version_probe_that_cannot_start_is_a_version_error(
+    fake_agy: FakeAgy,
+) -> None:
+    """An ``agy`` path that is not executable fails the probe with ``AgyVersionError``."""
+    fake_agy.path.chmod(0o644)
+    _, exc = await _collect_until_error(_provider(fake_agy), make_request())
+    assert type(exc) is AgyVersionError
+    assert "could not start" in str(exc)
+    assert fake_agy.calls() == []
+
+
+async def test_antigravity_version_probe_timeout_is_a_version_error(
+    fake_agy: FakeAgy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A probe outrunning its cap raises ``AgyVersionError``; the probe child is killed."""
+    monkeypatch.setattr(cli_common, "SUBPROCESS_KILL_GRACE_S", 0.5)
+    monkeypatch.setattr(client, "AGY_VERSION_PROBE_TIMEOUT_S", 0.5)
+    fake_agy.configure(version_sleep_s=30.0)
+    started = time.monotonic()
+    _, exc = await _collect_until_error(_provider(fake_agy), make_request())
+    assert time.monotonic() - started < 5.0
+    assert type(exc) is AgyVersionError
+    assert "timed out after 0.5s" in str(exc)
+    (probe,) = _version_probes(fake_agy)
+    assert _wait_dead(probe["pid"])
+    assert fake_agy.turns() == []
+
+
+@pytest.mark.parametrize("text", ["", "  \n  "])
+def test_parse_agy_version_of_empty_output_is_none(text: str) -> None:
+    """``agy --version`` printing nothing but whitespace has no version."""
+    assert package.parse_agy_version(text) is None
+
+
+async def test_antigravity_cleanup_holds_nothing(fake_agy: FakeAgy) -> None:
+    """``cleanup`` has nothing to release: each turn already removed its own workdir."""
+    assert await _provider(fake_agy).cleanup() is None
 
 
 async def test_antigravity_cancelled_turn_kills_child_and_removes_workdir(
@@ -1183,6 +1352,81 @@ def test_antigravity_default_parent_refuses_a_foreign_cache_home(
     with pytest.raises(AgyWorkdirError, match="component / is owned by uid"):
         make_turn_workdir(log_prefix=AGY_LOG_PREFIX)
     assert not Path("/.cache/repoach").exists()
+
+
+def test_antigravity_missing_runtime_dir_falls_back_to_the_cache_dir(
+    temp_root_outside_any_repository: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ``XDG_RUNTIME_DIR`` that does not exist is logged and skipped for ``~/.cache``."""
+    home = _private_home(temp_root_outside_any_repository, monkeypatch)
+    missing = temp_root_outside_any_repository / "no-such-runtime-dir"
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(missing))
+    messages: list[str] = []
+    sink_id = logger.add(lambda message: messages.append(message.record["message"]), level="DEBUG")
+    try:
+        location = workdir_module.default_workdir_location(AGY_LOG_PREFIX)
+    finally:
+        logger.remove(sink_id)
+    assert location == (home, (".cache", "repoach", "antigravity"))
+    assert any(m.startswith(f"{AGY_LOG_PREFIX}_RUNTIME_DIR_UNUSABLE: {missing}") for m in messages)
+
+
+def test_antigravity_private_chain_refuses_a_dotdot_component(
+    temp_root_outside_any_repository: Path,
+) -> None:
+    """A ``..`` in the root or the components is refused before any directory is touched."""
+    root = temp_root_outside_any_repository
+    with pytest.raises(AgyWorkdirError, match=re.escape("contains '..'")):
+        workdir_module.ensure_private_chain(root, ("..", "escape"), AGY_LOG_PREFIX)
+    with pytest.raises(AgyWorkdirError, match=re.escape("contains '..'")):
+        workdir_module.ensure_private_chain(root / ".." / "x", ("repoach",), AGY_LOG_PREFIX)
+    assert not (root / "escape").exists()
+    assert not (root.parent / "escape").exists()
+
+
+@pytest.fixture
+def read_only_dir(temp_root_outside_any_repository: Path) -> Iterator[Path]:
+    """A 0500 directory of the test user: private, but nothing can be created in it."""
+    directory = temp_root_outside_any_repository / "read-only"
+    directory.mkdir(mode=0o700)
+    directory.chmod(0o500)
+    yield directory
+    directory.chmod(0o700)
+
+
+def test_antigravity_private_chain_refuses_a_component_it_cannot_create(
+    read_only_dir: Path,
+) -> None:
+    """A missing component that cannot be created raises ``AgyWorkdirError``, not ``OSError``."""
+    with pytest.raises(AgyWorkdirError, match="is unusable"):
+        workdir_module.ensure_private_chain(read_only_dir, ("repoach",), AGY_LOG_PREFIX)
+    assert not (read_only_dir / "repoach").exists()
+
+
+def test_antigravity_configured_parent_that_cannot_be_created_is_refused(
+    read_only_dir: Path,
+) -> None:
+    """A configured parent whose directory cannot be created raises ``AgyWorkdirError``."""
+    with pytest.raises(AgyWorkdirError, match="is unusable"):
+        make_turn_workdir(read_only_dir / "parent", log_prefix=AGY_LOG_PREFIX)
+    assert not (read_only_dir / "parent").exists()
+
+
+def test_antigravity_workdir_cleanup_failure_is_logged_not_raised(
+    temp_root_outside_any_repository: Path,
+) -> None:
+    """``remove_workdir`` on a workdir that is already gone logs the failure and returns."""
+    gone = temp_root_outside_any_repository / "already-gone"
+    messages: list[str] = []
+    sink_id = logger.add(lambda message: messages.append(message.record["message"]), level="DEBUG")
+    try:
+        workdir_module.remove_workdir(gone, " request_id=req_w", AGY_LOG_PREFIX)
+    finally:
+        logger.remove(sink_id)
+    assert any(
+        m.startswith(f"{AGY_LOG_PREFIX}_WORKDIR_CLEANUP_FAILED: request_id=req_w could not remove")
+        for m in messages
+    )
 
 
 async def test_antigravity_refuses_a_workdir_parent_that_is_not_private(
