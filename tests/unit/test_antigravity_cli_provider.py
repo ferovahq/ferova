@@ -82,7 +82,9 @@ if config["grandchild"]:
     record["grandchild"] = grandchild.pid
 append(record)
 for line in config["lines"]:
-    print(json.dumps(line), flush=True)
+    print(line if isinstance(line, str) else json.dumps(line), flush=True)
+sys.stderr.write(config["stderr"])
+sys.stderr.flush()
 time.sleep(config["sleep_after_s"])
 sys.exit(config["exit_code"])
 """
@@ -142,7 +144,8 @@ class FakeAgy:
         *,
         version: str = "1.5.10",
         version_exit: int = 0,
-        lines: list[dict[str, Any]] | None = None,
+        lines: list[Any] | None = None,
+        stderr: str = "",
         exit_code: int = 0,
         sleep_after_s: float = 0.0,
         ignore_sigterm: bool = False,
@@ -150,8 +153,12 @@ class FakeAgy:
         version_sleep_s: float = 0.0,
         close_stdin: bool = False,
     ) -> None:
-        """Set what the next invocations print and do."""
+        """Set what the next invocations print and do.
+
+        A string in ``lines`` is printed verbatim; any other value as JSON.
+        """
         config = {
+            "stderr": stderr,
             "version": version,
             "version_exit": version_exit,
             "version_sleep_s": version_sleep_s,
@@ -452,6 +459,41 @@ async def test_antigravity_zero_exit_without_result_event_is_an_error(fake_agy: 
     _, exc = await _collect_until_error(_provider(fake_agy), _request())
     assert type(exc) is ProviderError
     assert str(exc).startswith("agy CLI emitted no result event:")
+
+
+async def test_antigravity_nonzero_exit_without_result_surfaces_stderr_text(
+    fake_agy: FakeAgy,
+) -> None:
+    """AC4: a non-zero exit with no result event reports what agy wrote on stderr."""
+    fake_agy.configure(
+        lines=[{"event": "init", "init": {"conversation_id": "c1"}}],
+        stderr="fatal: keyring is locked\n",
+        exit_code=3,
+    )
+    emitted, exc = await _collect_until_error(_provider(fake_agy), _request(), request_id="req_e")
+    assert type(exc) is ProviderError
+    assert str(exc) == "agy CLI exited 3: fatal: keyring is locked (request_id=req_e)"
+    assert _text_deltas(emitted) == [str(exc)]
+
+
+async def test_antigravity_ignores_non_json_and_non_object_stdout_lines(fake_agy: FakeAgy) -> None:
+    """AC2: junk, JSON arrays and JSON scalars on stdout are skipped; the result still wins."""
+    fake_agy.configure(
+        lines=[
+            "agy: warming up",
+            "{not json",
+            ["step_update", {"step_type": "tool", "tool_name": "run_command"}],
+            [],
+            '"a bare string"',
+            "42",
+            _result_event(response="still fine", output_tokens=3),
+        ]
+    )
+    chunks = await _collect(_provider(fake_agy), _request(), input_tokens=5)
+    assert _text_deltas(chunks) == ["still fine"]
+    msg_delta = dict(_parse_sse_events(chunks))["message_delta"]
+    assert msg_delta["delta"]["stop_reason"] == "end_turn"
+    assert msg_delta["usage"]["output_tokens"] == 3
 
 
 def test_antigravity_model_mapping_aliases_and_explicit_slugs() -> None:
