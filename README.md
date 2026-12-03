@@ -63,7 +63,7 @@ Every kind but `gateway` runs the gateway's own transport inside the review proc
 
 Inside the gateway, `gemini/<model>` (e.g. `gemini/gemini-2.5-pro`) is also a chain ref on the same Google API. The gateway reads `REPOACH_GEMINI_API_KEY`, else `GEMINI_API_KEY`, and never `GOOGLE_API_KEY`: a key set only under that name serves the `gemini` kind but not a gateway hop, which is skipped by name. Gateway Gemini spend is not under the budget guard, and the gateway's model sweep never lists or probes Gemini.
 
-`antigravity/<slug>` (or `antigravity/opus` / `sonnet` / `haiku`) runs a gateway hop through a local, signed-in `agy` 1.5.8 or newer: text only, no tool, in a fresh workdir under a private 0700 `repoach/antigravity` directory (in `$XDG_RUNTIME_DIR`, else `$XDG_CACHE_HOME` or `~/.cache`) that must not sit under a `.git` or `.agents` tree, with the secret-scrubbed environment plus `GEMINI_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS` and `AGY_ADC_AUTH`, and with `AGY_CLI_DISABLE_AUTO_UPDATE=true` so `agy` never updates itself during a turn. The sweep never lists it.
+`antigravity/<slug>` (or `antigravity/opus` / `sonnet` / `haiku`) runs a gateway hop through a local, signed-in `agy` 1.5.8 or newer: text only, no tool, in a fresh workdir under a private 0700 `repoach/antigravity` directory (in `$XDG_RUNTIME_DIR`, else `$XDG_CACHE_HOME` or `~/.cache`; every directory on the way down from there must be yours, not a symlink, not group- or world-writable) that must not sit under a `.git` or `.agents` tree, with the secret-scrubbed environment plus `GEMINI_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS` and `AGY_ADC_AUTH`, and with `AGY_CLI_DISABLE_AUTO_UPDATE=true` so `agy` never updates itself during a turn. The sweep never lists it.
 
 ```toml
 # repoach.toml
