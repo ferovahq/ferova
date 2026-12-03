@@ -167,6 +167,12 @@ gh api repos/repoachhq/repoach/actions/runs/<id> --jq '{actor: .actor.login, tri
 - `conclusion: action_required`: GitHub classes the identity as external.
   Do not loosen `fork-pr-contributor-approval`; the fallback is spec D7's
   (the owner's fine-grained token), measured the same way.
+  Under that fallback `REPOACH_MERGE_ACTOR` is your own login, and the
+  code trusts any comment by that login that carries
+  `MERGE_ATTEMPTS_MARKER` (`<!-- repoach-merge-attempts:v1 -->`). Never
+  paste or quote a comment containing that marker on a pull request: it
+  would become the merge-attempts record and drive review retry and
+  stranded handling. Prefer the App.
 
 The same three commands are the identity oracle of D7, run once before
 the identity is trusted: open a throwaway same-repo pull request into
