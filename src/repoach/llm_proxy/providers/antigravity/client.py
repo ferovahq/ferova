@@ -55,6 +55,7 @@ from repoach.llm_proxy.providers.cli_common import (
     resolve_output_tokens,
     role_of,
 )
+from repoach.llm_proxy.providers.defaults import AGY_DEFAULT_MODEL
 from repoach.llm_proxy.providers.exceptions import OutputCapExceededError, ProviderError
 from repoach.llm_proxy.providers.rate_limit import GlobalRateLimiter
 
@@ -66,9 +67,6 @@ AGY_MIN_VERSION: tuple[int, int, int] = (1, 5, 8)
 
 AGY_VERSION_PROBE_TIMEOUT_S = 15.0
 """Seconds ``agy --version`` gets before the provider refuses it."""
-
-AGY_DEFAULT_MODEL = "gemini-3.8-flash-medium"
-"""Default ``agy`` model slug when the request names no model."""
 
 AGY_TIER_MODELS: dict[str, str] = {
     "opus": "gemini-4-argon-high",

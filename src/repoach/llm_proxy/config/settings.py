@@ -14,6 +14,7 @@ from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from ...core.paths import project_root, resolve_db_path
+from ..providers.defaults import AGY_DEFAULT_MODEL
 from .nim import NimSettings
 from .provider_ids import SUPPORTED_PROVIDER_IDS
 
@@ -308,7 +309,7 @@ class Settings(BaseSettings):
         validation_alias=_aliases("ANTIGRAVITY_CLI_PATH"),
     )
     antigravity_default_model: str = Field(
-        default="gemini-3.8-flash-medium",
+        default=AGY_DEFAULT_MODEL,
         validation_alias=_aliases("ANTIGRAVITY_DEFAULT_MODEL"),
     )
     antigravity_subprocess_timeout: float = Field(

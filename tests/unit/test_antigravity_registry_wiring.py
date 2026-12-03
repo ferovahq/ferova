@@ -18,6 +18,9 @@ import pytest
 from repoach.llm_proxy.config.provider_ids import SUPPORTED_PROVIDER_IDS
 from repoach.llm_proxy.config.settings import Settings
 from repoach.llm_proxy.providers.antigravity import AntigravityProvider
+from repoach.llm_proxy.providers.antigravity.client import AGY_TIER_MODELS
+from repoach.llm_proxy.providers.base import ProviderConfig
+from repoach.llm_proxy.providers.defaults import AGY_DEFAULT_MODEL
 from repoach.llm_proxy.providers.registry import create_provider
 from tests.unit.test_antigravity_cli_provider import (
     FakeAgy,
@@ -54,6 +57,14 @@ def test_antigravity_descriptor_and_registry_build(monkeypatch: pytest.MonkeyPat
     provider = create_provider("antigravity", Settings(_env_file=None))
     assert isinstance(provider, AntigravityProvider)
     assert provider._cli_model_for("") == "gemini-4-argon-medium"
+
+
+def test_antigravity_default_model_has_one_source() -> None:
+    """Settings, the provider and the haiku alias all read ``providers.defaults.AGY_DEFAULT_MODEL``."""
+    assert Settings.model_fields["antigravity_default_model"].default == AGY_DEFAULT_MODEL
+    assert AGY_TIER_MODELS["haiku"] == AGY_DEFAULT_MODEL
+    provider = AntigravityProvider(ProviderConfig(api_key="antigravity-cli"))
+    assert provider._cli_model_for("") == AGY_DEFAULT_MODEL
 
 
 async def test_antigravity_denies_shell_file_mcp_and_url_tools(
