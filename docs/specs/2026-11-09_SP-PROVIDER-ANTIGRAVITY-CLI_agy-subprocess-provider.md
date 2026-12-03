@@ -158,6 +158,7 @@ Inputs:
   - `REPOACH_ANTIGRAVITY_CLI_PATH` / `ANTIGRAVITY_CLI_PATH` (default `"agy"`).
   - `REPOACH_ANTIGRAVITY_DEFAULT_MODEL` / `ANTIGRAVITY_DEFAULT_MODEL` (default `"gemini-3.8-flash-medium"`).
   - `REPOACH_ANTIGRAVITY_SUBPROCESS_TIMEOUT` / `ANTIGRAVITY_SUBPROCESS_TIMEOUT` (default `600.0`).
+  - All three are listed in `.env.example` as commented defaults (`tests/unit/test_env_example_completeness.py`).
 
 Outputs:
 - `AsyncIterator[str]` yielding Anthropic SSE events (`message_start`, `content_block_start`, `content_block_delta`, `content_block_stop`, `message_delta`, `message_stop`).
