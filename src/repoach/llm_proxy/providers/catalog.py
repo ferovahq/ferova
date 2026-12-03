@@ -41,10 +41,16 @@ THINKING_CLASSIFICATION: dict[str, ThinkingClass] = {
     "claude_code/opus": "hybrid",
     "claude_code/sonnet": "hybrid",
     "claude_code/haiku": "hybrid",
-    "gemini-2.5": "hybrid",
-    "gemini-3.": "hybrid",
-    "gemini-4-": "hybrid",
+    "gemini/gemini-2.5-pro": "reasoner",
 }
+"""Substring pattern -> thinking class, first match wins (:func:`classify_thinking`).
+
+``gemini/gemini-2.5-pro`` is ``reasoner``: Google's thinking guide
+(ai.google.dev/gemini-api/docs/thinking) states Gemini 2.5 Pro cannot turn
+thinking off. The pattern keeps its ``gemini/`` provider prefix so it never
+classes ``open_router/google/gemini-*`` or ``antigravity/gemini-*`` refs, whose
+thinking controls are unmeasured; every other Gemini id stays ``unknown``
+(SP-PROXY-GEMINI-PROVIDER D3)."""
 
 TransportType = Literal["openai_chat", "anthropic_messages"]
 

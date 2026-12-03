@@ -11,7 +11,7 @@ owns:
   code: [tests/unit/test_proxy_gemini_provider.py]
   resources: []
 
-depends_on: [SP-CHAINS-THINKING-CLASS, SP-PROXY-FIRST-BYTE-DEADLINE, SP-PROVIDER-INIT-DEDUP, SP-PROVIDER-TRANSPORT-SPI, SP-CHAINPILOT-REASONING-WIRE-GENERIC, SP-UNIVERSAL-PROVIDERS, SP-CHAINPILOT-CATALOG-MODELS]
+depends_on: [SP-CHAINS-THINKING-CLASS, SP-PROXY-FIRST-BYTE-DEADLINE, SP-PROVIDER-INIT-DEDUP, SP-PROVIDER-TRANSPORT-SPI, SP-CHAINPILOT-REASONING-WIRE-GENERIC, SP-UNIVERSAL-PROVIDERS, SP-CHAINPILOT-CATALOG-MODELS, SP-CHAINPILOT-MATRIX]
 provides_to: []
 
 constraints:
@@ -187,6 +187,7 @@ Errors:
 - Adds dependency: `SP-PROXY-GEMINI-PROVIDER` -> `SP-CHAINPILOT-REASONING-WIRE-GENERIC` (instantiates `GenericOpenAIProvider`).
 - Adds dependency: `SP-PROXY-GEMINI-PROVIDER` -> `SP-UNIVERSAL-PROVIDERS` (shares `GEMINI_DEFAULT_BASE` with `src/repoach/providers/select.py`).
 - Adds dependency (0.3): `SP-PROXY-GEMINI-PROVIDER` -> `SP-CHAINPILOT-CATALOG-MODELS` (adds `gemini` to `UNSWEPT_PROVIDERS` in `model_catalog.py`).
+- Adds dependency (0.3): `SP-PROXY-GEMINI-PROVIDER` -> `SP-CHAINPILOT-MATRIX` (AC6 runs the real `sweep_model_matrix`).
 - No dependency on SP-ANTHROPIC-BUDGET-GUARD: its D12 is cited for behaviour, no test imports its code.
 - New / changed coupling, cycles, or shared state: none.
 

@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import httpx
 import pytest
 
 from repoach.llm_proxy.config.provider_ids import SUPPORTED_PROVIDER_IDS
 from repoach.llm_proxy.config.settings import Settings
-from repoach.llm_proxy.providers.catalog import classify_thinking
+from repoach.llm_proxy.providers.catalog import PROVIDER_DESCRIPTORS, classify_thinking
 from repoach.llm_proxy.providers.defaults import GEMINI_DEFAULT_BASE
 from repoach.llm_proxy.providers.exceptions import AuthenticationError
+from repoach.llm_proxy.providers.model_catalog import is_sweepable
+from repoach.llm_proxy.providers.model_matrix import sweep_model_matrix
 from repoach.llm_proxy.providers.openai_generic import GenericOpenAIProvider
 from repoach.llm_proxy.providers.registry import create_provider
 from repoach.llm_proxy.routing.chain import Chain
@@ -75,13 +78,44 @@ def test_gemini_missing_key_raises_authentication_error_with_aistudio_url(
 
 
 def test_gemini_chain_parses_and_classifies_thinking() -> None:
-    """AC4: Chain.parse accepts gemini/* refs and classify_thinking returns hybrid."""
+    """AC4: gemini/* refs parse; only gemini-2.5-pro is classed, as reasoner."""
     chain = Chain.parse("gemini/gemini-2.5-pro,gemini/gemini-3.8-flash,gemini/gemini-4-argon-high")
     assert [(ref.provider_id, ref.model) for ref in chain.refs] == [
         ("gemini", "gemini-2.5-pro"),
         ("gemini", "gemini-3.8-flash"),
         ("gemini", "gemini-4-argon-high"),
     ]
-    assert classify_thinking("gemini/gemini-2.5-pro") == "hybrid"
-    assert classify_thinking("gemini/gemini-3.8-flash") == "hybrid"
-    assert classify_thinking("gemini/gemini-4-argon-high") == "hybrid"
+    assert classify_thinking("gemini/gemini-2.5-pro") == "reasoner"
+    assert classify_thinking("gemini/gemini-2.5-flash") == "unknown"
+    assert classify_thinking("gemini/gemini-3.8-flash") == "unknown"
+    assert classify_thinking("gemini/gemini-4-argon-high") == "unknown"
+
+
+def test_gemini_thinking_pattern_leaves_other_providers_gemini_refs_unknown() -> None:
+    """AC5: the gemini pattern never classes open_router or antigravity Gemini refs."""
+    assert classify_thinking("open_router/google/gemini-2.5-pro") == "unknown"
+    assert classify_thinking("open_router/google/gemini-3.8-flash") == "unknown"
+    assert classify_thinking("antigravity/gemini-2.5-pro") == "unknown"
+    assert classify_thinking("antigravity/gemini-4-argon-high") == "unknown"
+
+
+async def test_gemini_is_not_swept_even_with_a_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """AC6: a keyed gemini provider is never listed by the ChainPilot sweep."""
+    _clean_gemini_env(monkeypatch)
+    monkeypatch.setenv("REPOACH_GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setenv("REPOACH_NVIDIA_NIM_API_KEY", "nim-key")
+    requested_hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested_hosts.append(request.url.host)
+        return httpx.Response(200, json={"data": [{"id": "m1"}]})
+
+    descriptors = {pid: PROVIDER_DESCRIPTORS[pid] for pid in ("nvidia_nim", "gemini")}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        matrix = await sweep_model_matrix(Settings(_env_file=None), client, descriptors=descriptors)
+
+    assert is_sweepable("gemini") is False
+    assert "generativelanguage.googleapis.com" not in requested_hosts
+    assert len(requested_hosts) == 1
+    assert [listing.provider_id for listing in matrix.listings] == ["nvidia_nim"]
+    assert matrix.models_for("gemini") == ()
