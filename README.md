@@ -61,6 +61,8 @@ Every metered Anthropic call, through the gateway's `anthropic/…` hops or the 
 
 Every kind but `gateway` runs the gateway's own transport inside the review process: no gateway, no port. `base_url` / `REPOACH_OPENAI_BASE_URL` applies to `openai_compatible` alone: a preset or `gemini` fixes its host and refuses an override. Gemini through OpenRouter is the `openrouter` preset with a `google/…` model id.
 
+Inside the gateway, `gemini/<model>` (e.g. `gemini/gemini-2.5-pro`) is also a chain ref on the same Google API. The gateway reads `REPOACH_GEMINI_API_KEY`, else `GEMINI_API_KEY`, and never `GOOGLE_API_KEY`: a key set only under that name serves the `gemini` kind but not a gateway hop, which is skipped by name. Gateway Gemini spend is not under the budget guard, and the gateway's model sweep never lists or probes Gemini.
+
 ```toml
 # repoach.toml
 [provider]
