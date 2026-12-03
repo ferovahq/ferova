@@ -70,7 +70,7 @@ Measured 2026-12-03 on `develop` `ece973f` (merged into this branch as `39f5fdc`
 | F5 | `_BESPOKE_FACTORIES` (`registry.py:119`) names the providers with their own factory, `anthropic` among them (`_create_anthropic`, `registry.py:97`); every other `openai_chat` provider is built by `_build_generic_openai` (`registry.py:56`) | `src/repoach/llm_proxy/providers/registry.py` |
 | F6 | `UNSWEPT_PROVIDERS = frozenset({"claude_code"})`; `sweep_model_matrix` lists the models of every other descriptor that has a credential | `src/repoach/llm_proxy/providers/model_catalog.py:31`, `src/repoach/llm_proxy/providers/model_matrix.py:147` |
 | F7 | `METERED_PROVIDERS = frozenset({"anthropic"})`: the budget guard admits or refuses only `anthropic` calls; `prices.py` prices Gemini models for the direct route's ledger | `src/repoach/providers/budget.py:93` |
-| F8 | `classify_thinking` returns the class of the first `THINKING_CLASSIFICATION` pattern that is a substring of the ref, so a bare family pattern also matches `open_router/google/gemini-…` and `antigravity/gemini-…` refs | `src/repoach/llm_proxy/providers/catalog.py:221-238` |
+| F8 | `classify_thinking` returns the class of the first `THINKING_CLASSIFICATION` pattern that is a substring of the ref, so a bare family pattern also matches `open_router/google/gemini-…` and `antigravity/gemini-…` refs | `src/repoach/llm_proxy/providers/catalog.py:207-224` |
 | F9 | Google's thinking guide: Gemini 2.5 Pro cannot turn thinking off (its thinking budget has a non-zero minimum); the other Gemini models either default to no thinking or let the caller disable it | https://ai.google.dev/gemini-api/docs/thinking |
 
 ## Decisions (2026-12-03)
