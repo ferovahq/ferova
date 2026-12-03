@@ -416,6 +416,29 @@ async def test_antigravity_error_status_and_nonzero_exit_surface_error_text(
     assert str(exc).endswith("(request_id=req_9)")
 
 
+@pytest.mark.parametrize("status", ["WAITING", "RUNNING", "CANCELED", "SOMETHING_NEW", None])
+async def test_antigravity_any_status_but_success_is_an_error(
+    fake_agy: FakeAgy, status: str | None
+) -> None:
+    """AC16: a zero exit whose result status is not SUCCESS yields no reply, only an error."""
+    event = _result_event(status="SUCCESS", response="partial reply")
+    event["result"]["status"] = status
+    fake_agy.configure(lines=[event], exit_code=0)
+    emitted, exc = await _collect_until_error(_provider(fake_agy), _request(), request_id="req_s")
+    assert type(exc) is ProviderError
+    assert str(exc) == f"agy returned status={status!r} (request_id=req_s)"
+    assert _text_deltas(emitted) == [str(exc)]
+    assert "message_delta" not in [name for name, _ in _parse_sse_events(emitted)]
+
+
+async def test_antigravity_zero_exit_without_result_event_is_an_error(fake_agy: FakeAgy) -> None:
+    """AC16: a zero exit that printed no result event is an error, not an empty reply."""
+    fake_agy.configure(lines=[_tool_step("finish")], exit_code=0)
+    _, exc = await _collect_until_error(_provider(fake_agy), _request())
+    assert type(exc) is ProviderError
+    assert str(exc).startswith("agy CLI emitted no result event:")
+
+
 def test_antigravity_model_mapping_aliases_and_explicit_slugs() -> None:
     """AC5: tier aliases map to their slugs; explicit slugs pass through unchanged."""
     provider = AntigravityProvider(ProviderConfig(api_key="antigravity-cli"))
@@ -575,6 +598,7 @@ def test_scrub_antigravity_env_matches_the_single_scrubber_plus_keep_list(
     env = scrub_antigravity_env()
     expected = {k: v for k, v in secret_env.scrubbed_env().items() if k not in AGY_DROPPED_HANDLES}
     expected.update({name: os.environ[name] for name in AGY_KEPT_ENV if name in os.environ})
+    expected["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
     assert env == expected
     for name in _DROPPED:
         assert name not in env
@@ -592,12 +616,18 @@ def test_scrub_antigravity_env_matches_the_single_scrubber_plus_keep_list(
 async def test_antigravity_child_and_version_probe_get_the_scrubbed_env(
     fake_agy: FakeAgy, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """AC11: the version probe and the turn both receive the scrubbed environment."""
+    """AC11: the version probe and the turn both receive the scrubbed environment.
+
+    Both also run with ``AGY_CLI_DISABLE_AUTO_UPDATE=true``, even when the
+    parent sets it to something else (A4).
+    """
     _set_synthetic_env(monkeypatch)
+    monkeypatch.setenv("AGY_CLI_DISABLE_AUTO_UPDATE", "false")
     await _collect(_provider(fake_agy), _request())
     probe, turn = fake_agy.calls()
     assert probe["argv"] == ["--version"]
     for call in (probe, turn):
+        assert call["env"]["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
         for name in _DROPPED:
             assert name not in call["env"]
         for name in _KEPT:

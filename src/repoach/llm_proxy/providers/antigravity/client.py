@@ -10,11 +10,11 @@ user's own ``agy`` settings, agents or hooks allow:
 
 * the model gets a text-only agent whose only tool is ``finish`` (G6, the
   one preventive layer);
-* ``--settings`` denies every permission kind ``agy`` names (G5);
+* ``--settings`` denies every permission action ``agy`` documents (G5);
 * each turn runs in a fresh workdir that no repository or ``.agents``
   tree encloses (G9);
 * the child environment is the repo's single secret scrubber plus a
-  three-name keep-list (G10);
+  three-name keep-list, with self-update disabled (G10);
 * an ``agy`` older than :data:`AGY_MIN_VERSION` is refused (G8);
 * a tool step on stdout discards the turn and kills the child's process
   group (G7, detective: it cannot undo a tool that already started).
@@ -82,8 +82,14 @@ AGY_DENIED_TOOLS: tuple[str, ...] = (
     "mcp(*)",
     "read_url(*)",
     "execute_url(*)",
+    "download_url(*)",
+    "unsandboxed(*)",
 )
-"""Every permission kind ``agy`` names, all denied on every spawn (G5, F4)."""
+"""Every permission action ``agy`` documents, all denied on every spawn (G5, F4).
+
+The eight actions are those of https://antigravity.google/docs/permissions/;
+the first six were also measured on ``agy`` 1.5.10.
+"""
 
 AGY_SESSION_SETTINGS: str = json.dumps(
     {
@@ -114,6 +120,14 @@ AGY_KEPT_ENV: frozenset[str] = frozenset(
 AGY_DROPPED_HANDLES: frozenset[str] = frozenset({"SSH_AGENT_PID", "GPG_AGENT_INFO", "KRB5CCNAME"})
 """Agent and ticket handles the secret markers do not catch, dropped as well (G10)."""
 
+AGY_FORCED_ENV: Mapping[str, str] = {"AGY_CLI_DISABLE_AUTO_UPDATE": "true"}
+"""Variables set on every ``agy`` child, overriding the parent's value (G10, A4).
+
+``AGY_CLI_DISABLE_AUTO_UPDATE=true`` stops ``agy`` from updating itself
+during the version probe or a turn
+(https://antigravity.google/docs/cli/troubleshooting/).
+"""
+
 AGY_WORKDIR_MARKERS: tuple[str, ...] = (".git", ".agents", ".agent", "_agents", "_agent")
 """Entries that make ``agy`` load customizations from an ancestor of the cwd (F9)."""
 
@@ -138,9 +152,10 @@ class AgyWorkdirError(ProviderError):
 def scrub_antigravity_env() -> dict[str, str]:
     """Return the environment an ``agy`` child (turn or version probe) runs with.
 
-    It is :func:`repoach.review.secret_env.scrubbed_env` plus two things:
-    :data:`AGY_KEPT_ENV` copied back from ``os.environ`` when set, and
-    :data:`AGY_DROPPED_HANDLES` removed. There is no second marker list.
+    It is :func:`repoach.review.secret_env.scrubbed_env` plus three things:
+    :data:`AGY_KEPT_ENV` copied back from ``os.environ`` when set,
+    :data:`AGY_DROPPED_HANDLES` removed, and :data:`AGY_FORCED_ENV` set.
+    There is no second marker list.
 
     ``scrubbed_env`` is imported here rather than at module level:
     :mod:`repoach.review` imports ``.reviewer`` from its ``__init__``, so a
@@ -158,6 +173,7 @@ def scrub_antigravity_env() -> dict[str, str]:
             env[name] = value
     for name in AGY_DROPPED_HANDLES:
         env.pop(name, None)
+    env.update(AGY_FORCED_ENV)
     return env
 
 
@@ -262,18 +278,20 @@ def agy_result_error(
 ) -> ProviderError:
     """Turn a non-``SUCCESS`` ``agy`` result into the error the failover reads.
 
-    An error text of :data:`CLI_OUTPUT_CAP_ERROR` is an
-    :class:`OutputCapExceededError`; anything else, an exhausted quota or
-    an unauthenticated turn included, is a plain :class:`ProviderError`
-    (SP-PROVIDER-ANTIGRAVITY-CLI D2).
+    Every status other than ``SUCCESS`` lands here: ``ERROR``,
+    ``CANCELED``, ``INTERRUPTED``, ``INVALID``, ``WAITING``, ``RUNNING``, a
+    status ``agy`` does not document, and a missing one (G3). The partial
+    ``response`` of such a turn is never surfaced. An error text of
+    :data:`CLI_OUTPUT_CAP_ERROR` is an :class:`OutputCapExceededError`;
+    anything else, an exhausted quota or an unauthenticated turn included,
+    is a plain :class:`ProviderError` (SP-PROVIDER-ANTIGRAVITY-CLI D2).
 
     Args:
         payload: The ``result`` object ``agy`` emitted.
         request_id: Optional request id appended to the message.
         prefix: Text put before the ``agy`` error text.
     """
-    status = payload.get("status") or "ERROR"
-    text = str(payload.get("error") or payload.get("response") or f"agy returned status={status}")
+    text = str(payload.get("error") or f"agy returned status={payload.get('status')!r}")
     message = append_request_id(f"{prefix}{text[:CLI_ERROR_TEXT_MAX_CHARS]}", request_id)
     if CLI_OUTPUT_CAP_ERROR in text.lower():
         return OutputCapExceededError(message, raw_error=dict(payload))

@@ -80,6 +80,8 @@ async def test_antigravity_denies_shell_file_mcp_and_url_tools(
                 "mcp(*)",
                 "read_url(*)",
                 "execute_url(*)",
+                "download_url(*)",
+                "unsandboxed(*)",
             ],
         },
     }
