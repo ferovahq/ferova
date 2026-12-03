@@ -7,7 +7,9 @@ tests spawn real child processes and read the real process table.
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import inspect
 import json
 import os
 import signal
@@ -245,7 +247,7 @@ def test_kill_subprocess_on_exit_is_a_noop_for_an_exited_child() -> None:
     async def run() -> int | None:
         proc = await asyncio.create_subprocess_exec(sys.executable, "-c", "pass")
         await proc.wait()
-        await kill_subprocess_on_exit(proc, "req_x")
+        await kill_subprocess_on_exit(proc, "req_x", log_prefix="X")
         return proc.returncode
 
     assert asyncio.run(run()) == 0
@@ -255,7 +257,7 @@ def test_kill_subprocess_on_exit_terminates_a_cooperative_child() -> None:
     async def run() -> tuple[float, int | None]:
         proc = await _spawn("import time\nprint('ready', flush=True)\ntime.sleep(60)\n", group=True)
         started = time.monotonic()
-        await kill_subprocess_on_exit(proc, "req_x", group=True)
+        await kill_subprocess_on_exit(proc, "req_x", log_prefix="X", group=True)
         return time.monotonic() - started, proc.returncode
 
     elapsed, code = asyncio.run(run())
@@ -268,9 +270,47 @@ def test_kill_subprocess_on_exit_escalates_to_sigkill(monkeypatch: pytest.Monkey
 
     async def run() -> tuple[int | None, bool]:
         proc = await _spawn(_IGNORE_TERM_SOURCE, group=True)
-        await kill_subprocess_on_exit(proc, "req_x", group=True)
+        await kill_subprocess_on_exit(proc, "req_x", log_prefix="X", group=True)
         return proc.returncode, _alive(proc.pid)
 
     code, alive = asyncio.run(run())
     assert code == -signal.SIGKILL
     assert alive is False
+
+
+def test_kill_subprocess_on_exit_builds_tags_from_the_given_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cli_common, "SUBPROCESS_KILL_GRACE_S", 0.3)
+    messages: list[str] = []
+    sink_id = logger.add(lambda message: messages.append(message.record["message"]), level="DEBUG")
+
+    async def run() -> None:
+        proc = await _spawn(_IGNORE_TERM_SOURCE, group=True)
+        await kill_subprocess_on_exit(proc, "req_x", log_prefix="OTHER_CLI", group=True)
+
+    try:
+        asyncio.run(run())
+    finally:
+        logger.remove(sink_id)
+    assert any(m.startswith("OTHER_CLI_SUBPROCESS_KILL_ESCALATE:req_x") for m in messages)
+    assert not any("CLAUDE_CODE" in m for m in messages)
+
+
+def test_claude_code_client_passes_the_claude_code_log_prefix() -> None:
+    from repoach.llm_proxy.providers.claude_code import client
+
+    calls = [
+        node
+        for node in ast.walk(ast.parse(inspect.getsource(client)))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "kill_subprocess_on_exit"
+    ]
+    assert len(calls) == 1
+    prefixes = [
+        kw.value.value
+        for kw in calls[0].keywords
+        if kw.arg == "log_prefix" and isinstance(kw.value, ast.Constant)
+    ]
+    assert prefixes == ["CLAUDE_CODE"]

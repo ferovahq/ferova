@@ -56,7 +56,7 @@ def send_signal(proc: asyncio.subprocess.Process, sig: int, *, group: bool) -> N
 
 
 async def kill_subprocess_on_exit(
-    proc: asyncio.subprocess.Process, req_tag: str, *, group: bool = False
+    proc: asyncio.subprocess.Process, req_tag: str, *, log_prefix: str, group: bool = False
 ) -> None:
     """Ensure ``proc`` is not left running past the end of a stream call.
 
@@ -66,11 +66,13 @@ async def kill_subprocess_on_exit(
     process has already exited or already vanished.
 
     Args:
-        proc: The spawned ``claude`` CLI child process.
+        proc: The spawned CLI child process.
         req_tag: Request-id log suffix for correlating cleanup log
             lines with the originating request.
+        log_prefix: Provider tag that starts every teardown log tag, so
+            ``CLAUDE_CODE`` yields ``CLAUDE_CODE_SUBPROCESS_KILL_RACE``.
         group: Signal the child's whole process group (it was spawned as
-            a session leader), so the helpers ``claude`` starts die with it.
+            a session leader), so the helpers the CLI starts die with it.
     """
     if proc.returncode is not None:
         return
@@ -78,7 +80,8 @@ async def kill_subprocess_on_exit(
         send_signal(proc, signal.SIGTERM, group=group)
     except ProcessLookupError as exc:
         logger.debug(
-            "CLAUDE_CODE_SUBPROCESS_KILL_RACE:{} pid={} terminate raced with exit ({})",
+            "{}_SUBPROCESS_KILL_RACE:{} pid={} terminate raced with exit ({})",
+            log_prefix,
             req_tag,
             proc.pid,
             exc,
@@ -89,8 +92,8 @@ async def kill_subprocess_on_exit(
         return
     except asyncio.TimeoutError:
         logger.warning(
-            "CLAUDE_CODE_SUBPROCESS_KILL_ESCALATE:{} pid={} still alive {}s after SIGTERM, "
-            "sending SIGKILL",
+            "{}_SUBPROCESS_KILL_ESCALATE:{} pid={} still alive {}s after SIGTERM, sending SIGKILL",
+            log_prefix,
             req_tag,
             proc.pid,
             SUBPROCESS_KILL_GRACE_S,
@@ -99,7 +102,8 @@ async def kill_subprocess_on_exit(
         send_signal(proc, signal.SIGKILL, group=group)
     except ProcessLookupError as exc:
         logger.debug(
-            "CLAUDE_CODE_SUBPROCESS_KILL_RACE:{} pid={} kill raced with exit ({})",
+            "{}_SUBPROCESS_KILL_RACE:{} pid={} kill raced with exit ({})",
+            log_prefix,
             req_tag,
             proc.pid,
             exc,

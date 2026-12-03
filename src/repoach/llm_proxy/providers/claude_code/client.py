@@ -403,7 +403,12 @@ class ClaudeCodeProvider(BaseProvider):
                 raise
             finally:
                 if proc is not None:
-                    await kill_subprocess_on_exit(proc, req_tag, group=self._own_process_group)
+                    await kill_subprocess_on_exit(
+                        proc,
+                        req_tag,
+                        log_prefix="CLAUDE_CODE",
+                        group=self._own_process_group,
+                    )
                     unregister_pid(proc.pid)
                 if sysprompt_path is not None:
                     try:
