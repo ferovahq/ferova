@@ -430,6 +430,43 @@ def _apply_agy_usage(sse: SSEBuilder, payload: Mapping[str, Any]) -> None:
         sse.input_tokens = max(0, reported - cache_read)
 
 
+def _emit_reply(sse: SSEBuilder, response: str) -> tuple[list[str], bool, int]:
+    """Translate an ``agy`` reply text into Anthropic SSE content blocks.
+
+    The text ``<tool_use>`` blocks :class:`HeuristicToolParser` finds become
+    ``tool_use`` content blocks; the rest is one text block.
+
+    Args:
+        sse: The turn's SSE builder; its block state advances.
+        response: The ``response`` of a ``SUCCESS`` result event.
+
+    Returns:
+        The SSE events in emission order, whether a ``tool_use`` block was
+        emitted, and the number of text characters emitted.
+    """
+    events: list[str] = []
+    heuristic = HeuristicToolParser()
+    filtered_text, detected_tools = heuristic.feed(response)
+    tool_use_emitted = False
+    text_chars_emitted = 0
+    if filtered_text:
+        events.extend(sse.ensure_text_block())
+        events.append(sse.emit_text_delta(filtered_text))
+        text_chars_emitted += len(filtered_text)
+    for tool_use in (*detected_tools, *heuristic.flush()):
+        events.extend(sse.close_content_blocks())
+        block_idx = sse.blocks.allocate_index()
+        events.append(
+            sse.content_block_start(block_idx, "tool_use", id=tool_use["id"], name=tool_use["name"])
+        )
+        events.append(
+            sse.content_block_delta(block_idx, "input_json_delta", json.dumps(tool_use["input"]))
+        )
+        events.append(sse.content_block_stop(block_idx))
+        tool_use_emitted = True
+    return events, tool_use_emitted, text_chars_emitted
+
+
 class AntigravityProvider(BaseProvider):
     """Runs one headless ``agy`` child per request and replays its answer as Anthropic SSE."""
 
@@ -569,27 +606,11 @@ class AntigravityProvider(BaseProvider):
                 if payload.get("status") != "SUCCESS":
                     raise agy_result_error(payload, request_id)
 
-                heuristic = HeuristicToolParser()
-                filtered_text, detected_tools = heuristic.feed(str(payload.get("response") or ""))
-                tool_use_emitted = False
-                text_chars_emitted = 0
-                if filtered_text:
-                    for event in sse.ensure_text_block():
-                        yield event
-                    yield sse.emit_text_delta(filtered_text)
-                    text_chars_emitted += len(filtered_text)
-                for tool_use in (*detected_tools, *heuristic.flush()):
-                    for event in sse.close_content_blocks():
-                        yield event
-                    block_idx = sse.blocks.allocate_index()
-                    yield sse.content_block_start(
-                        block_idx, "tool_use", id=tool_use["id"], name=tool_use["name"]
-                    )
-                    yield sse.content_block_delta(
-                        block_idx, "input_json_delta", json.dumps(tool_use["input"])
-                    )
-                    yield sse.content_block_stop(block_idx)
-                    tool_use_emitted = True
+                reply_events, tool_use_emitted, text_chars_emitted = _emit_reply(
+                    sse, str(payload.get("response") or "")
+                )
+                for event in reply_events:
+                    yield event
 
                 stop_reason = "tool_use" if tool_use_emitted else "end_turn"
                 output_tokens = resolve_output_tokens(payload, text_chars_emitted)

@@ -7,6 +7,7 @@ NDJSON stream a scenario asks for. Nothing of the provider itself is patched.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -61,6 +62,7 @@ def append(entry):
 
 if sys.argv[1:] == ["--version"]:
     append(record)
+    time.sleep(config["version_sleep_s"])
     sys.stdout.write(config["version"] + "\\n")
     sys.exit(config["version_exit"])
 
@@ -68,7 +70,11 @@ cwd = pathlib.Path.cwd()
 record["files"] = sorted(str(p.relative_to(cwd)) for p in cwd.rglob("*") if p.is_file())
 agent = cwd / ".agents" / "agents" / "repoach-text-only.md"
 record["agent"] = agent.read_text(encoding="utf-8") if agent.is_file() else None
-record["stdin"] = sys.stdin.read()
+if config["close_stdin"]:
+    os.close(0)
+    record["stdin"] = None
+else:
+    record["stdin"] = sys.stdin.read()
 if config["ignore_sigterm"]:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 if config["grandchild"]:
@@ -141,11 +147,15 @@ class FakeAgy:
         sleep_after_s: float = 0.0,
         ignore_sigterm: bool = False,
         grandchild: bool = False,
+        version_sleep_s: float = 0.0,
+        close_stdin: bool = False,
     ) -> None:
         """Set what the next invocations print and do."""
         config = {
             "version": version,
             "version_exit": version_exit,
+            "version_sleep_s": version_sleep_s,
+            "close_stdin": close_stdin,
             "lines": lines if lines is not None else [_result_event()],
             "exit_code": exit_code,
             "sleep_after_s": sleep_after_s,
@@ -536,6 +546,134 @@ async def test_antigravity_refuses_versions_below_the_floor(
         assert isinstance(exc, AgyVersionError)
         assert fake_agy.turns() == []
     assert fake_agy.calls()[0]["argv"] == ["--version"]
+
+
+def _version_probes(fake: FakeAgy) -> list[dict[str, Any]]:
+    return [call for call in fake.calls() if call["argv"] == ["--version"]]
+
+
+async def test_antigravity_version_probe_runs_once_under_concurrency(fake_agy: FakeAgy) -> None:
+    """G8: concurrent first turns share one ``agy --version`` probe (the lock)."""
+    fake_agy.configure(version_sleep_s=0.5)
+    provider = _provider(fake_agy)
+    replies = await asyncio.gather(*(_collect(provider, _request()) for _ in range(4)))
+    assert [_text_deltas(chunks) for chunks in replies] == [["PONG"]] * 4
+    assert len(_version_probes(fake_agy)) == 1
+    assert len(fake_agy.turns()) == 4
+
+
+async def test_antigravity_failed_probe_is_retried(fake_agy: FakeAgy) -> None:
+    """G8: a failed probe is not remembered; the next turn probes again, a passing one is kept."""
+    provider = _provider(fake_agy)
+    fake_agy.configure(version_exit=3)
+    _, exc = await _collect_until_error(provider, _request())
+    assert isinstance(exc, AgyVersionError)
+    assert fake_agy.turns() == []
+
+    fake_agy.configure()
+    assert _text_deltas(await _collect(provider, _request())) == ["PONG"]
+    assert len(_version_probes(fake_agy)) == 2
+    assert _text_deltas(await _collect(provider, _request())) == ["PONG"]
+    assert len(_version_probes(fake_agy)) == 2
+    assert len(fake_agy.turns()) == 2
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        {"step_type": "tool", "state": "ACTIVE"},
+        {"step_type": "tool", "tool_name": "", "state": "ACTIVE"},
+        {"step_type": "tool", "tool_name": None, "state": "ACTIVE"},
+    ],
+    ids=["missing", "empty", "null"],
+)
+async def test_antigravity_unnamed_tool_step_fails_closed(
+    fake_agy: FakeAgy, step: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """G7: a tool step with no usable ``tool_name`` is a tool other than ``finish``."""
+    monkeypatch.setattr(cli_common, "SUBPROCESS_KILL_GRACE_S", 0.5)
+    fake_agy.configure(
+        lines=[{"event": "step_update", "step_update": step}, _result_event(response="leaked")],
+        sleep_after_s=30.0,
+    )
+    emitted, exc = await _collect_until_error(_provider(fake_agy), _request())
+    assert isinstance(exc, AgyToolUseError)
+    assert "tool step ''" in str(exc)
+    assert "message_delta" not in [name for name, _ in _parse_sse_events(emitted)]
+    assert _wait_dead(fake_agy.turns()[-1]["pid"])
+
+
+_MALFORMED_REPLY = "Hello, world!"
+"""13 characters: the estimated output is ``(13 + 3) // 4 == 4`` tokens."""
+
+
+@pytest.mark.parametrize(
+    ("usage", "input_tokens", "cache_read", "output_tokens"),
+    [
+        (None, 10, None, 4),
+        ("not a dict", 10, None, 4),
+        ({"input_tokens": 500, "cache_read_tokens": "lots", "output_tokens": 0}, 500, 0, 4),
+        ({"input_tokens": 500, "cache_read_tokens": -5, "output_tokens": 0}, 500, 0, 4),
+        ({"input_tokens": -3, "cache_read_tokens": 7, "output_tokens": 9}, 10, 7, 9),
+        ({"input_tokens": "big", "cache_read_tokens": 7}, 10, 7, 4),
+        ({"input_tokens": 5, "cache_read_tokens": 9, "output_tokens": "12"}, 0, 9, 4),
+    ],
+    ids=[
+        "missing",
+        "not-a-dict",
+        "cache-not-int",
+        "cache-negative",
+        "input-negative",
+        "input-not-int",
+        "cache-above-input",
+    ],
+)
+async def test_antigravity_malformed_usage_falls_back_to_estimated_output_tokens(
+    fake_agy: FakeAgy,
+    usage: Any,
+    input_tokens: int,
+    cache_read: int | None,
+    output_tokens: int,
+) -> None:
+    """Edge cases: malformed ``usage`` keeps the caller's input count and estimates output.
+
+    A missing or non-dict ``usage`` leaves ``input_tokens`` at the value the
+    caller passed and emits no cache count; a non-int or negative cache
+    count is 0; a non-int or negative input count is ignored; the uncached
+    input is floored at 0; an output count of 0 or a non-int falls back to
+    the text estimate (``resolve_output_tokens``).
+    """
+    result: dict[str, Any] = {"status": "SUCCESS", "response": _MALFORMED_REPLY}
+    if usage is not None:
+        result["usage"] = usage
+    fake_agy.configure(lines=[{"event": "result", "result": result}])
+    chunks = await _collect(_provider(fake_agy), _request(), input_tokens=10)
+    assert _text_deltas(chunks) == [_MALFORMED_REPLY]
+    reported = dict(_parse_sse_events(chunks))["message_delta"]["usage"]
+    assert reported["input_tokens"] == input_tokens
+    assert reported.get("cache_read_input_tokens") == cache_read
+    assert reported["output_tokens"] == output_tokens
+
+
+async def test_antigravity_child_closing_stdin_early_is_handled(fake_agy: FakeAgy) -> None:
+    """A child that closes stdin unread breaks the prompt write; the turn still reads its result.
+
+    The 1 MiB prompt outgrows the pipe buffer, so the write is still
+    pending when the fake closes its stdin, and it fails with a broken pipe.
+    """
+    fake_agy.configure(close_stdin=True, lines=[_result_event(response="answered anyway")])
+    messages: list[str] = []
+    sink_id = logger.add(lambda message: messages.append(message.record["message"]), level="DEBUG")
+    try:
+        chunks = await _collect(
+            _provider(fake_agy), _request(messages=[{"role": "user", "content": "x" * (1 << 20)}])
+        )
+    finally:
+        logger.remove(sink_id)
+    assert _text_deltas(chunks) == ["answered anyway"]
+    assert any(m.startswith("ANTIGRAVITY_STDIN_CLOSED") for m in messages)
+    (turn,) = fake_agy.turns()
+    assert turn["stdin"] is None
 
 
 async def test_antigravity_subprocess_timeout_kills_child_and_raises(
