@@ -46,6 +46,7 @@ from repoach.llm_proxy.providers.antigravity.client import AGY_LOG_PREFIX
 from repoach.llm_proxy.providers.antigravity.workdir import AGY_WORKDIR_MARKERS
 from repoach.llm_proxy.providers.base import ProviderConfig
 from repoach.llm_proxy.providers.exceptions import (
+    InvalidRequestError,
     OutputCapExceededError,
     ProviderError,
     SubscriptionLimitError,
@@ -575,6 +576,75 @@ def test_antigravity_model_mapping_aliases_and_explicit_slugs() -> None:
     assert provider._cli_model_for("antigravity/gemini-4-argon-high") == "gemini-4-argon-high"
     assert provider._cli_model_for("gpt-oss-120b-medium") == "gpt-oss-120b-medium"
     assert provider._cli_model_for("") == "gemini-3.8-flash-medium"
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "antigravity/--dangerously-skip-permissions",
+        "-x",
+        "antigravity/x --agent evil",
+        "gemini\tflash",
+        "gemini\nflash",
+        "antigravity/.hidden",
+        "a" * 129,
+    ],
+    ids=["dash-led", "short-dash", "inner-space", "tab", "newline", "dot-led", "too-long"],
+)
+async def test_antigravity_refuses_an_unsafe_model_before_any_spawn(
+    fake_agy: FakeAgy, model: str
+) -> None:
+    """AC19: a request model that could pass for a flag raises before anything is spawned."""
+    provider = _provider(fake_agy)
+    emitted, exc = await _collect_until_error(provider, make_request(model=model))
+    assert type(exc) is InvalidRequestError
+    assert exc.status_code == 400
+    assert emitted == []
+    assert fake_agy.calls() == []
+
+
+@pytest.mark.parametrize(
+    ("model", "cli_model"),
+    [
+        ("", "gemini-3.8-flash-medium"),
+        ("antigravity/", "gemini-3.8-flash-medium"),
+        ("antigravity/opus", "gemini-4-argon-high"),
+        ("antigravity/claude-sonnet-5-5-high", "claude-sonnet-5-5-high"),
+        ("models/gemini-4-argon:latest", "models/gemini-4-argon:latest"),
+        ("a" * 128, "a" * 128),
+    ],
+    ids=["empty", "empty-after-prefix", "alias", "slug", "path-and-tag", "longest"],
+)
+async def test_antigravity_passes_a_valid_model_as_the_token_after_model_flag(
+    fake_agy: FakeAgy, model: str, cli_model: str
+) -> None:
+    """AC19: an empty name, an alias or a valid slug reaches argv as the token after ``--model``."""
+    assert _text_deltas(await collect_stream(_provider(fake_agy), make_request(model=model))) == [
+        "PONG"
+    ]
+    (turn,) = fake_agy.turns()
+    argv = turn["argv"]
+    assert argv[argv.index("--model") + 1] == cli_model
+    assert not any(token.startswith("--model=") for token in argv)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("cli_path", ""),
+        ("cli_path", "-agy"),
+        ("cli_path", "--dangerously-skip-permissions"),
+        ("cli_path", "/opt/my agy"),
+        ("cli_path", "agy\n"),
+        ("default_model", ""),
+        ("default_model", "--agent"),
+        ("default_model", "gemini flash"),
+    ],
+)
+def test_antigravity_refuses_an_unsafe_cli_path_or_default_model(field: str, value: str) -> None:
+    """AC19: the settings values that reach argv are held to the same rule, at construction."""
+    with pytest.raises(InvalidRequestError):
+        AntigravityProvider(ProviderConfig(api_key="antigravity-cli"), **{field: value})
 
 
 async def test_antigravity_runs_the_text_only_agent_in_a_fresh_workdir(

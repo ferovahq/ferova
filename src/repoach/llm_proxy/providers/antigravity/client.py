@@ -19,6 +19,9 @@ user's own ``agy`` settings, agents or hooks allow:
 * each message of the flattened prompt sits between delimiter lines that
   carry a nonce drawn per turn, so message text cannot forge a role
   header (G12);
+* every argv value taken from the request or the settings (the model
+  slug, the executable path) must match a strict allow pattern before
+  anything is spawned, so none can pass for a flag (G14);
 * an ``agy`` older than :data:`AGY_MIN_VERSION` is refused (G8);
 * a tool step on stdout discards the turn and kills the child's process
   group (G7, detective: it cannot undo a tool that already started).
@@ -64,7 +67,11 @@ from repoach.llm_proxy.providers.cli_common import (
     role_of,
 )
 from repoach.llm_proxy.providers.defaults import AGY_DEFAULT_MODEL
-from repoach.llm_proxy.providers.exceptions import OutputCapExceededError, ProviderError
+from repoach.llm_proxy.providers.exceptions import (
+    InvalidRequestError,
+    OutputCapExceededError,
+    ProviderError,
+)
 from repoach.llm_proxy.providers.rate_limit import GlobalRateLimiter
 
 AGY_LOG_PREFIX = "ANTIGRAVITY"
@@ -136,6 +143,16 @@ during the version probe or a turn
 AGY_STDOUT_LINE_LIMIT = 64 * 1024 * 1024
 """Longest single NDJSON line read from ``agy`` (the ``result`` line holds the whole reply)."""
 
+AGY_MODEL_SLUG_PATTERN = r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}"
+"""The only shape a ``--model`` value may take (G14): no leading dash, no whitespace."""
+
+AGY_CLI_PATH_PATTERN = r"[^\s\x00-\x1f\x7f-][^\s\x00-\x1f\x7f]{0,4095}"
+"""The only shape the ``agy`` executable path may take (G14).
+
+No leading dash, no whitespace and no control character. Kept as a plain
+string: the module's only compiled pattern is the version regex (AC11).
+"""
+
 _VERSION_RE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
 
 
@@ -190,6 +207,26 @@ def parse_agy_version(text: str) -> tuple[int, int, int] | None:
         return None
     major, minor, patch = (int(part) for part in match.groups())
     return major, minor, patch
+
+
+def checked_argv_value(name: str, value: str, pattern: str) -> str:
+    """Return ``value`` when the whole of it matches ``pattern``, else refuse it (G14).
+
+    Every ``agy`` argv token taken from request or settings data goes
+    through here before any child is spawned, so none can start with a
+    dash or carry whitespace and be read by ``agy`` as a flag of its own.
+
+    Args:
+        name: What the value is, for the error text.
+        value: The candidate argv token.
+        pattern: The allow pattern the whole value must match.
+
+    Raises:
+        InvalidRequestError: ``value`` does not match ``pattern``.
+    """
+    if re.fullmatch(pattern, value) is None:
+        raise InvalidRequestError(f"agy {name} {value[:200]!r} is not a valid {name}")
+    return value
 
 
 def _json_object(line: str) -> dict[str, Any] | None:
@@ -361,8 +398,14 @@ class AntigravityProvider(BaseProvider):
             workdir_parent: Directory the per-turn workdirs are created
                 in; :func:`default_workdir_parent` when None. It must be
                 a private 0700 directory of the current user.
+
+        Raises:
+            InvalidRequestError: ``cli_path``, the executable it resolves to,
+                or ``default_model`` is not a safe argv value (G14).
         """
         super().__init__(config)
+        checked_argv_value("cli path", cli_path, AGY_CLI_PATH_PATTERN)
+        checked_argv_value("model", default_model, AGY_MODEL_SLUG_PATTERN)
         resolved = shutil.which(cli_path)
         if resolved is None:
             logger.warning(
@@ -370,7 +413,7 @@ class AntigravityProvider(BaseProvider):
                 AGY_LOG_PREFIX,
                 cli_path,
             )
-        self._cli_path = resolved or cli_path
+        self._cli_path = checked_argv_value("cli path", resolved or cli_path, AGY_CLI_PATH_PATTERN)
         self._default_model = default_model
         self._subprocess_timeout = subprocess_timeout
         self._workdir_parent = workdir_parent
@@ -646,12 +689,21 @@ class AntigravityProvider(BaseProvider):
 
         ``antigravity/`` is stripped; an empty name is the default model, a
         tier alias (``opus``, ``sonnet``, ``haiku``) maps through
-        :data:`AGY_TIER_MODELS`, and anything else is passed verbatim.
+        :data:`AGY_TIER_MODELS`, and anything else is passed verbatim once
+        it matches :data:`AGY_MODEL_SLUG_PATTERN` (G14). It travels as the
+        separate token after ``--model``: no ``--model=<slug>`` form is
+        documented for ``agy``.
+
+        Raises:
+            InvalidRequestError: The resolved slug is not a safe argv value;
+                nothing has been spawned.
         """
         slug = (requested or "").removeprefix("antigravity/").strip()
         if not slug:
             return self._default_model
-        return AGY_TIER_MODELS.get(slug.lower(), slug)
+        return checked_argv_value(
+            "model", AGY_TIER_MODELS.get(slug.lower(), slug), AGY_MODEL_SLUG_PATTERN
+        )
 
     @classmethod
     def _build_full_prompt(cls, request: Any) -> str:
