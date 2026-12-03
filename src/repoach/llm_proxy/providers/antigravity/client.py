@@ -11,8 +11,9 @@ user's own ``agy`` settings, agents or hooks allow:
 * the model gets a text-only agent whose only tool is ``finish`` (G6, the
   one preventive layer);
 * ``--settings`` denies every permission action ``agy`` documents (G5);
-* each turn runs in a fresh workdir that no repository or ``.agents``
-  tree encloses (G9);
+* each turn runs in a fresh workdir inside a private 0700 directory of
+  the current user that no repository or ``.agents`` tree encloses,
+  re-checked just before the spawn (G9);
 * the child environment is the repo's single secret scrubber plus a
   three-name keep-list, with self-update disabled (G10);
 * an ``agy`` older than :data:`AGY_MIN_VERSION` is refused (G8);
@@ -28,6 +29,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import tempfile
 import uuid
 from collections.abc import AsyncIterator, Mapping
@@ -131,6 +133,9 @@ during the version probe or a turn
 AGY_WORKDIR_MARKERS: tuple[str, ...] = (".git", ".agents", ".agent", "_agents", "_agent")
 """Entries that make ``agy`` load customizations from an ancestor of the cwd (F9)."""
 
+AGY_WORKDIR_SUBPATH: tuple[str, ...] = ("repoach", "antigravity")
+"""Path, under the XDG runtime or cache dir, of the private workdir parent (G9)."""
+
 AGY_STDOUT_LINE_LIMIT = 64 * 1024 * 1024
 """Longest single NDJSON line read from ``agy`` (the ``result`` line holds the whole reply)."""
 
@@ -194,21 +199,73 @@ def parse_agy_version(text: str) -> tuple[int, int, int] | None:
     return major, minor, patch
 
 
-def make_turn_workdir(parent: Path | None = None) -> Path:
-    """Create a fresh per-turn workdir holding only the text-only agent file.
+def _is_own_directory(path: Path) -> bool:
+    """Return whether ``path`` is a directory (not a symlink) owned by the current user."""
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        logger.debug("{}_RUNTIME_DIR_UNUSABLE: {}: {}", AGY_LOG_PREFIX, path, exc)
+        return False
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+
+
+def default_workdir_parent() -> Path:
+    """Return the private directory per-turn workdirs are created in by default.
+
+    It is :data:`AGY_WORKDIR_SUBPATH` under ``$XDG_RUNTIME_DIR`` when that
+    is set to an absolute directory the current user owns, else under
+    ``$XDG_CACHE_HOME`` (when absolute) or ``~/.cache``. The shared,
+    world-writable system temp dir is never used: another local user could
+    plant a ``.git`` or ``.agents`` entry in it (SP-PROVIDER-ANTIGRAVITY-CLI
+    G9).
+    """
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    if runtime and Path(runtime).is_absolute() and _is_own_directory(Path(runtime)):
+        base = Path(runtime)
+    else:
+        cache = os.environ.get("XDG_CACHE_HOME", "")
+        base = Path(cache) if cache and Path(cache).is_absolute() else Path.home() / ".cache"
+    return base.joinpath(*AGY_WORKDIR_SUBPATH)
+
+
+def ensure_private_directory(path: Path) -> Path:
+    """Create ``path`` with mode 0700 when missing, then prove it is private.
 
     Args:
-        parent: Directory to create it in; the system temp dir when None.
+        path: The directory per-turn workdirs are created in.
 
     Returns:
-        The new directory, ``<dir>/.agents/agents/repoach-text-only.md``
-        written inside it.
+        ``path`` resolved.
 
     Raises:
-        AgyWorkdirError: ``parent`` or one of its ancestors holds an entry
-            of :data:`AGY_WORKDIR_MARKERS`; nothing is created.
+        AgyWorkdirError: It cannot be created, is a symlink or not a
+            directory, is owned by another user, or its mode is not
+            exactly 0700.
     """
-    base = Path(parent if parent is not None else tempfile.gettempdir()).resolve()
+    try:
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        info = path.lstat()
+    except OSError as exc:
+        raise AgyWorkdirError(f"agy workdir parent {path} is unusable: {exc}") from exc
+    if not stat.S_ISDIR(info.st_mode):
+        raise AgyWorkdirError(f"agy workdir parent {path} is not a plain directory")
+    if info.st_uid != os.getuid():
+        raise AgyWorkdirError(
+            f"agy workdir parent {path} is owned by uid {info.st_uid}, not {os.getuid()}"
+        )
+    mode = stat.S_IMODE(info.st_mode)
+    if mode != 0o700:
+        raise AgyWorkdirError(f"agy workdir parent {path} has mode {mode:04o}, not 0700")
+    return path.resolve()
+
+
+def refuse_marked_ancestors(base: Path) -> None:
+    """Refuse ``base`` when it or an ancestor holds an :data:`AGY_WORKDIR_MARKERS` entry.
+
+    Raises:
+        AgyWorkdirError: A marker exists; ``agy`` would load repository or
+            user customizations from it.
+    """
     for ancestor in (base, *base.parents):
         for marker in AGY_WORKDIR_MARKERS:
             if (ancestor / marker).exists():
@@ -216,6 +273,41 @@ def make_turn_workdir(parent: Path | None = None) -> Path:
                     f"agy workdir refused: {ancestor / marker} would let agy load "
                     "repository or user customizations"
                 )
+
+
+def check_turn_workdir(workdir: Path) -> None:
+    """Re-prove a turn's workdir just before ``agy`` is spawned in it.
+
+    The parent must still be a private 0700 directory of the current user
+    and no ancestor may have gained a marker since :func:`make_turn_workdir`
+    ran (the workdir's own ``.agents`` tree is the text-only agent).
+
+    Raises:
+        AgyWorkdirError: Either condition no longer holds.
+    """
+    ensure_private_directory(workdir.parent)
+    refuse_marked_ancestors(workdir.parent)
+
+
+def make_turn_workdir(parent: Path | None = None) -> Path:
+    """Create a fresh per-turn workdir holding only the text-only agent file.
+
+    Args:
+        parent: Directory to create it in; :func:`default_workdir_parent`
+            when None. Either way it must be a private 0700 directory of
+            the current user (created when missing).
+
+    Returns:
+        The new directory, ``<dir>/.agents/agents/repoach-text-only.md``
+        written inside it.
+
+    Raises:
+        AgyWorkdirError: ``parent`` is not private, or it or one of its
+            ancestors holds an entry of :data:`AGY_WORKDIR_MARKERS`; no
+            workdir is created.
+    """
+    base = ensure_private_directory(parent if parent is not None else default_workdir_parent())
+    refuse_marked_ancestors(base)
     workdir = Path(tempfile.mkdtemp(prefix="repoach_antigravity_", dir=base))
     agent_file = workdir / ".agents" / "agents" / f"{AGY_TEXT_ONLY_AGENT}.md"
     agent_file.parent.mkdir(parents=True)
@@ -358,7 +450,8 @@ class AntigravityProvider(BaseProvider):
             default_model: ``agy`` slug used when the request names no model.
             subprocess_timeout: Hard cap in seconds on a single turn.
             workdir_parent: Directory the per-turn workdirs are created
-                in; the system temp dir when None.
+                in; :func:`default_workdir_parent` when None. It must be
+                a private 0700 directory of the current user.
         """
         super().__init__(config)
         resolved = shutil.which(cli_path)
@@ -446,6 +539,7 @@ class AntigravityProvider(BaseProvider):
                 await self._global_rate_limiter.wait_if_blocked()
                 await self._ensure_version(req_tag)
                 workdir = make_turn_workdir(self._workdir_parent)
+                check_turn_workdir(workdir)
                 proc = await asyncio.create_subprocess_exec(
                     *cmd,
                     stdin=asyncio.subprocess.PIPE,

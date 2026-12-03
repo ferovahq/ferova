@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -32,6 +33,7 @@ from repoach.llm_proxy.providers.antigravity import (
     AgyVersionError,
     AgyWorkdirError,
     AntigravityProvider,
+    client,
     make_turn_workdir,
     scrub_antigravity_env,
 )
@@ -175,18 +177,20 @@ def _outside_any_repository(path: Path) -> bool:
 
 @pytest.fixture(autouse=True)
 def temp_root_outside_any_repository(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
-    """Point the system temp dir at a fresh directory no repository encloses.
+    """Point ``XDG_RUNTIME_DIR`` at a fresh private directory no repository encloses.
 
-    The provider refuses a workdir under a ``.git`` or ``.agents`` tree (G9),
-    and pytest's own ``tmp_path`` may sit inside one (a ``TMPDIR`` under a
-    checkout). The fake ``agy`` itself still lives under ``tmp_path``.
+    The provider puts its workdirs under ``$XDG_RUNTIME_DIR/repoach/antigravity``
+    and refuses one under a ``.git`` or ``.agents`` tree (G9); pytest's own
+    ``tmp_path`` may sit inside one (a ``TMPDIR`` under a checkout). The
+    root comes from ``mkdtemp``, so it is 0700 and owned by the test user.
+    The fake ``agy`` itself still lives under ``tmp_path``.
     """
     candidates = (Path(tempfile.gettempdir()), Path("/tmp"), Path("/var/tmp"), Path("/dev/shm"))
     base = next((c for c in candidates if c.is_dir() and _outside_any_repository(c)), None)
     if base is None:
         pytest.fail(f"no temp dir outside a repository among {[str(c) for c in candidates]}")
     root = Path(tempfile.mkdtemp(prefix="agy_test_root_", dir=base))
-    monkeypatch.setattr(tempfile, "tempdir", str(root))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(root))
     yield root
     shutil.rmtree(root)
 
@@ -460,6 +464,7 @@ async def test_antigravity_runs_the_text_only_agent_in_a_fresh_workdir(
     fake_agy: FakeAgy, temp_root_outside_any_repository: Path
 ) -> None:
     """AC7: each turn runs in its own workdir holding only the text-only agent file."""
+    private_parent = (temp_root_outside_any_repository / "repoach" / "antigravity").resolve()
     provider = _provider(fake_agy)
     for _ in range(2):
         await _collect(provider, _request())
@@ -469,7 +474,8 @@ async def test_antigravity_runs_the_text_only_agent_in_a_fresh_workdir(
     assert first["cwd"] != second["cwd"]
     for turn in (first, second):
         cwd = Path(turn["cwd"])
-        assert cwd.parent == temp_root_outside_any_repository.resolve()
+        assert cwd.parent == private_parent
+        assert stat.S_IMODE(private_parent.stat().st_mode) == 0o700
         assert turn["files"] == [".agents/agents/repoach-text-only.md"]
         assert "tools: [finish]" in turn["agent"]
         assert not any((ancestor / ".git").exists() for ancestor in cwd.parents)
@@ -622,8 +628,6 @@ def test_antigravity_module_defines_no_secret_marker_list_of_its_own() -> None:
     The only marker tuple is ``AGY_WORKDIR_MARKERS`` (repository directory
     names, not secrets) and the only compiled pattern is the version regex.
     """
-    from repoach.llm_proxy.providers.antigravity import client
-
     marker_names = {name for name in vars(client) if "MARKER" in name.upper()}
     assert marker_names == {"AGY_WORKDIR_MARKERS"}
     patterns = {name for name, value in vars(client).items() if isinstance(value, re.Pattern)}
@@ -667,7 +671,8 @@ async def test_antigravity_refuses_a_workdir_inside_a_repository(
     """AC12: a workdir parent under a .git tree raises AgyWorkdirError and spawns no turn."""
     repo = temp_root_outside_any_repository / "repo"
     nested = repo / "nested"
-    nested.mkdir(parents=True)
+    nested.mkdir(parents=True, mode=0o700)
+    nested.chmod(0o700)
     make_turn_workdir(nested)
     for leftover in nested.iterdir():
         shutil.rmtree(leftover)
@@ -680,6 +685,88 @@ async def test_antigravity_refuses_a_workdir_inside_a_repository(
     assert isinstance(exc, AgyWorkdirError)
     assert fake_agy.turns() == []
     assert list(nested.iterdir()) == []
+
+
+def test_antigravity_default_workdir_parent_is_private(
+    temp_root_outside_any_repository: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC12 (D10): the default parent is a 0700 dir under the runtime dir, else the cache dir."""
+    runtime_parent = temp_root_outside_any_repository / "repoach" / "antigravity"
+    assert client.default_workdir_parent() == runtime_parent
+    workdir = make_turn_workdir()
+    assert workdir.parent == runtime_parent.resolve()
+    assert stat.S_IMODE(runtime_parent.stat().st_mode) == 0o700
+    assert runtime_parent.stat().st_uid == os.getuid()
+
+    cache = temp_root_outside_any_repository / "cache"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
+    assert Path("/").stat().st_uid != os.getuid()
+    for unusable_runtime in ("/", "relative/runtime", ""):
+        monkeypatch.setenv("XDG_RUNTIME_DIR", unusable_runtime)
+        assert client.default_workdir_parent() == cache / "repoach" / "antigravity"
+    monkeypatch.delenv("XDG_RUNTIME_DIR")
+    assert make_turn_workdir().parent == (cache / "repoach" / "antigravity").resolve()
+    assert stat.S_IMODE((cache / "repoach" / "antigravity").stat().st_mode) == 0o700
+
+    monkeypatch.setenv("XDG_CACHE_HOME", "relative/cache")
+    assert client.default_workdir_parent() == Path.home() / ".cache" / "repoach" / "antigravity"
+
+
+async def test_antigravity_refuses_a_workdir_parent_that_is_not_private(
+    fake_agy: FakeAgy, temp_root_outside_any_repository: Path
+) -> None:
+    """AC12 (D10): a parent with another mode, a symlink, or another owner is refused."""
+    loose = temp_root_outside_any_repository / "loose"
+    loose.mkdir()
+    loose.chmod(0o755)
+    with pytest.raises(AgyWorkdirError, match="mode 0755, not 0700"):
+        make_turn_workdir(loose)
+    assert list(loose.iterdir()) == []
+
+    target = temp_root_outside_any_repository / "target"
+    target.mkdir(mode=0o700)
+    link = temp_root_outside_any_repository / "link"
+    link.symlink_to(target, target_is_directory=True)
+    with pytest.raises(AgyWorkdirError, match="not a plain directory"):
+        make_turn_workdir(link)
+    assert list(target.iterdir()) == []
+
+    assert Path("/").stat().st_uid != os.getuid()
+    with pytest.raises(AgyWorkdirError, match="owned by uid"):
+        make_turn_workdir(Path("/"))
+
+    _, exc = await _collect_until_error(_provider(fake_agy, workdir_parent=loose), _request())
+    assert isinstance(exc, AgyWorkdirError)
+    assert fake_agy.turns() == []
+    assert list(loose.iterdir()) == []
+
+
+async def test_antigravity_rechecks_markers_just_before_spawn(
+    fake_agy: FakeAgy, temp_root_outside_any_repository: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC12 (D10): a ``.git`` planted after the workdir is set up and before the spawn is refused.
+
+    The wrapper stands in for another process racing the provider: it lets
+    the real :func:`make_turn_workdir` run, then plants the marker. The
+    check under test, ``check_turn_workdir`` before the spawn, is not touched.
+    """
+    real_make_turn_workdir = client.make_turn_workdir
+    created: list[Path] = []
+
+    def make_then_plant(parent: Path | None = None) -> Path:
+        workdir = real_make_turn_workdir(parent)
+        created.append(workdir)
+        (temp_root_outside_any_repository / ".git").mkdir()
+        return workdir
+
+    monkeypatch.setattr(client, "make_turn_workdir", make_then_plant)
+    emitted, exc = await _collect_until_error(_provider(fake_agy), _request())
+    assert isinstance(exc, AgyWorkdirError)
+    assert ".git would let agy load" in str(exc)
+    assert _text_deltas(emitted) == [str(exc)]
+    assert fake_agy.turns() == []
+    assert len(created) == 1
+    assert not created[0].exists()
 
 
 def test_antigravity_module_imports_in_a_fresh_interpreter() -> None:

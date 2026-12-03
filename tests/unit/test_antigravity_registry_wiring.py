@@ -29,13 +29,13 @@ from tests.unit.test_antigravity_cli_provider import (
 
 @pytest.fixture(autouse=True)
 def temp_root_outside_any_repository(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
-    """Point the system temp dir at a fresh directory no repository encloses."""
+    """Point ``XDG_RUNTIME_DIR`` at a fresh private directory no repository encloses."""
     candidates = (Path(tempfile.gettempdir()), Path("/tmp"), Path("/var/tmp"), Path("/dev/shm"))
     base = next((c for c in candidates if c.is_dir() and _outside_any_repository(c)), None)
     if base is None:
         pytest.fail(f"no temp dir outside a repository among {[str(c) for c in candidates]}")
     root = Path(tempfile.mkdtemp(prefix="agy_test_root_", dir=base))
-    monkeypatch.setattr(tempfile, "tempdir", str(root))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(root))
     yield root
     shutil.rmtree(root)
 
