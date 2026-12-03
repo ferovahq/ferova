@@ -47,7 +47,6 @@ from repoach.llm_proxy.core.anthropic import (
     append_request_id,
 )
 from repoach.llm_proxy.providers.antigravity.workdir import (
-    AGY_LOG_PREFIX,
     AGY_TEXT_ONLY_AGENT,
     _remove_workdir,
     check_turn_workdir,
@@ -67,6 +66,9 @@ from repoach.llm_proxy.providers.cli_common import (
 from repoach.llm_proxy.providers.defaults import AGY_DEFAULT_MODEL
 from repoach.llm_proxy.providers.exceptions import OutputCapExceededError, ProviderError
 from repoach.llm_proxy.providers.rate_limit import GlobalRateLimiter
+
+AGY_LOG_PREFIX = "ANTIGRAVITY"
+"""Prefix of every log tag this provider emits, the child teardown tags included."""
 
 AGY_MIN_VERSION: tuple[int, int, int] = (1, 5, 8)
 """Oldest ``agy`` honouring ``mcp(...)`` deny rules for eager MCP tools (F10)."""
@@ -445,7 +447,7 @@ class AntigravityProvider(BaseProvider):
             try:
                 await self._global_rate_limiter.wait_if_blocked()
                 await self._ensure_version(req_tag)
-                workdir = make_turn_workdir(self._workdir_parent)
+                workdir = make_turn_workdir(self._workdir_parent, log_prefix=AGY_LOG_PREFIX)
                 check_turn_workdir(workdir)
                 proc = await asyncio.create_subprocess_exec(
                     *cmd,
@@ -512,7 +514,7 @@ class AntigravityProvider(BaseProvider):
                     )
                     unregister_pid(proc.pid)
                 if workdir is not None:
-                    _remove_workdir(workdir, req_tag)
+                    _remove_workdir(workdir, req_tag, AGY_LOG_PREFIX)
 
         for event in sse.close_content_blocks():
             yield event

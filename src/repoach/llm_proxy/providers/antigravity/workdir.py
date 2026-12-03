@@ -17,9 +17,6 @@ from loguru import logger
 
 from repoach.llm_proxy.providers.exceptions import ProviderError
 
-AGY_LOG_PREFIX = "ANTIGRAVITY"
-"""Prefix of every log tag this provider emits, the child teardown tags included."""
-
 AGY_TEXT_ONLY_AGENT = "repoach-text-only"
 """Name of the workspace agent every turn runs as (G6)."""
 
@@ -43,17 +40,20 @@ class AgyWorkdirError(ProviderError):
     """The per-turn workdir would sit inside a repository or an ``.agents`` tree."""
 
 
-def _is_own_directory(path: Path) -> bool:
-    """Return whether ``path`` is a directory (not a symlink) owned by the current user."""
+def _is_own_directory(path: Path, log_prefix: str) -> bool:
+    """Return whether ``path`` is a directory (not a symlink) owned by the current user.
+
+    A failed ``lstat`` is logged under ``log_prefix`` and counts as no.
+    """
     try:
         info = path.lstat()
     except OSError as exc:
-        logger.debug("{}_RUNTIME_DIR_UNUSABLE: {}: {}", AGY_LOG_PREFIX, path, exc)
+        logger.debug("{}_RUNTIME_DIR_UNUSABLE: {}: {}", log_prefix, path, exc)
         return False
     return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
 
 
-def default_workdir_location() -> tuple[Path, tuple[str, ...]]:
+def default_workdir_location(log_prefix: str) -> tuple[Path, tuple[str, ...]]:
     """Return the trusted root of the default workdir parent and the components below it.
 
     The root is ``$XDG_RUNTIME_DIR`` when that is set to an absolute
@@ -66,9 +66,12 @@ def default_workdir_location() -> tuple[Path, tuple[str, ...]]:
     local user could plant a ``.git`` or ``.agents`` entry in it
     (SP-PROVIDER-ANTIGRAVITY-CLI G9). Nothing is resolved here, so a
     symlink stays visible to :func:`ensure_private_chain`.
+
+    Args:
+        log_prefix: Prefix of the log tags emitted here, owned by the caller.
     """
     runtime = os.environ.get("XDG_RUNTIME_DIR", "")
-    if runtime and Path(runtime).is_absolute() and _is_own_directory(Path(runtime)):
+    if runtime and Path(runtime).is_absolute() and _is_own_directory(Path(runtime), log_prefix):
         return Path(runtime), AGY_WORKDIR_SUBPATH
     home = Path.home()
     cache_env = os.environ.get("XDG_CACHE_HOME", "")
@@ -78,9 +81,13 @@ def default_workdir_location() -> tuple[Path, tuple[str, ...]]:
     return cache, AGY_WORKDIR_SUBPATH
 
 
-def default_workdir_parent() -> Path:
-    """Return the private directory per-turn workdirs are created in by default (G9)."""
-    root, components = default_workdir_location()
+def default_workdir_parent(log_prefix: str) -> Path:
+    """Return the private directory per-turn workdirs are created in by default (G9).
+
+    Args:
+        log_prefix: Prefix of the log tags emitted while locating it.
+    """
+    root, components = default_workdir_location(log_prefix)
     return root.joinpath(*components)
 
 
@@ -104,20 +111,20 @@ def _check_chain_component(path: Path, info: os.stat_result) -> None:
         )
 
 
-def _lstat_or_create(path: Path) -> os.stat_result:
+def _lstat_or_create(path: Path, log_prefix: str) -> os.stat_result:
     """Return ``lstat(path)``, creating ``path`` with mode 0700 first when it is missing."""
     try:
         return path.lstat()
     except FileNotFoundError as missing:
-        logger.debug("{}_WORKDIR_COMPONENT_CREATE: {}: {}", AGY_LOG_PREFIX, path, missing)
+        logger.debug("{}_WORKDIR_COMPONENT_CREATE: {}: {}", log_prefix, path, missing)
     try:
         path.mkdir(mode=0o700)
     except FileExistsError as raced:
-        logger.debug("{}_WORKDIR_COMPONENT_RACE: {}: {}", AGY_LOG_PREFIX, path, raced)
+        logger.debug("{}_WORKDIR_COMPONENT_RACE: {}: {}", log_prefix, path, raced)
     return path.lstat()
 
 
-def ensure_private_chain(root: Path, components: tuple[str, ...]) -> Path:
+def ensure_private_chain(root: Path, components: tuple[str, ...], log_prefix: str) -> Path:
     """Prove every directory from ``root`` down to the default parent is the user's own.
 
     Each path is checked with ``lstat`` (a symlink is never followed): the
@@ -129,6 +136,7 @@ def ensure_private_chain(root: Path, components: tuple[str, ...]) -> Path:
     Args:
         root: The trusted root (``$XDG_RUNTIME_DIR``, ``$HOME`` or the cache dir).
         components: The path components from ``root`` to the parent.
+        log_prefix: Prefix of the log tags emitted while creating components.
 
     Returns:
         The unresolved parent, ``root`` joined with ``components``.
@@ -144,7 +152,7 @@ def ensure_private_chain(root: Path, components: tuple[str, ...]) -> Path:
         _check_chain_component(path, path.lstat())
         for component in components:
             path = path / component
-            _check_chain_component(path, _lstat_or_create(path))
+            _check_chain_component(path, _lstat_or_create(path, log_prefix))
     except OSError as exc:
         raise AgyWorkdirError(f"agy workdir path component {path} is unusable: {exc}") from exc
     return path
@@ -211,7 +219,7 @@ def check_turn_workdir(workdir: Path) -> None:
     refuse_marked_ancestors(workdir.parent)
 
 
-def make_turn_workdir(parent: Path | None = None) -> Path:
+def make_turn_workdir(parent: Path | None = None, *, log_prefix: str) -> Path:
     """Create a fresh per-turn workdir holding only the text-only agent file.
 
     Args:
@@ -220,6 +228,8 @@ def make_turn_workdir(parent: Path | None = None) -> Path:
             then proven by :func:`ensure_private_chain`. Either way it must
             be a private 0700 directory of the current user (created when
             missing).
+        log_prefix: Prefix of the log tags emitted while preparing the
+            default parent, owned by the caller.
 
     Returns:
         The new directory, ``<dir>/.agents/agents/repoach-text-only.md``
@@ -232,7 +242,7 @@ def make_turn_workdir(parent: Path | None = None) -> Path:
             workdir is created.
     """
     if parent is None:
-        parent = ensure_private_chain(*default_workdir_location())
+        parent = ensure_private_chain(*default_workdir_location(log_prefix), log_prefix)
     base = ensure_private_directory(parent)
     refuse_marked_ancestors(base)
     workdir = Path(tempfile.mkdtemp(prefix="repoach_antigravity_", dir=base))
@@ -242,14 +252,14 @@ def make_turn_workdir(parent: Path | None = None) -> Path:
     return workdir
 
 
-def _remove_workdir(workdir: Path, req_tag: str) -> None:
-    """Remove a turn's workdir, logging (not raising) a failure."""
+def _remove_workdir(workdir: Path, req_tag: str, log_prefix: str) -> None:
+    """Remove a turn's workdir, logging (not raising) a failure under ``log_prefix``."""
     try:
         shutil.rmtree(workdir)
     except OSError as exc:
         logger.warning(
             "{}_WORKDIR_CLEANUP_FAILED:{} could not remove {}: {}",
-            AGY_LOG_PREFIX,
+            log_prefix,
             req_tag,
             workdir,
             exc,

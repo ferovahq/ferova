@@ -39,6 +39,7 @@ from repoach.llm_proxy.providers.antigravity import (
     scrub_antigravity_env,
 )
 from repoach.llm_proxy.providers.antigravity import workdir as workdir_module
+from repoach.llm_proxy.providers.antigravity.client import AGY_LOG_PREFIX
 from repoach.llm_proxy.providers.antigravity.workdir import AGY_WORKDIR_MARKERS
 from repoach.llm_proxy.providers.base import ProviderConfig
 from repoach.llm_proxy.providers.exceptions import (
@@ -948,12 +949,12 @@ async def test_antigravity_refuses_a_workdir_inside_a_repository(
     nested = repo / "nested"
     nested.mkdir(parents=True, mode=0o700)
     nested.chmod(0o700)
-    make_turn_workdir(nested)
+    make_turn_workdir(nested, log_prefix=AGY_LOG_PREFIX)
     for leftover in nested.iterdir():
         shutil.rmtree(leftover)
     (repo / ".git").mkdir()
     with pytest.raises(AgyWorkdirError):
-        make_turn_workdir(nested)
+        make_turn_workdir(nested, log_prefix=AGY_LOG_PREFIX)
     assert list(nested.iterdir()) == []
 
     _, exc = await _collect_until_error(_provider(fake_agy, workdir_parent=nested), _request())
@@ -967,8 +968,8 @@ def test_antigravity_default_workdir_parent_is_private(
 ) -> None:
     """AC12 (D10): the default parent is a 0700 dir under the runtime dir, else the cache dir."""
     runtime_parent = temp_root_outside_any_repository / "repoach" / "antigravity"
-    assert workdir_module.default_workdir_parent() == runtime_parent
-    workdir = make_turn_workdir()
+    assert workdir_module.default_workdir_parent(AGY_LOG_PREFIX) == runtime_parent
+    workdir = make_turn_workdir(log_prefix=AGY_LOG_PREFIX)
     assert workdir.parent == runtime_parent.resolve()
     assert stat.S_IMODE(runtime_parent.stat().st_mode) == 0o700
     assert runtime_parent.stat().st_uid == os.getuid()
@@ -979,19 +980,31 @@ def test_antigravity_default_workdir_parent_is_private(
     assert Path("/").stat().st_uid != os.getuid()
     for unusable_runtime in ("/", "relative/runtime", ""):
         monkeypatch.setenv("XDG_RUNTIME_DIR", unusable_runtime)
-        assert workdir_module.default_workdir_location() == (
+        assert workdir_module.default_workdir_location(AGY_LOG_PREFIX) == (
             home,
             ("cache", "repoach", "antigravity"),
         )
-        assert workdir_module.default_workdir_parent() == cache / "repoach" / "antigravity"
+        assert (
+            workdir_module.default_workdir_parent(AGY_LOG_PREFIX)
+            == cache / "repoach" / "antigravity"
+        )
     monkeypatch.delenv("XDG_RUNTIME_DIR")
-    assert make_turn_workdir().parent == (cache / "repoach" / "antigravity").resolve()
+    assert (
+        make_turn_workdir(log_prefix=AGY_LOG_PREFIX).parent
+        == (cache / "repoach" / "antigravity").resolve()
+    )
     for created in (cache, cache / "repoach", cache / "repoach" / "antigravity"):
         assert stat.S_IMODE(created.lstat().st_mode) == 0o700
 
     monkeypatch.setenv("XDG_CACHE_HOME", "relative/cache")
-    assert workdir_module.default_workdir_location() == (home, (".cache", "repoach", "antigravity"))
-    assert workdir_module.default_workdir_parent() == home / ".cache" / "repoach" / "antigravity"
+    assert workdir_module.default_workdir_location(AGY_LOG_PREFIX) == (
+        home,
+        (".cache", "repoach", "antigravity"),
+    )
+    assert (
+        workdir_module.default_workdir_parent(AGY_LOG_PREFIX)
+        == home / ".cache" / "repoach" / "antigravity"
+    )
 
 
 def _private_home(root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -1013,13 +1026,13 @@ def test_antigravity_default_parent_refuses_a_symlinked_ancestor(
     elsewhere.mkdir(mode=0o700)
     (temp_root_outside_any_repository / "repoach").symlink_to(elsewhere, target_is_directory=True)
     with pytest.raises(AgyWorkdirError, match="repoach is not a plain directory"):
-        make_turn_workdir()
+        make_turn_workdir(log_prefix=AGY_LOG_PREFIX)
     assert list(elsewhere.iterdir()) == []
 
     home = _private_home(temp_root_outside_any_repository, monkeypatch)
     (home / ".cache").symlink_to(elsewhere, target_is_directory=True)
     with pytest.raises(AgyWorkdirError, match=r"\.cache is not a plain directory"):
-        make_turn_workdir()
+        make_turn_workdir(log_prefix=AGY_LOG_PREFIX)
     assert list(elsewhere.iterdir()) == []
 
 
@@ -1033,13 +1046,13 @@ def test_antigravity_default_parent_refuses_a_group_or_world_writable_ancestor(
     cache.mkdir(mode=0o700)
     cache.chmod(mode)
     with pytest.raises(AgyWorkdirError, match=f"group- or world-writable \\(mode {mode:04o}\\)"):
-        make_turn_workdir()
+        make_turn_workdir(log_prefix=AGY_LOG_PREFIX)
     assert list(cache.iterdir()) == []
 
     cache.chmod(0o700)
     home.chmod(mode)
     with pytest.raises(AgyWorkdirError, match="group- or world-writable"):
-        make_turn_workdir()
+        make_turn_workdir(log_prefix=AGY_LOG_PREFIX)
     assert list(cache.iterdir()) == []
 
 
@@ -1050,15 +1063,18 @@ def test_antigravity_default_parent_refuses_a_foreign_cache_home(
     _private_home(temp_root_outside_any_repository, monkeypatch)
     assert Path("/").stat().st_uid != os.getuid()
     monkeypatch.setenv("XDG_CACHE_HOME", "/")
-    assert workdir_module.default_workdir_location() == (Path("/"), ("repoach", "antigravity"))
+    assert workdir_module.default_workdir_location(AGY_LOG_PREFIX) == (
+        Path("/"),
+        ("repoach", "antigravity"),
+    )
     with pytest.raises(AgyWorkdirError, match="component / is owned by uid"):
-        make_turn_workdir()
+        make_turn_workdir(log_prefix=AGY_LOG_PREFIX)
     assert not Path("/repoach").exists()
 
     monkeypatch.delenv("XDG_CACHE_HOME")
     monkeypatch.setenv("HOME", "/")
     with pytest.raises(AgyWorkdirError, match="component / is owned by uid"):
-        make_turn_workdir()
+        make_turn_workdir(log_prefix=AGY_LOG_PREFIX)
     assert not Path("/.cache/repoach").exists()
 
 
@@ -1070,7 +1086,7 @@ async def test_antigravity_refuses_a_workdir_parent_that_is_not_private(
     loose.mkdir()
     loose.chmod(0o755)
     with pytest.raises(AgyWorkdirError, match="mode 0755, not 0700"):
-        make_turn_workdir(loose)
+        make_turn_workdir(loose, log_prefix=AGY_LOG_PREFIX)
     assert list(loose.iterdir()) == []
 
     target = temp_root_outside_any_repository / "target"
@@ -1078,12 +1094,12 @@ async def test_antigravity_refuses_a_workdir_parent_that_is_not_private(
     link = temp_root_outside_any_repository / "link"
     link.symlink_to(target, target_is_directory=True)
     with pytest.raises(AgyWorkdirError, match="not a plain directory"):
-        make_turn_workdir(link)
+        make_turn_workdir(link, log_prefix=AGY_LOG_PREFIX)
     assert list(target.iterdir()) == []
 
     assert Path("/").stat().st_uid != os.getuid()
     with pytest.raises(AgyWorkdirError, match="owned by uid"):
-        make_turn_workdir(Path("/"))
+        make_turn_workdir(Path("/"), log_prefix=AGY_LOG_PREFIX)
 
     _, exc = await _collect_until_error(_provider(fake_agy, workdir_parent=loose), _request())
     assert isinstance(exc, AgyWorkdirError)
@@ -1103,8 +1119,8 @@ async def test_antigravity_rechecks_markers_just_before_spawn(
     real_make_turn_workdir = client.make_turn_workdir
     created: list[Path] = []
 
-    def make_then_plant(parent: Path | None = None) -> Path:
-        workdir = real_make_turn_workdir(parent)
+    def make_then_plant(parent: Path | None = None, *, log_prefix: str) -> Path:
+        workdir = real_make_turn_workdir(parent, log_prefix=log_prefix)
         created.append(workdir)
         (temp_root_outside_any_repository / ".git").mkdir()
         return workdir
