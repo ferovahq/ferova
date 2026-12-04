@@ -51,8 +51,7 @@ Issue #362 standardises this trust boundary across all CLI provider kinds.
 
 ## Acceptance Criteria
 
-- [x] AC1: `claude_cli` raises `ProviderConfigError` naming `[provider].cli_path` when `repoach.toml` specifies a relative `cli_path`.
-- [x] AC2: `claude_cli` raises `ProviderConfigError` naming `[provider].cli_path` when `repoach.toml` specifies an absolute `cli_path` resolving inside `route.root` (or a symlink outside pointing inside).
-- [x] AC3: `claude_cli` accepts an absolute `[provider].cli_path` outside `route.root`.
-- [x] AC4: `claude_cli` accepts a relative or workspace-local `cli_path` when set via `REPOACH_CLAUDE_CODE_CLI_PATH` (operator environment).
-- [x] AC5: `antigravity_cli` preserves identical behavior through the shared helper.
+- [x] AC1: `pytest -q tests/unit/test_trusted_cli_path.py::test_claude_cli_refuses_a_relative_toml_cli_path` — `claude_cli` raises `ProviderConfigError` naming `[provider].cli_path` when `repoach.toml` specifies a relative `cli_path`, while the same relative value in `REPOACH_CLAUDE_CODE_CLI_PATH` resolves to that file.
+- [x] AC2: `pytest -q tests/unit/test_trusted_cli_path.py::test_claude_cli_refuses_a_toml_cli_path_inside_the_repository` — `claude_cli` raises `ProviderConfigError` naming `[provider].cli_path` and saying it must not point inside the repository when `repoach.toml` specifies an absolute path into `route.root` (or a symlink outside pointing inside).
+- [x] AC3: `pytest -q tests/unit/test_trusted_cli_path.py::test_claude_cli_accepts_an_absolute_toml_cli_path_outside_the_repository` — an absolute `[provider].cli_path` outside `route.root` resolves to that executable.
+- [x] AC4: `pytest -q tests/unit/test_trusted_cli_path.py::test_antigravity_cli_uses_shared_security_policy` — `antigravity_cli` uses the shared `_trusted_cli_path` policy and rejects relative and inside-repo paths from `repoach.toml`.
