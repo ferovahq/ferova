@@ -203,7 +203,7 @@ def test_doctor_reports_antigravity_route_and_binary(
         f"provider_option=antigravity (agy CLI at {cli}; login or GEMINI_API_KEY)" in result.stdout
     )
     probes = read_calls(cli.parent / "agy_version_calls.jsonl")
-    assert probes
+    assert len(probes) == 1
     for probe in probes:
         assert not set(FOREIGN_SECRETS) & set(probe["env"])
 
