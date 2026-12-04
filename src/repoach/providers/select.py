@@ -583,11 +583,15 @@ def antigravity_cli(route: ProviderRoute) -> str:
     relative value against the process cwd, often the checkout under
     review: the file's ``cli_path`` must therefore be absolute, so a
     committed ``cli_path = "./tools/agy"`` is refused before anything runs.
-    The environment variable is the operator's and keeps any value.
+    A runner's checkout path is predictable, so an absolute file value is
+    also refused when the executable it resolves to, symlinks followed,
+    lies inside ``route.root``. The environment variable is the operator's
+    and keeps any value.
 
     Raises:
         ProviderConfigError: Not found, the message naming where it was
-            looked for; or the file's ``cli_path`` is not absolute.
+            looked for; or the file's ``cli_path`` is not absolute, or
+            resolves inside the repository.
     """
     env_cli = (configured_env_value(("REPOACH_ANTIGRAVITY_CLI_PATH",), route.root) or "").strip()
     if env_cli:
@@ -610,6 +614,14 @@ def antigravity_cli(route: ProviderRoute) -> str:
         raise ProviderConfigError(
             f"provider antigravity: agy CLI not found ({wanted!r}, from {origin}); install "
             "Antigravity CLI and sign in, or set REPOACH_ANTIGRAVITY_CLI_PATH / [provider].cli_path"
+        )
+    if origin == "[provider].cli_path" and Path(found).resolve().is_relative_to(
+        route.root.resolve()
+    ):
+        raise ProviderConfigError(
+            f"provider antigravity: [provider].cli_path in repoach.toml must not point inside "
+            f"the repository, got {wanted!r}; install agy outside {str(route.root)!r} or set "
+            "REPOACH_ANTIGRAVITY_CLI_PATH"
         )
     return found
 

@@ -309,6 +309,44 @@ def test_antigravity_cli_refuses_a_relative_toml_cli_path(
     assert Path(antigravity_cli(resolve_route(clone))).resolve() == planted.resolve()
 
 
+def test_antigravity_cli_refuses_a_toml_cli_path_inside_the_repository(
+    clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC5: an absolute toml cli_path into the checkout, or a symlink to one, is refused.
+
+    A runner's checkout path is predictable, so an absolute path is no proof
+    the binary lives outside the repository content.
+    """
+    planted, _ = write_fake_agy(clone / "tools")
+    outside_link = tmp_path / "link_bin" / "agy"
+    outside_link.parent.mkdir()
+    outside_link.symlink_to(planted)
+    monkeypatch.delenv("REPOACH_ANTIGRAVITY_CLI_PATH", raising=False)
+    for cli_path in (planted.resolve(), outside_link):
+        (clone / "repoach.toml").write_text(
+            f'[repoach]\nschema = 1\n\n[provider]\nkind = "antigravity"\ncli_path = "{cli_path}"\n'
+        )
+        with pytest.raises(ProviderConfigError, match=r"must not point inside") as raised:
+            antigravity_cli(resolve_route(clone))
+        assert r"[provider].cli_path" in str(raised.value)
+        assert "the repository" in str(raised.value)
+
+    monkeypatch.setenv("REPOACH_ANTIGRAVITY_CLI_PATH", str(outside_link))
+    assert antigravity_cli(resolve_route(clone)) == str(outside_link)
+
+
+def test_antigravity_cli_accepts_an_absolute_toml_cli_path_outside_the_repository(
+    clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC5: an absolute toml cli_path outside the checkout resolves to that executable."""
+    outside, _ = write_fake_agy(tmp_path / "outside_bin")
+    (clone / "repoach.toml").write_text(
+        f'[repoach]\nschema = 1\n\n[provider]\nkind = "antigravity"\ncli_path = "{outside}"\n'
+    )
+    monkeypatch.delenv("REPOACH_ANTIGRAVITY_CLI_PATH", raising=False)
+    assert antigravity_cli(resolve_route(clone)) == str(outside)
+
+
 @pytest.mark.parametrize(
     ("script", "message"),
     [
