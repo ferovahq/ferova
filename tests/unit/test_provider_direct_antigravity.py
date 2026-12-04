@@ -425,10 +425,12 @@ def test_hung_version_probe_leaves_no_grandchild(
         encoding="utf-8",
     )
     cli.chmod(0o755)
-    monkeypatch.setattr(select, "LOGIN_PROBE_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(select, "LOGIN_PROBE_TIMEOUT_S", 3.0)
     with pytest.raises(ProviderConfigError, match="did not run") as raised:
         antigravity_version(str(cli))
     assert isinstance(raised.value.__cause__, subprocess.TimeoutExpired)
+    if not pid_file.exists():
+        pytest.fail(f"the fake agy never wrote {pid_file.name} before the 3 s probe timeout")
     grandchild = int(pid_file.read_text(encoding="utf-8").strip())
     deadline = time.monotonic() + 2.0
     gone = False
