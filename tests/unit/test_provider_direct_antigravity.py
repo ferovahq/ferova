@@ -270,6 +270,21 @@ def test_antigravity_cli_never_runs_the_claude_path(
     assert antigravity_cli(resolve_route(clone)) == str(path_cli)
 
 
+def test_antigravity_cli_names_origin_when_toml_cli_path_missing(
+    clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC5: a toml cli_path to a missing file is refused and the error names its origin."""
+    missing = tmp_path / "no-such-agy"
+    (clone / "repoach.toml").write_text(
+        f'[repoach]\nschema = 1\n\n[provider]\nkind = "antigravity"\ncli_path = "{missing}"\n'
+    )
+    monkeypatch.delenv("REPOACH_ANTIGRAVITY_CLI_PATH", raising=False)
+    with pytest.raises(ProviderConfigError, match=r"agy CLI not found") as raised:
+        antigravity_cli(resolve_route(clone))
+    assert str(missing) in str(raised.value)
+    assert r"[provider].cli_path" in str(raised.value)
+
+
 @pytest.mark.parametrize(
     ("script", "message"),
     [
