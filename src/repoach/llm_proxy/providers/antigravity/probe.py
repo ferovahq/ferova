@@ -9,14 +9,15 @@ credential-free environment and in a private temporary directory.
 
 from __future__ import annotations
 
+import re
 import signal
 import subprocess
 import tempfile
 
 from loguru import logger
 
-from repoach.llm_proxy.providers.antigravity.client import AGY_KEPT_ENV, scrub_antigravity_env
 from repoach.llm_proxy.providers.cli_common import send_signal
+from repoach.llm_proxy.providers.exceptions import ProviderError
 
 KILL_DRAIN_TIMEOUT_S = 5.0
 """Seconds the probe waits for the output pipes to close after the group kill."""
@@ -87,6 +88,8 @@ def run_in_own_session(
 
 
 def run_agy_version_probe(cli: str, *, timeout_s: float) -> subprocess.CompletedProcess[str]:
+    from repoach.llm_proxy.providers.antigravity.client import AGY_KEPT_ENV, scrub_antigravity_env
+
     """Run ``<cli> --version`` and return the finished process, judging nothing.
 
     The environment is :func:`scrub_antigravity_env` minus ``AGY_KEPT_ENV``
@@ -117,3 +120,40 @@ def run_agy_version_probe(cli: str, *, timeout_s: float) -> subprocess.Completed
         return run_in_own_session(
             [cli, "--version"], env=probe_env, cwd=probe_dir, timeout_s=timeout_s
         )
+
+
+AGY_MIN_VERSION: tuple[int, int, int] = (1, 5, 8)
+"""Oldest ``agy`` honouring ``mcp(...)`` deny rules for eager MCP tools (F10)."""
+
+AGY_VERSION_PROBE_TIMEOUT_S = 15.0
+"""Seconds ``agy --version`` gets before the provider refuses it."""
+
+_VERSION_RE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
+
+
+class AgyVersionError(ProviderError):
+    """``agy --version`` failed, timed out, printed no ``X.Y.Z``, or is below the floor."""
+
+
+def parse_agy_version(text: str) -> tuple[int, int, int] | None:
+    """Return the ``(X, Y, Z)`` of ``agy --version`` output, or None."""
+    lines = text.strip().splitlines()
+    if not lines:
+        return None
+    match = _VERSION_RE.fullmatch(lines[0].strip())
+    if match is None:
+        return None
+    major, minor, patch = (int(part) for part in match.groups())
+    return major, minor, patch
+
+
+def agy_version_problem(output: str) -> str | None:
+    """Return why ``agy --version`` output is unusable, or None when it is accepted."""
+    version = parse_agy_version(output)
+    if version is None:
+        return f"agy --version printed no X.Y.Z: {output.strip()[:200]!r}"
+    if version < AGY_MIN_VERSION:
+        floor = ".".join(str(part) for part in AGY_MIN_VERSION)
+        found = ".".join(str(part) for part in version)
+        return f"agy {found} is below the supported floor {floor}"
+    return None
