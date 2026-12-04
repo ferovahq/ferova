@@ -511,20 +511,71 @@ def route_base_url(route: ProviderRoute) -> str:
     )
 
 
+def _trusted_cli_path(
+    route: ProviderRoute,
+    *,
+    kind: str,
+    env_var: str,
+    default_cli: str,
+    install_hint: str,
+) -> str:
+    """Resolve an executable path for a CLI provider, enforcing repository trust boundaries.
+
+    ``repoach.toml`` is repository content: a file-configured ``cli_path`` must be an
+    absolute path and must not resolve inside ``route.root`` (symlinks followed).
+    The operator's environment variable (``env_var``) is trusted and outranks the file.
+
+    Raises:
+        ProviderConfigError: The executable is missing, not absolute, or lies
+            inside the repository checkout.
+    """
+    env_cli = (configured_env_value((env_var,), route.root) or "").strip()
+    if env_cli:
+        wanted, origin = env_cli, env_var
+    else:
+        file_section = load_project_config(route.root).provider
+        file_cli = file_section.cli_path.strip()
+        if file_cli and file_section.kind in ("", kind):
+            if not Path(file_cli).is_absolute():
+                raise ProviderConfigError(
+                    f"provider {kind}: [provider].cli_path in repoach.toml must be an "
+                    f"absolute path, got {file_cli!r}; set an absolute path or {env_var}"
+                )
+            wanted, origin = file_cli, "[provider].cli_path"
+        else:
+            wanted, origin = default_cli, "PATH"
+    found = shutil.which(wanted)
+    if found is None:
+        origin_clause = f", from {origin}" if origin != "PATH" and kind == "antigravity" else ""
+        raise ProviderConfigError(
+            f"provider {kind}: {default_cli} CLI not found ({wanted!r}{origin_clause}); install "
+            f"{install_hint}, or set {env_var} / [provider].cli_path"
+        )
+    if origin == "[provider].cli_path" and Path(found).resolve().is_relative_to(
+        route.root.resolve()
+    ):
+        raise ProviderConfigError(
+            f"provider {kind}: [provider].cli_path in repoach.toml must not point inside "
+            f"the repository, got {wanted!r}; install {default_cli} outside {str(route.root)!r} or set "
+            f"{env_var}"
+        )
+    return found
+
+
 def claude_cli(route: ProviderRoute) -> str:
     """Return the absolute path of the ``claude`` executable the route runs.
 
     Raises:
-        ProviderConfigError: Not found; the message names where it was looked for.
+        ProviderConfigError: Not found; the message names where it was looked for;
+            or the file's ``cli_path`` is not absolute, or resolves inside the repository.
     """
-    wanted = route.section.cli_path.strip() or DEFAULT_CLI
-    found = shutil.which(wanted)
-    if found is None:
-        raise ProviderConfigError(
-            f"provider claude_code: claude CLI not found ({wanted!r}); install Claude Code "
-            "and log in, or set REPOACH_CLAUDE_CODE_CLI_PATH / [provider].cli_path"
-        )
-    return found
+    return _trusted_cli_path(
+        route,
+        kind="claude_code",
+        env_var="REPOACH_CLAUDE_CODE_CLI_PATH",
+        default_cli=DEFAULT_CLI,
+        install_hint="Claude Code and log in",
+    )
 
 
 def claude_login(cli: str) -> ClaudeLogin:
@@ -570,60 +621,18 @@ def claude_login(cli: str) -> ClaudeLogin:
 def antigravity_cli(route: ProviderRoute) -> str:
     """Return the absolute path of the ``agy`` executable the route runs.
 
-    ``[provider].cli_path`` is one key shared by the CLI kinds, and
-    ``REPOACH_CLAUDE_CODE_CLI_PATH`` fills it for ``claude_code``. The
-    ``agy`` path is therefore resolved per kind: ``REPOACH_ANTIGRAVITY_CLI_PATH``
-    first, then the ``cli_path`` written in ``repoach.toml`` when the file's
-    own ``[provider].kind`` is ``antigravity`` or unset (read from the file,
-    so the claude variable never shadows it), else ``agy`` on ``PATH``. A
-    ``cli_path`` the file declares for another kind is not the ``agy`` binary
-    and is never run as one.
-
-    ``repoach.toml`` is repository content, and ``shutil.which`` resolves a
-    relative value against the process cwd, often the checkout under
-    review: the file's ``cli_path`` must therefore be absolute, so a
-    committed ``cli_path = "./tools/agy"`` is refused before anything runs.
-    A runner's checkout path is predictable, so an absolute file value is
-    also refused when the executable it resolves to, symlinks followed,
-    lies inside ``route.root``. The environment variable is the operator's
-    and keeps any value.
-
     Raises:
         ProviderConfigError: Not found, the message naming where it was
             looked for; or the file's ``cli_path`` is not absolute, or
             resolves inside the repository.
     """
-    env_cli = (configured_env_value(("REPOACH_ANTIGRAVITY_CLI_PATH",), route.root) or "").strip()
-    if env_cli:
-        wanted, origin = env_cli, "REPOACH_ANTIGRAVITY_CLI_PATH"
-    else:
-        file_section = load_project_config(route.root).provider
-        file_cli = file_section.cli_path.strip()
-        if file_cli and file_section.kind in ("", "antigravity"):
-            if not Path(file_cli).is_absolute():
-                raise ProviderConfigError(
-                    f"provider antigravity: [provider].cli_path in repoach.toml must be an "
-                    f"absolute path, got {file_cli!r}; set an absolute path or "
-                    "REPOACH_ANTIGRAVITY_CLI_PATH"
-                )
-            wanted, origin = file_cli, "[provider].cli_path"
-        else:
-            wanted, origin = DEFAULT_ANTIGRAVITY_CLI, "PATH"
-    found = shutil.which(wanted)
-    if found is None:
-        raise ProviderConfigError(
-            f"provider antigravity: agy CLI not found ({wanted!r}, from {origin}); install "
-            "Antigravity CLI and sign in, or set REPOACH_ANTIGRAVITY_CLI_PATH / [provider].cli_path"
-        )
-    if origin == "[provider].cli_path" and Path(found).resolve().is_relative_to(
-        route.root.resolve()
-    ):
-        raise ProviderConfigError(
-            f"provider antigravity: [provider].cli_path in repoach.toml must not point inside "
-            f"the repository, got {wanted!r}; install agy outside {str(route.root)!r} or set "
-            "REPOACH_ANTIGRAVITY_CLI_PATH"
-        )
-    return found
+    return _trusted_cli_path(
+        route,
+        kind="antigravity",
+        env_var="REPOACH_ANTIGRAVITY_CLI_PATH",
+        default_cli=DEFAULT_ANTIGRAVITY_CLI,
+        install_hint="Antigravity CLI and sign in",
+    )
 
 
 def antigravity_version(cli: str) -> str:
