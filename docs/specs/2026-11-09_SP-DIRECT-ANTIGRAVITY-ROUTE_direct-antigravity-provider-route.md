@@ -1,14 +1,14 @@
 ---
 id: SP-DIRECT-ANTIGRAVITY-ROUTE
 title: Direct in-process antigravity provider route and doctor preflight
-version: 0.4.10
+version: 0.4.11
 status: approved
 author: agent
 created: 2026-11-09
 updated: 2026-12-04
 
 owns:
-  code: [src/repoach/providers/select.py, src/repoach/providers/errors.py, src/repoach/providers/prices.py, src/repoach/cli/doctor_cmds.py, src/repoach/llm_proxy/providers/antigravity/__init__.py, src/repoach/llm_proxy/providers/antigravity/client.py, src/repoach/llm_proxy/providers/antigravity/probe.py, tests/provider_fakes.py, tests/unit/test_provider_direct_antigravity.py]
+  code: [src/repoach/cli/doctor_cmds.py, tests/unit/test_provider_direct_antigravity.py]
   resources: []
 
 depends_on: [SP-PROVIDER-ANTIGRAVITY-CLI, SP-UNIVERSAL-PROVIDERS, SP-UNIVERSAL-PROJECT-CONFIG, SP-USAGE-LEDGER, SP-DB-PATH-XDG]
@@ -25,6 +25,7 @@ constraints:
 
 ## Changelog
 
+- v0.4.11 (2026-12-04): `owns.code` keeps only the files no other spec owns (`doctor_cmds.py`, this spec's test). `select.py`, `errors.py`, `prices.py` and `tests/provider_fakes.py` stay owned by `SP-UNIVERSAL-PROVIDERS` (it owns `src/repoach/providers/`), and the antigravity `__init__.py`, `client.py` and `probe.py` by `SP-PROVIDER-ANTIGRAVITY-CLI`: claiming them made `repoach arch check` attribute their imports to this spec (7 undeclared edges, the `gate` job failed on 5c017fc). This spec still edits those files, as the shared edits of v0.4.2 describe; it just no longer co-owns them. Docs only.
 - v0.4.10 (2026-12-04): PR #361 review round 4. Intent and the dependency line match the diff and `owns.code`: `direct.py` is read but not changed, `errors.py`, `prices.py` and the new `probe.py` are named, and `project/config.py` (`KINDS`, `ProviderSection` docstring) is edited but stays owned by `SP-UNIVERSAL-PROJECT-CONFIG`. Docs only.
 - v0.4.9 (2026-12-04): PR #361 review round 4. AC5 adds `test_antigravity_cli_names_origin_when_toml_cli_path_missing`, which exercises the origin branch of `antigravity_cli`'s not-found error. Tests only.
 - v0.4.8 (2026-12-04): PR #361 review round 4. AC4 pins that `repoach doctor` runs `agy --version` once: `doctor` reaches the probe only through `_antigravity_credential` and never calls `require_provider_ready`, so there is no second probe to share. Tests only.
@@ -40,7 +41,7 @@ constraints:
 
 ## Intent
 
-A user with Google Antigravity CLI (`agy`) installed can run `repoach review pr N --provider antigravity` (or set `REPOACH_PROVIDER=antigravity` / `[provider] kind = "antigravity"` in `repoach.toml`) with no gateway process. This spec wires `antigravity` into `src/repoach/providers/select.py` (route, readiness, build), `src/repoach/providers/errors.py`, `src/repoach/providers/prices.py` and `src/repoach/cli/doctor_cmds.py` (preflight), and adds the synchronous preflight probe `src/repoach/llm_proxy/providers/antigravity/probe.py`. `src/repoach/providers/direct.py` is read, not changed: `DirectProvider` already runs any CLI transport. `src/repoach/project/config.py` (`KINDS` and the `ProviderSection` docstring) gets the new kind but stays owned by `SP-UNIVERSAL-PROJECT-CONFIG`. The route reuses `AntigravityProvider` (`SP-PROVIDER-ANTIGRAVITY-CLI`) in-process on the shared direct event loop, with built-in tier defaults and environment scrubbing so unrelated API keys never leak into the child process.
+A user with Google Antigravity CLI (`agy`) installed can run `repoach review pr N --provider antigravity` (or set `REPOACH_PROVIDER=antigravity` / `[provider] kind = "antigravity"` in `repoach.toml`) with no gateway process. This spec wires `antigravity` into `src/repoach/providers/select.py` (route, readiness, build), `src/repoach/providers/errors.py`, `src/repoach/providers/prices.py` and `src/repoach/cli/doctor_cmds.py` (preflight, owned here), and adds the synchronous preflight probe `src/repoach/llm_proxy/providers/antigravity/probe.py`. The `providers/` files and `tests/provider_fakes.py` stay owned by `SP-UNIVERSAL-PROVIDERS`; the antigravity package files (`__init__.py`, `client.py`, `probe.py`) stay owned by `SP-PROVIDER-ANTIGRAVITY-CLI`. `src/repoach/providers/direct.py` is read, not changed: `DirectProvider` already runs any CLI transport. `src/repoach/project/config.py` (`KINDS` and the `ProviderSection` docstring) gets the new kind but stays owned by `SP-UNIVERSAL-PROJECT-CONFIG`. The route reuses `AntigravityProvider` (`SP-PROVIDER-ANTIGRAVITY-CLI`) in-process on the shared direct event loop, with built-in tier defaults and environment scrubbing so unrelated API keys never leak into the child process.
 
 ## Context
 
