@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import signal
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +25,7 @@ from repoach.llm_proxy.providers.antigravity import (
     AGY_TEXT_ONLY_AGENT,
 )
 from repoach.llm_proxy.providers.antigravity import probe as agy_probe
+from repoach.providers import select
 from repoach.providers.errors import (
     GatewayTransportError,
     ProviderAuthError,
@@ -40,6 +43,8 @@ from repoach.providers.select import (
 from tests.provider_fakes import read_calls, write_fake_agy
 from tests.unit.test_provider_select import PROVIDER_ENV
 from tests.unit.test_universal_install import _repo
+
+_log = logging.getLogger(__name__)
 
 MEMORY_SWITCHES = (
     "REPOACH_REVIEW_MEMORY_ENABLED",
@@ -374,6 +379,38 @@ def test_hung_version_probe_kills_its_whole_process_group(
     assert probe.kwargs["start_new_session"] is True
     assert killed == [(4242, signal.SIGKILL)]
     assert probe.communicate_calls == 2
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups are POSIX only")
+def test_hung_version_probe_leaves_no_grandchild(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A real hung ``agy`` that forked a sleeper leaves no process behind after the timeout."""
+    pid_file = tmp_path / "grandchild.pid"
+    cli = tmp_path / "agy-forks"
+    cli.write_text(
+        f"#!/bin/sh\nsleep 120 &\necho $! > '{pid_file}'\nsleep 120\n",
+        encoding="utf-8",
+    )
+    cli.chmod(0o755)
+    monkeypatch.setattr(select, "LOGIN_PROBE_TIMEOUT_S", 0.5)
+    with pytest.raises(ProviderConfigError, match="did not run") as raised:
+        antigravity_version(str(cli))
+    assert isinstance(raised.value.__cause__, subprocess.TimeoutExpired)
+    grandchild = int(pid_file.read_text(encoding="utf-8").strip())
+    deadline = time.monotonic() + 2.0
+    gone = False
+    while not gone and time.monotonic() < deadline:
+        try:
+            os.kill(grandchild, 0)
+        except ProcessLookupError as exc:
+            _log.info("grandchild %s is gone: %s", grandchild, exc)
+            gone = True
+        else:
+            time.sleep(0.05)
+    if not gone:
+        os.kill(grandchild, signal.SIGKILL)
+    assert gone, f"grandchild {grandchild} survived the timed-out version probe"
 
 
 def test_version_probe_runs_once_on_each_route_path(

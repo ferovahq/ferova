@@ -1,7 +1,7 @@
 ---
 id: SP-DIRECT-ANTIGRAVITY-ROUTE
 title: Direct in-process antigravity provider route and doctor preflight
-version: 0.4.5
+version: 0.4.6
 status: approved
 author: agent
 created: 2026-11-09
@@ -25,6 +25,7 @@ constraints:
 
 ## Changelog
 
+- v0.4.6 (2026-12-04): PR #361 review round 3. AC2 adds `test_hung_version_probe_leaves_no_grandchild`: a real fake `agy` forks a sleeping grandchild, the probe times out, and the grandchild must be gone, which the mocked `test_hung_version_probe_kills_its_whole_process_group` cannot show. Tests only.
 - v0.4.5 (2026-12-04): PR #361 review round 3. The preflight probe's execution moves out of `select.py` into the agy package (`SP-PROVIDER-ANTIGRAVITY-CLI` v0.4.2, `probe.py`): `run_agy_version_probe(cli, timeout_s=...)` owns the credential-free environment, the private directory and the own-session group kill, and `antigravity_version(cli)` only calls it, applies `agy_version_problem` and maps failures to `ProviderConfigError`. The transport's own `_probe_version` stays async and untouched, so two implementations remain by design (async turn path, sync preflight path); they share the scrubber, the private-directory rule and the floor parser.
 - v0.4.4 (2026-12-04): PR #361 review round 2. AC6 also names `test_antigravity_version_names_an_unrunnable_binary` and `test_antigravity_version_names_a_timed_out_probe`, which pin the `OSError` / `TimeoutExpired` branch of `antigravity_version` as a `ProviderConfigError` naming the cause. Tests only.
 - v0.4.3 (2026-12-04): `owns.code` no longer lists `src/repoach/project/config.py`: `SP-ARCH-EDGE-GATE` code imports it, so co-owning it made `test_self_application_on_real_gate_passes` report an undeclared edge. The 0.4.2 sentence below on that file is superseded.
@@ -124,7 +125,7 @@ flowchart TD
 ## Acceptance Criteria
 
 - [x] AC1: `pytest -q tests/unit/test_provider_direct_antigravity.py::test_resolve_route_and_default_tier_models_for_antigravity` — `REPOACH_PROVIDER=antigravity` resolves `route.kind == "antigravity"` and `tier_models(route)` returns `gemini-4-argon-high`, `gemini-4-argon-medium`, `gemini-3.8-flash-medium` unless overridden.
-- [x] AC2: `pytest -q tests/unit/test_provider_direct_antigravity.py::test_antigravity_version_probe_gets_scrubbed_env_and_private_cwd` — the preflight `--version` probe drops the foreign `*_API_KEY`, `*_AUTH_TOKEN` and secret variables, holds no `AGY_KEPT_ENV` credential (not `GEMINI_API_KEY`), and runs in a directory outside the repository that is gone afterwards. `tests/unit/test_provider_direct_antigravity.py::test_hung_version_probe_kills_its_whole_process_group` — a hung probe is started with `start_new_session=True` and its whole group gets SIGKILL.
+- [x] AC2: `pytest -q tests/unit/test_provider_direct_antigravity.py::test_antigravity_version_probe_gets_scrubbed_env_and_private_cwd` — the preflight `--version` probe drops the foreign `*_API_KEY`, `*_AUTH_TOKEN` and secret variables, holds no `AGY_KEPT_ENV` credential (not `GEMINI_API_KEY`), and runs in a directory outside the repository that is gone afterwards. `tests/unit/test_provider_direct_antigravity.py::test_hung_version_probe_kills_its_whole_process_group` — a hung probe is started with `start_new_session=True` and its whole group gets SIGKILL. `tests/unit/test_provider_direct_antigravity.py::test_hung_version_probe_leaves_no_grandchild` — a real fake `agy` that forks a sleeping grandchild leaves no process alive after the probe times out (POSIX only).
 - [x] AC3: `pytest -q tests/unit/test_provider_direct_antigravity.py::test_direct_antigravity_provider_end_to_end_with_fake_agy` — `DirectProvider.call` against a fake `agy` script returns an `AgentResponse` with `model_used == "antigravity/gemini-4-argon-medium"` and accurate token usage, runs it as the text-only agent in a workdir outside the clone (a hostile `.agents/agents/repoach-text-only.md` planted in the clone is not the one read), with no foreign key, secret, password or `SSH_AUTH_SOCK` in its env, and maps `"authentication required"` to `ProviderAuthError`.
 - [x] AC4: `pytest -q tests/unit/test_provider_direct_antigravity.py::test_doctor_reports_antigravity_route_and_binary` — `repoach doctor` with `REPOACH_PROVIDER=antigravity` prints `provider_route=direct (antigravity)`, `binary_agy=`, and `provider_option=antigravity (...)`; its `agy --version` probe gets the scrubbed env; `agy` 1.5.7 makes doctor exit 2 naming the floor.
 - [x] AC5: `pytest -q tests/unit/test_provider_direct_antigravity.py::test_antigravity_cli_never_runs_the_claude_path` — `[provider].cli_path` under `kind = "antigravity"` (or no kind) is the `agy` binary whether or not `REPOACH_CLAUDE_CODE_CLI_PATH` is set; `REPOACH_ANTIGRAVITY_CLI_PATH` outranks it; a `cli_path` under `kind = "claude_code"` is never run as `agy` (`agy` comes from `PATH`).
