@@ -215,6 +215,23 @@ def parse_agy_version(text: str) -> tuple[int, int, int] | None:
     return major, minor, patch
 
 
+def agy_version_problem(output: str) -> str | None:
+    """Return why ``agy --version`` output is unusable, or None when it is accepted.
+
+    The one floor check shared by the provider's per-turn probe and the
+    direct route's preflight: the first line must be exactly ``X.Y.Z`` (or
+    ``vX.Y.Z``) at or above :data:`AGY_MIN_VERSION`, compared numerically.
+    """
+    version = parse_agy_version(output)
+    if version is None:
+        return f"agy --version printed no X.Y.Z: {output.strip()[:200]!r}"
+    if version < AGY_MIN_VERSION:
+        floor = ".".join(str(part) for part in AGY_MIN_VERSION)
+        found = ".".join(str(part) for part in version)
+        return f"agy {found} is below the supported floor {floor}"
+    return None
+
+
 def checked_argv_value(
     name: str,
     value: str,
@@ -688,13 +705,9 @@ class AntigravityProvider(BaseProvider):
             if self._version_checked:
                 return
             output = await self._probe_version(req_tag)
-            version = parse_agy_version(output)
-            if version is None:
-                raise AgyVersionError(f"agy --version printed no X.Y.Z: {output.strip()[:200]!r}")
-            if version < AGY_MIN_VERSION:
-                floor = ".".join(str(part) for part in AGY_MIN_VERSION)
-                found = ".".join(str(part) for part in version)
-                raise AgyVersionError(f"agy {found} is below the supported floor {floor}")
+            problem = agy_version_problem(output)
+            if problem is not None:
+                raise AgyVersionError(problem)
             self._version_checked = True
 
     async def _probe_version(self, req_tag: str) -> str:

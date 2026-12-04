@@ -38,6 +38,7 @@ from repoach.llm_proxy.providers.antigravity import (
     AgyVersionError,
     AgyWorkdirError,
     AntigravityProvider,
+    agy_version_problem,
     client,
     make_turn_workdir,
     scrub_antigravity_env,
@@ -711,6 +712,23 @@ async def test_antigravity_fails_closed_on_any_tool_step(
 
     fake_agy.configure(lines=[_tool_step("finish"), _result_event(response="done")])
     assert _text_deltas(await collect_stream(provider, make_request())) == ["done"]
+
+
+@pytest.mark.parametrize(
+    ("output", "problem"),
+    [
+        ("1.5.7\n", "agy 1.5.7 is below the supported floor 1.5.8"),
+        ("1.4.12", "agy 1.4.12 is below the supported floor 1.5.8"),
+        ("", "agy --version printed no X.Y.Z: ''"),
+        ("2.0.14 (Claude Code)", "agy --version printed no X.Y.Z: '2.0.14 (Claude Code)'"),
+        ("1.5.8", None),
+        ("v1.5.10\n", None),
+        ("2.0.0", None),
+    ],
+)
+def test_agy_version_problem_names_the_refusal_or_accepts(output: str, problem: str | None) -> None:
+    """AC9: the public floor check the provider and the direct route's preflight share."""
+    assert agy_version_problem(output) == problem
 
 
 @pytest.mark.parametrize(
