@@ -458,6 +458,35 @@ def test_hung_version_probe_kills_its_whole_process_group(
     assert probe.communicate_calls == 2
 
 
+def test_probe_tolerates_kill_race_on_already_exited_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A group that exited before the SIGKILL still yields the original probe timeout.
+
+    ``killpg`` raises :class:`ProcessLookupError` when the group is already
+    gone; the probe logs it, drains, and raises the ``TimeoutExpired`` of the
+    first ``communicate``, its documented error.
+    """
+    probes: list[_HungProbe] = []
+
+    def hung_popen(*args: Any, **kwargs: Any) -> _HungProbe:
+        probe = _HungProbe(*args, **kwargs)
+        probes.append(probe)
+        return probe
+
+    def group_already_gone(pgid: int, sig: int) -> None:
+        raise ProcessLookupError(f"no process group {pgid} for signal {sig}")
+
+    monkeypatch.setattr(agy_probe.subprocess, "Popen", hung_popen)
+    monkeypatch.setattr(cli_common.os, "killpg", group_already_gone)
+    with pytest.raises(subprocess.TimeoutExpired) as raised:
+        agy_probe.run_in_own_session(["agy", "--version"], env={}, cwd=str(tmp_path), timeout_s=1.5)
+    assert raised.value.cmd == ["agy", "--version"]
+    assert raised.value.timeout == 1.5
+    (probe,) = probes
+    assert probe.communicate_calls == 2
+
+
 def _process_state(pid: int) -> str:
     """Return the ``/proc`` state letter of ``pid`` (``Z`` once killed but not yet reaped).
 
