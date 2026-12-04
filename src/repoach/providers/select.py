@@ -39,6 +39,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 from collections.abc import Mapping
@@ -55,6 +56,7 @@ from ..core.paths import project_root
 from ..llm.capability import CapabilityTier
 from ..llm_proxy.providers.anthropic_messages import AnthropicMessagesTransport
 from ..llm_proxy.providers.antigravity import (
+    AGY_KEPT_ENV,
     AGY_TIER_MODELS,
     AntigravityProvider,
     agy_version_problem,
@@ -63,6 +65,7 @@ from ..llm_proxy.providers.antigravity import (
 from ..llm_proxy.providers.base import BaseProvider, ProviderConfig
 from ..llm_proxy.providers.catalog import PROVIDER_DESCRIPTORS
 from ..llm_proxy.providers.claude_code import ClaudeCodeProvider
+from ..llm_proxy.providers.cli_common import send_signal
 from ..llm_proxy.providers.defaults import (
     ANTHROPIC_DEFAULT_BASE,
     DEEPSEEK_DEFAULT_BASE,
@@ -602,11 +605,51 @@ def antigravity_cli(route: ProviderRoute) -> str:
     return found
 
 
+def _run_in_own_session(
+    argv: list[str], *, env: dict[str, str], cwd: str
+) -> subprocess.CompletedProcess[str]:
+    """Run ``argv`` as a session leader and kill its whole process group on timeout.
+
+    ``subprocess.run`` kills only the direct child when the timeout fires, so
+    a helper the CLI forked would outlive the probe. The child is started
+    with ``start_new_session=True`` and, on :class:`subprocess.TimeoutExpired`,
+    its group is sent SIGKILL through the transport's own
+    :func:`~repoach.llm_proxy.providers.cli_common.send_signal` before the
+    timeout is re-raised.
+
+    Raises:
+        OSError: The command could not start.
+        subprocess.TimeoutExpired: The command outlived ``LOGIN_PROBE_TIMEOUT_S``.
+    """
+    with subprocess.Popen(
+        argv,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+        cwd=cwd,
+        start_new_session=True,
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=LOGIN_PROBE_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            try:
+                send_signal(proc, signal.SIGKILL, group=True)
+            except ProcessLookupError as exc:
+                _log.debug("agy_probe_kill_raced", pid=proc.pid, error=str(exc))
+            proc.communicate()
+            raise
+        return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+
+
 def antigravity_version(cli: str) -> str:
     """Return the ``agy --version`` string, refusing a version below the supported floor.
 
-    Runs with :func:`~repoach.llm_proxy.providers.antigravity.scrub_antigravity_env`,
-    so the probe inherits no foreign credential, and in a fresh private
+    Runs with :func:`~repoach.llm_proxy.providers.antigravity.scrub_antigravity_env`
+    minus ``AGY_KEPT_ENV`` (``--version`` authenticates nothing, so the probe
+    holds no ``GEMINI_API_KEY``), in its own session killed as a group on
+    timeout (:func:`_run_in_own_session`), and in a fresh private
     directory (``mkdtemp``, mode 0700, removed afterwards), never the
     caller's cwd: a checkout's ``.agents`` or ``.git`` customizations must
     not load next to ``GEMINI_API_KEY``
@@ -618,17 +661,12 @@ def antigravity_version(cli: str) -> str:
         ProviderConfigError: The command failed to run, exited non-zero,
             printed no ``X.Y.Z`` version, or printed one below the floor.
     """
+    probe_env = {
+        name: value for name, value in scrub_antigravity_env().items() if name not in AGY_KEPT_ENV
+    }
     try:
         with tempfile.TemporaryDirectory(prefix="repoach-agy-probe-") as probe_dir:
-            completed = subprocess.run(
-                [cli, "--version"],
-                env=scrub_antigravity_env(),
-                cwd=probe_dir,
-                capture_output=True,
-                text=True,
-                timeout=LOGIN_PROBE_TIMEOUT_S,
-                check=False,
-            )
+            completed = _run_in_own_session([cli, "--version"], env=probe_env, cwd=probe_dir)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ProviderConfigError(
             f"provider antigravity: '{cli} --version' did not run: {exc}"

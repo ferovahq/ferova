@@ -1,11 +1,11 @@
 ---
 id: SP-DIRECT-ANTIGRAVITY-ROUTE
 title: Direct in-process antigravity provider route and doctor preflight
-version: 0.4
+version: 0.4.1
 status: approved
 author: agent
 created: 2026-11-09
-updated: 2026-11-18
+updated: 2026-12-04
 
 owns:
   code: [tests/unit/test_provider_direct_antigravity.py]
@@ -25,6 +25,7 @@ constraints:
 
 ## Changelog
 
+- v0.4.1 (2026-12-04): PR #361 review round 1. The preflight `--version` probe of `antigravity_version(cli)` starts `agy` in its own session and sends SIGKILL to the whole process group on timeout (the transport's `cli_common.send_signal`), so a forked helper cannot outlive it; and it no longer passes `AGY_KEPT_ENV` (`GEMINI_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, `AGY_ADC_AUTH`), which `--version` does not need (G3, AC2). Turns are unchanged and keep them.
 - v0.4 (2026-12-04): follows the merged `SP-PROVIDER-ANTIGRAVITY-CLI` (#358, v0.4.1). `antigravity_cli_env` and the `own_process_group` / `child_env` constructor options are gone: the route uses the transport's public `scrub_antigravity_env()` and builds `AntigravityProvider` without them (G3, G4). The preflight floor check is the transport's public `agy_version_problem(output)` (new in v0.4.1); the preflight probe runs in a private temporary directory (G3, G13 of the transport). AC2 now names `test_antigravity_version_probe_gets_scrubbed_env_and_private_cwd`. No AC tick changed.
 - v0.3 and earlier: see git history.
 
@@ -52,7 +53,7 @@ Measured 2026-11-09 on `develop` `8fabb19`:
   - `CapabilityTier.HAIKU`: `"gemini-3.8-flash-medium"`
   overridable via `[provider].opus/sonnet/haiku` or `REPOACH_MODEL_{OPUS,SONNET,HAIKU}`.
 - G2: Resolve the `agy` executable per kind via `antigravity_cli(route)`: `REPOACH_ANTIGRAVITY_CLI_PATH`, then the `cli_path` written in `repoach.toml` when the file's own `[provider].kind` is `antigravity` or unset (read from the file itself: `project/resolve.py` `ENV_NAMES` fills the resolved `cli_path` from `REPOACH_CLAUDE_CODE_CLI_PATH`, which belongs to `claude_code`), then `"agy"` on `PATH`. A configured `agy` path is never dropped because the claude variable is set, and a `cli_path` the file declares for another kind is never run as `agy`. Missing -> `ProviderConfigError` naming the path and where it came from.
-- G3: The route adds no scrubber of its own: it uses the transport's public `scrub_antigravity_env()` (`SP-PROVIDER-ANTIGRAVITY-CLI` G10), which reads `os.environ`; it strips keys, tokens, `*SECRET*`, `*PASSWORD*`, `*PASSWD*`, `SSH_AUTH_SOCK` and the like while keeping `GEMINI_API_KEY` (needed when `agy` is configured with `modelProvider: "gemini"`). Every `agy` the direct route runs gets it: the transport's turns and its own `--version` probe by construction, and the preflight `--version` probe of `antigravity_version(cli)`, which also runs in a fresh private temporary directory, never the caller's cwd (`SP-PROVIDER-ANTIGRAVITY-CLI` G13).
+- G3: The route adds no scrubber of its own: it uses the transport's public `scrub_antigravity_env()` (`SP-PROVIDER-ANTIGRAVITY-CLI` G10), which reads `os.environ`; it strips keys, tokens, `*SECRET*`, `*PASSWORD*`, `*PASSWD*`, `SSH_AUTH_SOCK` and the like while keeping `GEMINI_API_KEY` (needed when `agy` is configured with `modelProvider: "gemini"`). Every `agy` the direct route runs gets it: the transport's turns and its own `--version` probe by construction, and the preflight `--version` probe of `antigravity_version(cli)`, which also runs in a fresh private temporary directory, never the caller's cwd (`SP-PROVIDER-ANTIGRAVITY-CLI` G13), without `AGY_KEPT_ENV` (`--version` authenticates nothing), and as a session leader whose process group is killed on timeout.
 - G4: Build `DirectProvider(name="antigravity", ...)` in `build_direct_provider` wrapping `AntigravityProvider(config, cli_path=..., default_model=..., subprocess_timeout=...)` (the transport always spawns each child in its own session with the scrubbed environment; it takes no process-group or environment option) with `auth_hint="run 'agy' interactively to sign in (or set modelProvider='gemini' and GEMINI_API_KEY)"`, only after `antigravity_version(cli)` accepted the binary: below `1.5.8`, a failing `--version`, or output that is not exactly `X.Y.Z` raises `ProviderConfigError` (the transport's public `agy_version_problem(output)`, one floor and one parser for both routes; the non-zero exit check stays in the route).
 - G4b: The direct route runs every turn in the transport's own fresh per-turn workdir, never the PR checkout or the cwd, so `.agents/` planted in the checkout (agy loads `.agents/agents/*.md` from its cwd up to the repository root) is never read.
 - G5: Add `"agy"` to `DOCTOR_BINARIES` in `src/repoach/cli/doctor_cmds.py` and report `provider_option=antigravity (agy CLI at <path>|not on PATH; login or GEMINI_API_KEY)` and `provider_route=direct (antigravity)`.
@@ -119,7 +120,7 @@ flowchart TD
 ## Acceptance Criteria
 
 - [x] AC1: `pytest -q tests/unit/test_provider_direct_antigravity.py::test_resolve_route_and_default_tier_models_for_antigravity` — `REPOACH_PROVIDER=antigravity` resolves `route.kind == "antigravity"` and `tier_models(route)` returns `gemini-4-argon-high`, `gemini-4-argon-medium`, `gemini-3.8-flash-medium` unless overridden.
-- [x] AC2: `pytest -q tests/unit/test_provider_direct_antigravity.py::test_antigravity_version_probe_gets_scrubbed_env_and_private_cwd` — the preflight `--version` probe drops the foreign `*_API_KEY`, `*_AUTH_TOKEN` and secret variables, keeps `GEMINI_API_KEY`, and runs in a directory outside the repository that is gone afterwards.
+- [x] AC2: `pytest -q tests/unit/test_provider_direct_antigravity.py::test_antigravity_version_probe_gets_scrubbed_env_and_private_cwd` — the preflight `--version` probe drops the foreign `*_API_KEY`, `*_AUTH_TOKEN` and secret variables, holds no `AGY_KEPT_ENV` credential (not `GEMINI_API_KEY`), and runs in a directory outside the repository that is gone afterwards. `tests/unit/test_provider_direct_antigravity.py::test_hung_version_probe_kills_its_whole_process_group` — a hung probe is started with `start_new_session=True` and its whole group gets SIGKILL.
 - [x] AC3: `pytest -q tests/unit/test_provider_direct_antigravity.py::test_direct_antigravity_provider_end_to_end_with_fake_agy` — `DirectProvider.call` against a fake `agy` script returns an `AgentResponse` with `model_used == "antigravity/gemini-4-argon-medium"` and accurate token usage, runs it as the text-only agent in a workdir outside the clone (a hostile `.agents/agents/repoach-text-only.md` planted in the clone is not the one read), with no foreign key, secret, password or `SSH_AUTH_SOCK` in its env, and maps `"authentication required"` to `ProviderAuthError`.
 - [x] AC4: `pytest -q tests/unit/test_provider_direct_antigravity.py::test_doctor_reports_antigravity_route_and_binary` — `repoach doctor` with `REPOACH_PROVIDER=antigravity` prints `provider_route=direct (antigravity)`, `binary_agy=`, and `provider_option=antigravity (...)`; its `agy --version` probe gets the scrubbed env; `agy` 1.5.7 makes doctor exit 2 naming the floor.
 - [x] AC5: `pytest -q tests/unit/test_provider_direct_antigravity.py::test_antigravity_cli_never_runs_the_claude_path` — `[provider].cli_path` under `kind = "antigravity"` (or no kind) is the `agy` binary whether or not `REPOACH_CLAUDE_CODE_CLI_PATH` is set; `REPOACH_ANTIGRAVITY_CLI_PATH` outranks it; a `cli_path` under `kind = "claude_code"` is never run as `agy` (`agy` comes from `PATH`).

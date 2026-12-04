@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import signal
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +16,13 @@ from repoach.cli.main import app
 from repoach.core import config as core_config
 from repoach.llm.capability import CapabilityTier
 from repoach.llm_proxy.api.models.agent_v1 import Message, TextBlock
-from repoach.llm_proxy.providers.antigravity import AGY_AGENT_MARKDOWN, AGY_TEXT_ONLY_AGENT
+from repoach.llm_proxy.providers import cli_common
+from repoach.llm_proxy.providers.antigravity import (
+    AGY_AGENT_MARKDOWN,
+    AGY_KEPT_ENV,
+    AGY_TEXT_ONLY_AGENT,
+)
+from repoach.providers import select
 from repoach.providers.errors import (
     GatewayTransportError,
     ProviderAuthError,
@@ -102,7 +110,7 @@ def test_resolve_route_and_default_tier_models_for_antigravity(
 def test_antigravity_version_probe_gets_scrubbed_env_and_private_cwd(
     clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """AC2: the route's --version probe runs scrubbed, keeps GEMINI_API_KEY, outside the repo."""
+    """AC2: the route's --version probe runs scrubbed, holds no agy credential, outside the repo."""
     cli, _ = write_fake_agy(tmp_path / "bin", version="1.5.10")
     for name, value in FOREIGN_SECRETS.items():
         monkeypatch.setenv(name, value)
@@ -110,7 +118,7 @@ def test_antigravity_version_probe_gets_scrubbed_env_and_private_cwd(
     assert antigravity_version(str(cli)) == "1.5.10"
     (probe,) = read_calls(cli.parent / "agy_version_calls.jsonl")
     assert not set(FOREIGN_SECRETS) & set(probe["env"])
-    assert probe["env"].get("GEMINI_API_KEY") == "gemini-kept-key"
+    assert not set(AGY_KEPT_ENV) & set(probe["env"])
     probe_cwd = Path(probe["cwd"])
     assert clone.resolve() not in (probe_cwd, *probe_cwd.parents)
     assert not probe_cwd.exists()
@@ -292,3 +300,51 @@ def test_build_direct_provider_refuses_an_agy_below_the_floor(
     floor_cli, _ = write_fake_agy(tmp_path / "floor", version="1.5.8")
     monkeypatch.setenv("REPOACH_ANTIGRAVITY_CLI_PATH", str(floor_cli))
     assert build_direct_provider(resolve_route(clone), timeout_s=5.0).name == "antigravity"
+
+
+class _HungProbe:
+    """A ``Popen`` stand-in whose first ``communicate`` times out, like a hung ``agy``."""
+
+    pid = 4242
+    returncode = None
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+        self.communicate_calls = 0
+
+    def __enter__(self) -> _HungProbe:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def communicate(self, timeout: float | None = None) -> tuple[str, str]:
+        self.communicate_calls += 1
+        if self.communicate_calls == 1:
+            raise subprocess.TimeoutExpired(["agy", "--version"], timeout or 0)
+        return "", ""
+
+
+def test_hung_version_probe_kills_its_whole_process_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The probe leads its session and a timeout sends SIGKILL to the whole group."""
+    probes: list[_HungProbe] = []
+
+    def hung_popen(*args: Any, **kwargs: Any) -> _HungProbe:
+        probe = _HungProbe(*args, **kwargs)
+        probes.append(probe)
+        return probe
+
+    killed: list[tuple[int, int]] = []
+    monkeypatch.setattr(select.subprocess, "Popen", hung_popen)
+    monkeypatch.setattr(cli_common.os, "killpg", lambda pgid, sig: killed.append((pgid, sig)))
+    cli = tmp_path / "agy-hung"
+    cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    cli.chmod(0o755)
+    with pytest.raises(ProviderConfigError, match="did not run"):
+        antigravity_version(str(cli))
+    (probe,) = probes
+    assert probe.kwargs["start_new_session"] is True
+    assert killed == [(4242, signal.SIGKILL)]
+    assert probe.communicate_calls == 2
