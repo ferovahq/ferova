@@ -53,6 +53,12 @@ from ..core.logging import get_logger
 from ..core.paths import project_root
 from ..llm.capability import CapabilityTier
 from ..llm_proxy.providers.anthropic_messages import AnthropicMessagesTransport
+from ..llm_proxy.providers.antigravity import (
+    AGY_TIER_MODELS,
+    AntigravityProvider,
+    agy_version_problem,
+    run_agy_version_probe,
+)
 from ..llm_proxy.providers.base import BaseProvider, ProviderConfig
 from ..llm_proxy.providers.catalog import PROVIDER_DESCRIPTORS
 from ..llm_proxy.providers.claude_code import ClaudeCodeProvider
@@ -64,20 +70,35 @@ from ..llm_proxy.providers.defaults import (
     OPENAI_DEFAULT_BASE,
     OPENROUTER_DEFAULT_BASE,
 )
-from ..project.config import ProviderSection
+from ..project.config import ProviderSection, load_project_config
 from ..project.resolve import ConfigSource, resolve_project_config
 from .direct import DirectProvider, MeteredChatTransport
 from .errors import NoProviderConfiguredError, ProviderConfigError
 
 _log = get_logger(__name__)
 
-RouteKind = Literal["gateway", "claude_code", "anthropic", "openai_compatible", "gemini"]
+RouteKind = Literal[
+    "gateway", "claude_code", "antigravity", "anthropic", "openai_compatible", "gemini"
+]
 RouteSource = ConfigSource | Literal["flag"]
 
-DIRECT_KINDS: tuple[RouteKind, ...] = ("claude_code", "anthropic", "openai_compatible", "gemini")
+DIRECT_KINDS: tuple[RouteKind, ...] = (
+    "claude_code",
+    "antigravity",
+    "anthropic",
+    "openai_compatible",
+    "gemini",
+)
 """Routes served in-process, without a gateway."""
 
-KINDS: tuple[str, ...] = ("claude_code", "anthropic", "openai_compatible", "gemini", "gateway")
+KINDS: tuple[str, ...] = (
+    "claude_code",
+    "antigravity",
+    "anthropic",
+    "openai_compatible",
+    "gemini",
+    "gateway",
+)
 """The provider kinds, in the order the no-provider message lists them."""
 
 ANTHROPIC_CREDENTIAL_NAMES: tuple[str, ...] = ("REPOACH_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY")
@@ -148,7 +169,7 @@ SELECTABLE: tuple[str, ...] = KINDS + tuple(PRESETS)
 
 PROVIDER_FLAG_HELP = (
     "Provider for this run, outranking REPOACH_PROVIDER and \\[provider].kind: "
-    "claude_code, anthropic, openai_compatible, gemini, gateway, or a preset "
+    "claude_code, antigravity, anthropic, openai_compatible, gemini, gateway, or a preset "
     "(openai, ollama, openrouter, groq, deepseek, mistral)."
 )
 """``--provider``'s help text, shared by every command that takes the flag.
@@ -231,6 +252,7 @@ def openai_compatible_base_url(raw: str) -> str:
 
 
 DEFAULT_CLI = "claude"
+DEFAULT_ANTIGRAVITY_CLI = "agy"
 
 CLAUDE_CODE_MODELS: dict[CapabilityTier, str] = {
     CapabilityTier.OPUS: "opus",
@@ -238,6 +260,13 @@ CLAUDE_CODE_MODELS: dict[CapabilityTier, str] = {
     CapabilityTier.HAIKU: "haiku",
 }
 """The CLI's own model aliases per tier."""
+
+ANTIGRAVITY_MODELS: dict[CapabilityTier, str] = {
+    CapabilityTier.OPUS: AGY_TIER_MODELS["opus"],
+    CapabilityTier.SONNET: AGY_TIER_MODELS["sonnet"],
+    CapabilityTier.HAIKU: AGY_TIER_MODELS["haiku"],
+}
+"""Default ``agy`` model slugs per tier, derived from :data:`AGY_TIER_MODELS`."""
 
 ANTHROPIC_MODELS: dict[CapabilityTier, str] = {
     CapabilityTier.OPUS: "claude-opus-5",
@@ -248,6 +277,7 @@ ANTHROPIC_MODELS: dict[CapabilityTier, str] = {
 
 DEFAULT_MODELS: dict[str, dict[CapabilityTier, str]] = {
     "claude_code": CLAUDE_CODE_MODELS,
+    "antigravity": ANTIGRAVITY_MODELS,
     "anthropic": ANTHROPIC_MODELS,
 }
 """Built-in tier models per route; a route absent here has none (every tier must be set)."""
@@ -292,7 +322,7 @@ class ProviderRoute(BaseModel):
     """The provider a run in ``root`` uses.
 
     Attributes:
-        kind: ``gateway``, ``claude_code``, ``anthropic``,
+        kind: ``gateway``, ``claude_code``, ``antigravity``, ``anthropic``,
             ``openai_compatible`` or ``gemini``.
         configured: The provider name as given (``""`` when none was).
         preset: The :data:`PRESETS` name when ``configured`` is one, else ``""``.
@@ -335,8 +365,9 @@ def _route_kind(name: str) -> tuple[RouteKind, str]:
     """Return ``(route kind, preset)`` for a provider name (unset or unknown: the gateway)."""
     if name in PRESETS:
         return "openai_compatible", name
-    if name in ("claude_code", "anthropic", "openai_compatible", "gemini"):
-        return name, ""
+    for kind in DIRECT_KINDS:
+        if name == kind:
+            return kind, ""
     return "gateway", ""
 
 
@@ -536,6 +567,107 @@ def claude_login(cli: str) -> ClaudeLogin:
     )
 
 
+def antigravity_cli(route: ProviderRoute) -> str:
+    """Return the absolute path of the ``agy`` executable the route runs.
+
+    ``[provider].cli_path`` is one key shared by the CLI kinds, and
+    ``REPOACH_CLAUDE_CODE_CLI_PATH`` fills it for ``claude_code``. The
+    ``agy`` path is therefore resolved per kind: ``REPOACH_ANTIGRAVITY_CLI_PATH``
+    first, then the ``cli_path`` written in ``repoach.toml`` when the file's
+    own ``[provider].kind`` is ``antigravity`` or unset (read from the file,
+    so the claude variable never shadows it), else ``agy`` on ``PATH``. A
+    ``cli_path`` the file declares for another kind is not the ``agy`` binary
+    and is never run as one.
+
+    ``repoach.toml`` is repository content, and ``shutil.which`` resolves a
+    relative value against the process cwd, often the checkout under
+    review: the file's ``cli_path`` must therefore be absolute, so a
+    committed ``cli_path = "./tools/agy"`` is refused before anything runs.
+    A runner's checkout path is predictable, so an absolute file value is
+    also refused when the executable it resolves to, symlinks followed,
+    lies inside ``route.root``. The environment variable is the operator's
+    and keeps any value.
+
+    Raises:
+        ProviderConfigError: Not found, the message naming where it was
+            looked for; or the file's ``cli_path`` is not absolute, or
+            resolves inside the repository.
+    """
+    env_cli = (configured_env_value(("REPOACH_ANTIGRAVITY_CLI_PATH",), route.root) or "").strip()
+    if env_cli:
+        wanted, origin = env_cli, "REPOACH_ANTIGRAVITY_CLI_PATH"
+    else:
+        file_section = load_project_config(route.root).provider
+        file_cli = file_section.cli_path.strip()
+        if file_cli and file_section.kind in ("", "antigravity"):
+            if not Path(file_cli).is_absolute():
+                raise ProviderConfigError(
+                    f"provider antigravity: [provider].cli_path in repoach.toml must be an "
+                    f"absolute path, got {file_cli!r}; set an absolute path or "
+                    "REPOACH_ANTIGRAVITY_CLI_PATH"
+                )
+            wanted, origin = file_cli, "[provider].cli_path"
+        else:
+            wanted, origin = DEFAULT_ANTIGRAVITY_CLI, "PATH"
+    found = shutil.which(wanted)
+    if found is None:
+        raise ProviderConfigError(
+            f"provider antigravity: agy CLI not found ({wanted!r}, from {origin}); install "
+            "Antigravity CLI and sign in, or set REPOACH_ANTIGRAVITY_CLI_PATH / [provider].cli_path"
+        )
+    if origin == "[provider].cli_path" and Path(found).resolve().is_relative_to(
+        route.root.resolve()
+    ):
+        raise ProviderConfigError(
+            f"provider antigravity: [provider].cli_path in repoach.toml must not point inside "
+            f"the repository, got {wanted!r}; install agy outside {str(route.root)!r} or set "
+            "REPOACH_ANTIGRAVITY_CLI_PATH"
+        )
+    return found
+
+
+def antigravity_version(cli: str) -> str:
+    """Return the ``agy --version`` string, refusing a version below the supported floor.
+
+    The execution (credential-free environment, private directory, own
+    session killed as a group on timeout) is the agy package's
+    :func:`~repoach.llm_proxy.providers.antigravity.run_agy_version_probe`; the
+    floor and the parsing are the transport's own
+    (:func:`~repoach.llm_proxy.providers.antigravity.agy_version_problem`).
+    This function only maps their outcomes to :class:`ProviderConfigError`.
+
+    Raises:
+        ProviderConfigError: The command failed to run, exited non-zero,
+            printed no ``X.Y.Z`` version, or printed one below the floor.
+    """
+    try:
+        completed = run_agy_version_probe(cli, timeout_s=LOGIN_PROBE_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ProviderConfigError(
+            f"provider antigravity: '{cli} --version' did not run: {exc}"
+        ) from exc
+    output = completed.stdout or completed.stderr
+    if completed.returncode != 0:
+        raise ProviderConfigError(
+            f"provider antigravity: '{cli} --version' failed (exit {completed.returncode}): "
+            f"{output.strip()[:200]}"
+        )
+    problem = agy_version_problem(output)
+    if problem is not None:
+        raise ProviderConfigError(f"provider antigravity: {problem} ({cli})")
+    return output.strip().splitlines()[0].strip()
+
+
+def _antigravity_ready(route: ProviderRoute) -> tuple[str, str]:
+    """Return ``(cli, version)`` of the ``agy`` the route runs, probing it once.
+
+    Raises:
+        ProviderConfigError: ``agy`` is missing or fails the version check.
+    """
+    cli = antigravity_cli(route)
+    return cli, antigravity_version(cli)
+
+
 def anthropic_credential(root: Path) -> tuple[str, str] | None:
     """Return ``(name, value)`` of the first Anthropic key set, else None.
 
@@ -633,6 +765,28 @@ def build_direct_provider(route: ProviderRoute, *, timeout_s: float) -> DirectPr
             timeout_s=timeout_s,
             auth_hint=f"run '{cli} auth login' (or set CLAUDE_CODE_OAUTH_TOKEN from 'claude setup-token')",
         )
+    if route.kind == "antigravity":
+        cli, _ = _antigravity_ready(route)
+
+        def antigravity_transport() -> BaseProvider:
+            return AntigravityProvider(
+                ProviderConfig(api_key="", max_concurrency=DIRECT_CONCURRENCY),
+                cli_path=cli,
+                default_model=ANTIGRAVITY_MODELS[CapabilityTier.SONNET],
+                subprocess_timeout=timeout_s,
+            )
+
+        return DirectProvider(
+            name="antigravity",
+            models=models,
+            transport_key=("antigravity", cli, str(timeout_s)),
+            transport_factory=antigravity_transport,
+            timeout_s=timeout_s,
+            auth_hint=(
+                f"run '{cli}' interactively to sign in "
+                "(or set modelProvider='gemini' and GEMINI_API_KEY)"
+            ),
+        )
     if route.kind == "anthropic":
         credential = anthropic_credential(route.root)
         if credential is None:
@@ -691,6 +845,7 @@ def require_provider_ready(root: Path | None = None) -> ProviderRoute:
     * gateway: the URL and its shared secret
       (:func:`~repoach.core.config.require_gateway_credentials`, unchanged);
     * ``claude_code``: the CLI exists and ``auth status`` says logged in;
+    * ``antigravity``: the ``agy`` CLI exists and ``--version`` runs;
     * ``anthropic``, ``openai_compatible``, ``gemini``: the key (when the
       route needs one), every tier model and the base URL are set.
 
@@ -718,6 +873,10 @@ def require_provider_ready(root: Path | None = None) -> ProviderRoute:
             )
         _log.info("provider_ready", provider="claude_code", auth_method=login.method)
         return route
+    if route.kind == "antigravity":
+        _, version = _antigravity_ready(route)
+        _log.info("provider_ready", provider="antigravity", cli_version=version)
+        return route
     build_direct_provider(route, timeout_s=LOGIN_PROBE_TIMEOUT_S)
     _log.info("provider_ready", provider=route.label)
     return route
@@ -726,7 +885,9 @@ def require_provider_ready(root: Path | None = None) -> ProviderRoute:
 __all__ = [
     "ANTHROPIC_CREDENTIAL_NAMES",
     "ANTHROPIC_MODELS",
+    "ANTIGRAVITY_MODELS",
     "CLAUDE_CODE_MODELS",
+    "DEFAULT_ANTIGRAVITY_CLI",
     "DIRECT_KINDS",
     "GEMINI_CREDENTIAL_NAMES",
     "GEMINI_DEFAULT_BASE",
@@ -741,6 +902,8 @@ __all__ = [
     "ProviderRoute",
     "anthropic_base_url",
     "anthropic_credential",
+    "antigravity_cli",
+    "antigravity_version",
     "build_direct_provider",
     "claude_cli",
     "claude_cli_env",
