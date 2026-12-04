@@ -23,7 +23,6 @@ from repoach.providers.errors import (
 from repoach.providers.prices import SUBSCRIPTION_PROVIDERS
 from repoach.providers.select import (
     antigravity_cli,
-    antigravity_cli_env,
     antigravity_version,
     build_direct_provider,
     require_provider_ready,
@@ -100,27 +99,21 @@ def test_resolve_route_and_default_tier_models_for_antigravity(
     assert tier_models(overridden)[CapabilityTier.SONNET] == "claude-sonnet-5-5-medium"
 
 
-def test_antigravity_cli_env_strips_foreign_keys_and_keeps_gemini_api_key() -> None:
-    """AC2: antigravity_cli_env drops foreign keys, tokens and secrets, keeps GEMINI_API_KEY."""
-    raw_env = {
-        "PATH": "/usr/bin:/bin",
-        "HOME": "/tmp/home",
-        "ANTHROPIC_API_KEY": "anth-secret",
-        "OPENAI_API_KEY": "openai-secret",
-        "REPOACH_ANTHROPIC_AUTH_TOKEN": "gateway-token",
-        "GITHUB_TOKEN": "gh-token",
-        "WEBHOOK_SECRET": "hook-secret",
-        "PGPASSWORD": "pg-password",
-        "SSH_AUTH_SOCK": "/run/ssh.sock",
-        "GEMINI_API_KEY": "gemini-kept-key",
-        "AGY_ADC_AUTH": "true",
-    }
-    assert antigravity_cli_env(raw_env) == {
-        "PATH": "/usr/bin:/bin",
-        "HOME": "/tmp/home",
-        "GEMINI_API_KEY": "gemini-kept-key",
-        "AGY_ADC_AUTH": "true",
-    }
+def test_antigravity_version_probe_gets_scrubbed_env_and_private_cwd(
+    clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC2: the route's --version probe runs scrubbed, keeps GEMINI_API_KEY, outside the repo."""
+    cli, _ = write_fake_agy(tmp_path / "bin", version="1.5.10")
+    for name, value in FOREIGN_SECRETS.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-kept-key")
+    assert antigravity_version(str(cli)) == "1.5.10"
+    (probe,) = read_calls(cli.parent / "agy_version_calls.jsonl")
+    assert not set(FOREIGN_SECRETS) & set(probe["env"])
+    assert probe["env"].get("GEMINI_API_KEY") == "gemini-kept-key"
+    probe_cwd = Path(probe["cwd"])
+    assert clone.resolve() not in (probe_cwd, *probe_cwd.parents)
+    assert not probe_cwd.exists()
 
 
 def test_direct_antigravity_provider_end_to_end_with_fake_agy(
@@ -268,8 +261,8 @@ def test_antigravity_cli_never_runs_the_claude_path(
     ("script", "message"),
     [
         ("echo 'broken binary' >&2\nexit 2", "--version' failed"),
-        ("exit 0", "printed no X.Y.Z version"),
-        ("echo '2.0.14 (Claude Code)'", "printed no X.Y.Z version"),
+        ("exit 0", "printed no X.Y.Z"),
+        ("echo '2.0.14 (Claude Code)'", "printed no X.Y.Z"),
         ("echo 1.5.7", "below the supported floor 1.5.8"),
     ],
 )

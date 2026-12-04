@@ -40,6 +40,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal
@@ -318,15 +319,6 @@ def claude_cli_env(environ: Mapping[str, str]) -> dict[str, str]:
         for name, value in environ.items()
         if name in CLI_KEPT_SECRETS or not name.upper().endswith(CLI_SECRET_SUFFIXES)
     }
-
-
-def antigravity_cli_env(environ: Mapping[str, str]) -> dict[str, str]:
-    """Return the environment the ``agy`` CLI runs with: ``environ`` minus unrelated keys and tokens.
-
-    Delegates to :func:`~repoach.llm_proxy.providers.antigravity.scrub_antigravity_env`
-    so the gateway and direct routes share one scrubbing rule.
-    """
-    return scrub_antigravity_env(environ)
 
 
 class ProviderRoute(BaseModel):
@@ -614,29 +606,41 @@ def antigravity_cli(route: ProviderRoute) -> str:
 def antigravity_version(cli: str) -> str:
     """Return the ``agy --version`` string, refusing a version below the supported floor.
 
-    Runs with :func:`antigravity_cli_env`, so the probe inherits no foreign
-    credential. The floor and the parsing are the gateway transport's own
+    Runs with :func:`~repoach.llm_proxy.providers.antigravity.scrub_antigravity_env`,
+    so the probe inherits no foreign credential, and in a fresh private
+    directory (``mkdtemp``, mode 0700, removed afterwards), never the
+    caller's cwd: a checkout's ``.agents`` or ``.git`` customizations must
+    not load next to ``GEMINI_API_KEY``
+    (``SP-PROVIDER-ANTIGRAVITY-CLI`` G13). The floor and the parsing are
+    the transport's own
     (:func:`~repoach.llm_proxy.providers.antigravity.agy_version_problem`).
 
     Raises:
         ProviderConfigError: The command failed to run, exited non-zero,
-            printed no ``X.Y.Z`` version, or printed one below ``1.5.8``.
+            printed no ``X.Y.Z`` version, or printed one below the floor.
     """
     try:
-        completed = subprocess.run(
-            [cli, "--version"],
-            env=antigravity_cli_env(os.environ),
-            capture_output=True,
-            text=True,
-            timeout=LOGIN_PROBE_TIMEOUT_S,
-            check=False,
-        )
+        with tempfile.TemporaryDirectory(prefix="repoach-agy-probe-") as probe_dir:
+            completed = subprocess.run(
+                [cli, "--version"],
+                env=scrub_antigravity_env(),
+                cwd=probe_dir,
+                capture_output=True,
+                text=True,
+                timeout=LOGIN_PROBE_TIMEOUT_S,
+                check=False,
+            )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ProviderConfigError(
             f"provider antigravity: '{cli} --version' did not run: {exc}"
         ) from exc
     output = completed.stdout or completed.stderr
-    problem = agy_version_problem(completed.returncode, output)
+    if completed.returncode != 0:
+        raise ProviderConfigError(
+            f"provider antigravity: '{cli} --version' failed (exit {completed.returncode}): "
+            f"{output.strip()[:200]}"
+        )
+    problem = agy_version_problem(output)
     if problem is not None:
         raise ProviderConfigError(f"provider antigravity: {problem} ({cli})")
     return output.strip().splitlines()[0].strip()
@@ -749,8 +753,6 @@ def build_direct_provider(route: ProviderRoute, *, timeout_s: float) -> DirectPr
                 cli_path=cli,
                 default_model=ANTIGRAVITY_MODELS[CapabilityTier.SONNET],
                 subprocess_timeout=timeout_s,
-                own_process_group=True,
-                child_env=antigravity_cli_env,
             )
 
         return DirectProvider(
@@ -881,7 +883,6 @@ __all__ = [
     "anthropic_base_url",
     "anthropic_credential",
     "antigravity_cli",
-    "antigravity_cli_env",
     "antigravity_version",
     "build_direct_provider",
     "claude_cli",
