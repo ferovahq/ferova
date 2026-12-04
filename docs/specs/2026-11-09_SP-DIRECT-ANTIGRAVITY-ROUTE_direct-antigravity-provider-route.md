@@ -1,14 +1,14 @@
 ---
 id: SP-DIRECT-ANTIGRAVITY-ROUTE
 title: Direct in-process antigravity provider route and doctor preflight
-version: 0.4.4
+version: 0.4.5
 status: approved
 author: agent
 created: 2026-11-09
 updated: 2026-12-04
 
 owns:
-  code: [src/repoach/providers/select.py, src/repoach/providers/errors.py, src/repoach/providers/prices.py, src/repoach/cli/doctor_cmds.py, src/repoach/llm_proxy/providers/antigravity/__init__.py, src/repoach/llm_proxy/providers/antigravity/client.py, tests/provider_fakes.py, tests/unit/test_provider_direct_antigravity.py]
+  code: [src/repoach/providers/select.py, src/repoach/providers/errors.py, src/repoach/providers/prices.py, src/repoach/cli/doctor_cmds.py, src/repoach/llm_proxy/providers/antigravity/__init__.py, src/repoach/llm_proxy/providers/antigravity/client.py, src/repoach/llm_proxy/providers/antigravity/probe.py, tests/provider_fakes.py, tests/unit/test_provider_direct_antigravity.py]
   resources: []
 
 depends_on: [SP-PROVIDER-ANTIGRAVITY-CLI, SP-UNIVERSAL-PROVIDERS, SP-UNIVERSAL-PROJECT-CONFIG, SP-USAGE-LEDGER, SP-DB-PATH-XDG]
@@ -25,6 +25,7 @@ constraints:
 
 ## Changelog
 
+- v0.4.5 (2026-12-04): PR #361 review round 3. The preflight probe's execution moves out of `select.py` into the agy package (`SP-PROVIDER-ANTIGRAVITY-CLI` v0.4.2, `probe.py`): `run_agy_version_probe(cli, timeout_s=...)` owns the credential-free environment, the private directory and the own-session group kill, and `antigravity_version(cli)` only calls it, applies `agy_version_problem` and maps failures to `ProviderConfigError`. The transport's own `_probe_version` stays async and untouched, so two implementations remain by design (async turn path, sync preflight path); they share the scrubber, the private-directory rule and the floor parser.
 - v0.4.4 (2026-12-04): PR #361 review round 2. AC6 also names `test_antigravity_version_names_an_unrunnable_binary` and `test_antigravity_version_names_a_timed_out_probe`, which pin the `OSError` / `TimeoutExpired` branch of `antigravity_version` as a `ProviderConfigError` naming the cause. Tests only.
 - v0.4.3 (2026-12-04): `owns.code` no longer lists `src/repoach/project/config.py`: `SP-ARCH-EDGE-GATE` code imports it, so co-owning it made `test_self_application_on_real_gate_passes` report an undeclared edge. The 0.4.2 sentence below on that file is superseded.
 - v0.4.2 (2026-12-04): PR #361 review round 1. `owns.code` names the source files this spec changes. `src/repoach/providers/select.py`, `errors.py`, `prices.py` and `tests/provider_fakes.py` are shared with `SP-UNIVERSAL-PROVIDERS` (it owns `src/repoach/providers/`); `project/config.py` stays owned by `SP-UNIVERSAL-PROJECT-CONFIG` alone (naming it here would add an undeclared edge from every spec whose code imports it), the antigravity `__init__.py` / `client.py` with `SP-PROVIDER-ANTIGRAVITY-CLI`, and `doctor_cmds.py` with every spec that adds a doctor line. This spec adds only its own route lines to them.

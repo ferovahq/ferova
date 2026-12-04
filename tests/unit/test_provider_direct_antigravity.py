@@ -22,7 +22,7 @@ from repoach.llm_proxy.providers.antigravity import (
     AGY_KEPT_ENV,
     AGY_TEXT_ONLY_AGENT,
 )
-from repoach.providers import select
+from repoach.llm_proxy.providers.antigravity import probe as agy_probe
 from repoach.providers.errors import (
     GatewayTransportError,
     ProviderAuthError,
@@ -301,10 +301,10 @@ def test_antigravity_version_names_a_timed_out_probe(
 ) -> None:
     """AC6: a probe that outlives its timeout surfaces as ProviderConfigError naming the timeout."""
 
-    def timed_out(argv: list[str], *, env: dict[str, str], cwd: str) -> None:
+    def timed_out(argv: list[str], *, env: dict[str, str], cwd: str, timeout_s: float) -> None:
         raise subprocess.TimeoutExpired(argv, 7.0)
 
-    monkeypatch.setattr(select, "_run_in_own_session", timed_out)
+    monkeypatch.setattr(agy_probe, "run_in_own_session", timed_out)
     cli = str(tmp_path / "agy-slow")
     with pytest.raises(ProviderConfigError, match=r"did not run: .*timed out after 7\.0") as raised:
         antigravity_version(cli)
@@ -363,7 +363,7 @@ def test_hung_version_probe_kills_its_whole_process_group(
         return probe
 
     killed: list[tuple[int, int]] = []
-    monkeypatch.setattr(select.subprocess, "Popen", hung_popen)
+    monkeypatch.setattr(agy_probe.subprocess, "Popen", hung_popen)
     monkeypatch.setattr(cli_common.os, "killpg", lambda pgid, sig: killed.append((pgid, sig)))
     cli = tmp_path / "agy-hung"
     cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")

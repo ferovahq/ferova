@@ -1,0 +1,83 @@
+"""Synchronous ``agy --version`` probe for preflight checks (SP-DIRECT-ANTIGRAVITY-ROUTE).
+
+The transport probes the version asynchronously inside a turn. Preflight
+callers (``repoach doctor``, the direct route's readiness check) have no event
+loop, so they use this synchronous probe instead. It runs the binary in its
+own session so a timeout kills every process the CLI forked, with a
+credential-free environment and in a private temporary directory.
+"""
+
+from __future__ import annotations
+
+import signal
+import subprocess
+import tempfile
+
+from loguru import logger
+
+from repoach.llm_proxy.providers.antigravity.client import AGY_KEPT_ENV, scrub_antigravity_env
+from repoach.llm_proxy.providers.cli_common import send_signal
+
+
+def run_in_own_session(
+    argv: list[str], *, env: dict[str, str], cwd: str, timeout_s: float
+) -> subprocess.CompletedProcess[str]:
+    """Run ``argv`` as a session leader and kill its whole process group on timeout.
+
+    ``subprocess.run`` kills only the direct child when the timeout fires, so
+    a helper the CLI forked would outlive the probe. The child is started
+    with ``start_new_session=True`` and, on :class:`subprocess.TimeoutExpired`,
+    its group is sent SIGKILL through the transport's own
+    :func:`~repoach.llm_proxy.providers.cli_common.send_signal` before the
+    timeout is re-raised.
+
+    Raises:
+        OSError: The command could not start.
+        subprocess.TimeoutExpired: The command outlived ``timeout_s``.
+    """
+    with subprocess.Popen(
+        argv,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+        cwd=cwd,
+        start_new_session=True,
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            try:
+                send_signal(proc, signal.SIGKILL, group=True)
+            except ProcessLookupError as exc:
+                logger.debug("agy_probe_kill_raced pid={} error={}", proc.pid, exc)
+            proc.communicate()
+            raise
+        return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+
+
+def run_agy_version_probe(cli: str, *, timeout_s: float) -> subprocess.CompletedProcess[str]:
+    """Run ``<cli> --version`` and return the finished process, judging nothing.
+
+    The environment is :func:`scrub_antigravity_env` minus ``AGY_KEPT_ENV``
+    (``--version`` authenticates nothing, so the probe holds no
+    ``GEMINI_API_KEY``). The working directory is a fresh private directory
+    (``mkdtemp``, mode 0700, removed afterwards), never the caller's cwd: a
+    checkout's ``.agents`` or ``.git`` customizations must not load next to
+    credentials (``SP-PROVIDER-ANTIGRAVITY-CLI`` G13). The exit code and the
+    floor are the caller's to check
+    (:func:`~repoach.llm_proxy.providers.antigravity.agy_version_problem`).
+
+    Raises:
+        OSError: The command could not start.
+        subprocess.TimeoutExpired: The command outlived ``timeout_s``; its
+            whole process group was killed first.
+    """
+    probe_env = {
+        name: value for name, value in scrub_antigravity_env().items() if name not in AGY_KEPT_ENV
+    }
+    with tempfile.TemporaryDirectory(prefix="repoach-agy-probe-") as probe_dir:
+        return run_in_own_session(
+            [cli, "--version"], env=probe_env, cwd=probe_dir, timeout_s=timeout_s
+        )

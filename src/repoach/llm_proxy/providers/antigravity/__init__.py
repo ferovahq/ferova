@@ -19,6 +19,10 @@ from repoach.llm_proxy.providers.antigravity.client import (
     parse_agy_version,
     scrub_antigravity_env,
 )
+from repoach.llm_proxy.providers.antigravity.probe import (
+    run_agy_version_probe,
+    run_in_own_session,
+)
 from repoach.llm_proxy.providers.antigravity.workdir import (
     AGY_AGENT_MARKDOWN,
     AGY_TEXT_ONLY_AGENT,
@@ -47,5 +51,7 @@ __all__ = [
     "agy_version_problem",
     "make_turn_workdir",
     "parse_agy_version",
+    "run_agy_version_probe",
+    "run_in_own_session",
     "scrub_antigravity_env",
 ]
