@@ -348,3 +348,16 @@ def test_hung_version_probe_kills_its_whole_process_group(
     assert probe.kwargs["start_new_session"] is True
     assert killed == [(4242, signal.SIGKILL)]
     assert probe.communicate_calls == 2
+
+
+def test_version_probe_runs_once_on_each_route_path(
+    clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both the readiness check and the provider build run ``agy --version`` exactly once."""
+    cli, _ = write_fake_agy(tmp_path / "bin", version="1.5.10")
+    monkeypatch.setenv("REPOACH_ANTIGRAVITY_CLI_PATH", str(cli))
+    version_log = cli.parent / "agy_version_calls.jsonl"
+    require_provider_ready(clone)
+    assert len(read_calls(version_log)) == 1
+    build_direct_provider(resolve_route(clone), timeout_s=5.0)
+    assert len(read_calls(version_log)) == 2

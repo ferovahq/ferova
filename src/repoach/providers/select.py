@@ -683,6 +683,16 @@ def antigravity_version(cli: str) -> str:
     return output.strip().splitlines()[0].strip()
 
 
+def _antigravity_ready(route: ProviderRoute) -> tuple[str, str]:
+    """Return ``(cli, version)`` of the ``agy`` the route runs, probing it once.
+
+    Raises:
+        ProviderConfigError: ``agy`` is missing or fails the version check.
+    """
+    cli = antigravity_cli(route)
+    return cli, antigravity_version(cli)
+
+
 def anthropic_credential(root: Path) -> tuple[str, str] | None:
     """Return ``(name, value)`` of the first Anthropic key set, else None.
 
@@ -781,8 +791,7 @@ def build_direct_provider(route: ProviderRoute, *, timeout_s: float) -> DirectPr
             auth_hint=f"run '{cli} auth login' (or set CLAUDE_CODE_OAUTH_TOKEN from 'claude setup-token')",
         )
     if route.kind == "antigravity":
-        cli = antigravity_cli(route)
-        antigravity_version(cli)
+        cli, _ = _antigravity_ready(route)
 
         def antigravity_transport() -> BaseProvider:
             return AntigravityProvider(
@@ -890,8 +899,7 @@ def require_provider_ready(root: Path | None = None) -> ProviderRoute:
         _log.info("provider_ready", provider="claude_code", auth_method=login.method)
         return route
     if route.kind == "antigravity":
-        cli = antigravity_cli(route)
-        version = antigravity_version(cli)
+        _, version = _antigravity_ready(route)
         _log.info("provider_ready", provider="antigravity", cli_version=version)
         return route
     build_direct_provider(route, timeout_s=LOGIN_PROBE_TIMEOUT_S)
