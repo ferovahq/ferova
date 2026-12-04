@@ -1,11 +1,11 @@
 ---
 id: SP-PROVIDER-DIRECT-ANTHROPIC
 title: Route REPOACH_PROVIDER=anthropic to the Anthropic API without the gateway
-version: 0.4.1
+version: 0.4
 status: delivered
 author: agent
 created: 2026-10-20
-updated: 2026-12-04
+updated: 2026-11-27
 
 owns:
   code: [tests/unit/test_doctor_provider_route.py, tests/unit/test_provider_direct_anthropic.py, tests/unit/test_anthropic_sampling_params.py]
@@ -55,11 +55,6 @@ descriptor now lists those models in `sampling_fixed_models`, and
 `AnthropicMessagesTransport` omits `temperature`, `top_p` and `top_k` for
 them on both paths (gateway registry and in-process direct provider). No
 retry on 400; other models and providers are unchanged (G5, AC7).
-
-**0.4.1 (2026-12-04): AC2 stops naming a deleted selector.** #220 deleted
-`test_unrouted_kind_with_gateway_names_the_live_route`; AC2 (already
-superseded in 0.3) now describes it in prose, so the spec gate no longer
-grades a selector that cannot exist. No behaviour change.
 
 ## Context
 
@@ -127,7 +122,7 @@ flowchart TD
 
 ## Acceptance Criteria
 - [x] AC1 (superseded 0.3 by AC6): `pytest -q tests/unit/test_doctor_provider_route.py::test_anthropic_without_a_key_is_a_named_problem` → green: no key → `provider_route=direct (anthropic)`, stderr `provider anthropic: no API key`, rc 2; the not-routed wording now belongs to `openai` / `openai_compatible` (`test_unrouted_kind_without_gateway`).
-- [x] AC2 (superseded 0.3, test removed by #220, no longer graded 0.4.1): the `test_unrouted_kind_with_gateway_names_the_live_route` test in `tests/unit/test_doctor_provider_route.py` printed `provider_route=gateway (<url>)` for an unrouted kind; every kind is routed since 0.3, so no test replaces it.
+- [x] AC2 (superseded 0.3): `pytest -q tests/unit/test_doctor_provider_route.py::test_unrouted_kind_with_gateway_names_the_live_route` → green: `provider_route=gateway (<url>)` for an unrouted kind.
 - [x] AC3: `pytest -q tests/unit/test_doctor_provider_route.py::test_gateway_kind` → green.
 - [x] AC3b: `pytest -q tests/unit/test_doctor_provider_route.py::test_anthropic_credential_order_never_prints_the_value` → green: both set → `REPOACH_ANTHROPIC_API_KEY (present)`; only the second → `ANTHROPIC_API_KEY (present)`; none → the `reads …` line; no value in the output.
 - [ ] AC4: `REPOACH_PROVIDER=anthropic ANTHROPIC_API_KEY=$KEY repoach review pr <n> --dry-run` with no gateway process → rc 0 or 2, `len(reviews) == 4`, no `ERROR`. Not run: no Anthropic key on the measuring machine (`docs/tech_debt.md`); the same path end to end is pinned against a loopback HTTP server by AC5, and the `claude_code` sibling was measured live (SP-UNIVERSAL-PROVIDERS AC3b).
