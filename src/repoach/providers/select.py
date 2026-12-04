@@ -366,8 +366,9 @@ def _route_kind(name: str) -> tuple[RouteKind, str]:
     """Return ``(route kind, preset)`` for a provider name (unset or unknown: the gateway)."""
     if name in PRESETS:
         return "openai_compatible", name
-    if name in ("claude_code", "antigravity", "anthropic", "openai_compatible", "gemini"):
-        return name, ""
+    for kind in DIRECT_KINDS:
+        if name == kind:
+            return kind, ""
     return "gateway", ""
 
 
