@@ -1,7 +1,7 @@
 ---
 id: SP-PROXY-GEMINI-PROVIDER
 title: Gemini API as a first-class provider in the chain-failover gateway
-version: 0.3
+version: 0.4
 status: approved
 author: agent
 created: 2026-11-09
@@ -142,7 +142,7 @@ contains it. The pattern must be specific enough to name the gateway's
 - NG2: No subprocess or CLI invocation (covered by `SP-PROVIDER-ANTIGRAVITY-CLI`).
 - NG3: No change to `chains.env` defaults until live cell probes measure the Gemini models under ChainPilot.
 - NG4: The direct `gemini` route keeps its own `GEMINI_CREDENTIAL_NAMES` (`SP-UNIVERSAL-PROVIDERS`), which still lists `GOOGLE_API_KEY`; dropping it there changes a shipped route and belongs to that spec.
-- NG5 (0.3, D2): Gateway `gemini/*` spend is not under SP-ANTHROPIC-BUDGET-GUARD: `METERED_PROVIDERS` stays `{"anthropic"}` (F7) and `budget.py` is unchanged. A `gemini/*` hop is billed on the operator's key with no admission check; the guard's extension is a follow-up the orchestrator opens.
+- NG5 (lifted in 0.4, #353): Gateway `gemini/*` spend is now guarded by SP-ANTHROPIC-BUDGET-GUARD: `METERED_PROVIDERS` includes `"gemini"`, calls are priced against Gemini rows in `prices.py` and refused by name when the budget is reached.
 - NG6 (0.3, D3): No measured thinking class for any Gemini id but `gemini-2.5-pro`; a later spec adds a fact row per family before classing it.
 
 ## Assumptions
