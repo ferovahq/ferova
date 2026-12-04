@@ -381,6 +381,21 @@ def test_hung_version_probe_kills_its_whole_process_group(
     assert probe.communicate_calls == 2
 
 
+def _process_state(pid: int) -> str:
+    """Return the ``/proc`` state letter of ``pid`` (``Z`` once killed but not yet reaped).
+
+    A killed orphan stays visible to ``os.kill(pid, 0)`` until its new parent
+    reaps it, which a busy subreaper can delay; the state letter tells the
+    two apart. Returns ``"unknown"`` where ``/proc`` is absent.
+    """
+    try:
+        raw = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        _log.info("no /proc entry for %s: %s", pid, exc)
+        return "unknown"
+    return raw.rsplit(")", 1)[1].split()[0]
+
+
 @pytest.mark.skipif(os.name != "posix", reason="process groups are POSIX only")
 def test_hung_version_probe_leaves_no_grandchild(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -400,6 +415,7 @@ def test_hung_version_probe_leaves_no_grandchild(
     grandchild = int(pid_file.read_text(encoding="utf-8").strip())
     deadline = time.monotonic() + 2.0
     gone = False
+    state = "unknown"
     while not gone and time.monotonic() < deadline:
         try:
             os.kill(grandchild, 0)
@@ -407,10 +423,12 @@ def test_hung_version_probe_leaves_no_grandchild(
             _log.info("grandchild %s is gone: %s", grandchild, exc)
             gone = True
         else:
+            state = _process_state(grandchild)
+            gone = state == "Z"
             time.sleep(0.05)
     if not gone:
         os.kill(grandchild, signal.SIGKILL)
-    assert gone, f"grandchild {grandchild} survived the timed-out version probe"
+    assert gone, f"grandchild {grandchild} survived the timed-out version probe (state {state})"
 
 
 def test_version_probe_runs_once_on_each_route_path(
