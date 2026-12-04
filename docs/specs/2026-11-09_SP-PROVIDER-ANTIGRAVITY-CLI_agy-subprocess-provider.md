@@ -1,14 +1,14 @@
 ---
 id: SP-PROVIDER-ANTIGRAVITY-CLI
 title: Antigravity CLI (agy) subprocess transport for the LLM proxy
-version: 0.4.3
+version: 0.4.4
 status: approved
 author: agent
 created: 2026-11-09
 updated: 2026-12-04
 
 owns:
-  code: [src/repoach/llm_proxy/providers/antigravity/__init__.py, src/repoach/llm_proxy/providers/antigravity/client.py, src/repoach/llm_proxy/providers/antigravity/probe.py, src/repoach/llm_proxy/providers/antigravity/workdir.py, tests/unit/test_antigravity_cli_provider.py]
+  code: [src/repoach/llm_proxy/providers/antigravity/__init__.py, src/repoach/llm_proxy/providers/antigravity/client.py, src/repoach/llm_proxy/providers/antigravity/framing.py, src/repoach/llm_proxy/providers/antigravity/probe.py, src/repoach/llm_proxy/providers/antigravity/workdir.py, tests/unit/test_antigravity_cli_provider.py]
   resources: [format:antigravity-cli-json]
 
 depends_on: [SP-CHAINS-THINKING-CLASS, SP-PROXY-FIRST-BYTE-DEADLINE, SP-PROVIDER-INIT-DEDUP, SP-REVIEW-SURVIVES-TRANSPORT-FAILURES, SP-SECRET-ENV-UNIFY, SP-DEVAGENT-LOOP]
@@ -28,6 +28,7 @@ constraints:
 
 ## Changelog
 
+- v0.4.4 (2026-12-04): split ``client.py`` into sibling modules (``framing.py`` for prompt flattening and per-turn nonce delimiters G12/D11, and ``probe.py`` for version parsing and problem checks). Pure refactor; no behaviour change. Updated ``owns.code`` (#360).
 - v0.4.3 (2026-12-04): the group-kill runner bounds its post-kill pipe drain (`KILL_DRAIN_TIMEOUT_S`, PR #361 review round 4); no AC tick changed.
 - v0.4.2 (2026-12-04): new `probe.py` exports the synchronous preflight helpers `run_agy_version_probe(cli, *, timeout_s)` and `run_in_own_session(argv, *, env, cwd, timeout_s)` for `SP-DIRECT-ANTIGRAVITY-ROUTE` (they moved from `providers/select.py`, PR #361 review round 3). The transport (`client.py`, async `_probe_version`) is unchanged; no AC tick changed.
 - v0.4.1 (2026-12-04): the version floor check is now the public `agy_version_problem(output)` (exported from the package), returning the refusal message or None; `_ensure_version` raises `AgyVersionError` with that same message, so runtime behaviour is unchanged. `SP-DIRECT-ANTIGRAVITY-ROUTE` uses it for its doctor preflight. Interface and AC9 name it; no AC tick changed.
