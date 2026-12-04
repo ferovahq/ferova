@@ -1,7 +1,7 @@
 ---
 id: SP-PROVIDER-ANTIGRAVITY-CLI
 title: Antigravity CLI (agy) subprocess transport for the LLM proxy
-version: 0.4.2
+version: 0.4.3
 status: approved
 author: agent
 created: 2026-11-09
@@ -28,6 +28,7 @@ constraints:
 
 ## Changelog
 
+- v0.4.3 (2026-12-04): the group-kill runner bounds its post-kill pipe drain (`KILL_DRAIN_TIMEOUT_S`, PR #361 review round 4); no AC tick changed.
 - v0.4.2 (2026-12-04): new `probe.py` exports the synchronous preflight helpers `run_agy_version_probe(cli, *, timeout_s)` and `run_in_own_session(argv, *, env, cwd, timeout_s)` for `SP-DIRECT-ANTIGRAVITY-ROUTE` (they moved from `providers/select.py`, PR #361 review round 3). The transport (`client.py`, async `_probe_version`) is unchanged; no AC tick changed.
 - v0.4.1 (2026-12-04): the version floor check is now the public `agy_version_problem(output)` (exported from the package), returning the refusal message or None; `_ensure_version` raises `AgyVersionError` with that same message, so runtime behaviour is unchanged. `SP-DIRECT-ANTIGRAVITY-ROUTE` uses it for its doctor preflight. Interface and AC9 name it; no AC tick changed.
 - v0.4 (2026-12-03): status `approved` (PR #358 review 7, thread XOiD). Orchestrator decision: follow `_TEMPLATE.md` (`draft | reviewed | approved`, Open Questions empty before `approved`) and the precedent of `SP-PROXY-GEMINI-PROVIDER` (`approved`); every AC is ticked and verified. OQ1 was a non-blocking measurement tracked in issue #359; its content moves to NG5 as a deferred note and Open Questions is now empty. No AC tick and no decision text changed. Amended 2026-12-03 (eighth PR #358 review, same version): G14 and D12 refuse any argv value from the request or the settings (model slug, executable path) that does not match a strict allow pattern, before anything is spawned; G2, Interface and Behavior step 2 follow; AC19 is added. A stdout line longer than `AGY_STDOUT_LINE_LIMIT` now raises `AgyOutputLineError` (a `ProviderError`, with the SSE error) instead of letting `readline`'s `ValueError` escape unmapped; Interface lists it.
@@ -174,7 +175,7 @@ Outputs:
 Errors (all `ProviderError`, so the gateway fails over to the next hop):
 - `AgyVersionError`: `agy` below 1.5.8, `--version` failing, timing out or printing no `X.Y.Z`.
 - `agy_version_problem(output: str) -> str | None`: public helper returning why `--version` output is refused (no `X.Y.Z` first line, or below `AGY_MIN_VERSION`), or None when accepted; `AgyVersionError` carries its message.
-- `run_agy_version_probe(cli, *, timeout_s) -> CompletedProcess[str]`: synchronous `<cli> --version` for preflight callers; credential-free scrubbed env (no `AGY_KEPT_ENV`), private temporary cwd, own session whose process group gets SIGKILL on timeout (`subprocess.TimeoutExpired` re-raised); `OSError` when it cannot start. Judges nothing: the caller checks the exit code and `agy_version_problem`. `run_in_own_session` is the group-kill runner it uses.
+- `run_agy_version_probe(cli, *, timeout_s) -> CompletedProcess[str]`: synchronous `<cli> --version` for preflight callers; credential-free scrubbed env (no `AGY_KEPT_ENV`), private temporary cwd, own session whose process group gets SIGKILL on timeout (`subprocess.TimeoutExpired` re-raised after a drain bounded by `KILL_DRAIN_TIMEOUT_S`, so a helper that escaped the group via `setsid()` cannot hold the preflight); `OSError` when it cannot start. Judges nothing: the caller checks the exit code and `agy_version_problem`. `run_in_own_session` is the group-kill runner it uses.
 - `AgyToolUseError`: a tool step other than `finish` appeared.
 - `AgyOutputLineError`: one stdout line outgrew `AGY_STDOUT_LINE_LIMIT` (64 MiB); the child is killed and the workdir removed like any failed turn.
 - `AgyWorkdirError`: the per-turn workdir would sit inside a repository or `.agents` tree, or its parent is not a private 0700 directory of the current user (checked at setup and again just before the spawn), or, for the default parent, a directory between the trusted root and it is a symlink, foreign-owned or group/world-writable.

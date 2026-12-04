@@ -433,6 +433,37 @@ def test_hung_version_probe_leaves_no_grandchild(
     assert gone, f"grandchild {grandchild} survived the timed-out version probe (state {state})"
 
 
+@pytest.mark.skipif(os.name != "posix", reason="setsid is POSIX only")
+def test_probe_returns_when_a_setsid_helper_holds_the_pipes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A helper outside the killed group, holding stdout open, cannot block the probe."""
+    pid_file = tmp_path / "escaped.pid"
+    cli = tmp_path / "agy-escapes"
+    cli.write_text(
+        f"#!/bin/sh\nsetsid sh -c 'echo $$ > \"{pid_file}\"; exec sleep 120' &\nsleep 120\n",
+        encoding="utf-8",
+    )
+    cli.chmod(0o755)
+    monkeypatch.setattr(agy_probe, "KILL_DRAIN_TIMEOUT_S", 0.5)
+    started = time.monotonic()
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            agy_probe.run_agy_version_probe(str(cli), timeout_s=0.5)
+        elapsed = time.monotonic() - started
+    finally:
+        pid_deadline = time.monotonic() + 2.0
+        while not pid_file.exists() and time.monotonic() < pid_deadline:
+            time.sleep(0.05)
+        if pid_file.exists():
+            escaped = int(pid_file.read_text(encoding="utf-8").strip())
+            try:
+                os.kill(escaped, signal.SIGKILL)
+            except ProcessLookupError as exc:
+                _log.info("escaped helper %s already gone: %s", escaped, exc)
+    assert elapsed < 4.0, f"probe blocked {elapsed:.1f}s on a pipe held by an escaped helper"
+
+
 def test_version_probe_runs_once_on_each_route_path(
     clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

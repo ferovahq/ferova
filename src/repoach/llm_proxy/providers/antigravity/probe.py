@@ -18,6 +18,9 @@ from loguru import logger
 from repoach.llm_proxy.providers.antigravity.client import AGY_KEPT_ENV, scrub_antigravity_env
 from repoach.llm_proxy.providers.cli_common import send_signal
 
+KILL_DRAIN_TIMEOUT_S = 5.0
+"""Seconds the probe waits for the output pipes to close after the group kill."""
+
 
 def run_in_own_session(
     argv: list[str], *, env: dict[str, str], cwd: str, timeout_s: float
@@ -30,6 +33,12 @@ def run_in_own_session(
     its group is sent SIGKILL through the transport's own
     :func:`~repoach.llm_proxy.providers.cli_common.send_signal` before the
     timeout is re-raised.
+
+    A helper that called ``setsid()`` itself is outside that group and is not
+    killed; if it keeps the output pipes open, the post-kill drain is bounded
+    by :data:`KILL_DRAIN_TIMEOUT_S`, after which the pipes are closed and the
+    original timeout is raised, so a hostile ``agy`` cannot block the
+    preflight.
 
     Raises:
         OSError: The command could not start.
@@ -47,13 +56,24 @@ def run_in_own_session(
     ) as proc:
         try:
             stdout, stderr = proc.communicate(timeout=timeout_s)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as timeout:
             try:
                 send_signal(proc, signal.SIGKILL, group=True)
             except ProcessLookupError as exc:
                 logger.debug("agy_probe_kill_raced pid={} error={}", proc.pid, exc)
-            proc.communicate()
-            raise
+            try:
+                proc.communicate(timeout=KILL_DRAIN_TIMEOUT_S)
+            except subprocess.TimeoutExpired as drain:
+                logger.warning(
+                    "agy_probe_drain_abandoned pid={} after_s={} error={}",
+                    proc.pid,
+                    KILL_DRAIN_TIMEOUT_S,
+                    drain,
+                )
+                for pipe in (proc.stdout, proc.stderr):
+                    if pipe is not None:
+                        pipe.close()
+            raise timeout
         return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
 
 
