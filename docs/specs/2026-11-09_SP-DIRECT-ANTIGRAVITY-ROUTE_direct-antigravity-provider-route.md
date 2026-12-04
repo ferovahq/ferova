@@ -1,14 +1,14 @@
 ---
 id: SP-DIRECT-ANTIGRAVITY-ROUTE
 title: Direct in-process antigravity provider route and doctor preflight
-version: 0.4.2
+version: 0.4.3
 status: approved
 author: agent
 created: 2026-11-09
 updated: 2026-12-04
 
 owns:
-  code: [src/repoach/providers/select.py, src/repoach/providers/errors.py, src/repoach/providers/prices.py, src/repoach/cli/doctor_cmds.py, src/repoach/project/config.py, src/repoach/llm_proxy/providers/antigravity/__init__.py, src/repoach/llm_proxy/providers/antigravity/client.py, tests/provider_fakes.py, tests/unit/test_provider_direct_antigravity.py]
+  code: [src/repoach/providers/select.py, src/repoach/providers/errors.py, src/repoach/providers/prices.py, src/repoach/cli/doctor_cmds.py, src/repoach/llm_proxy/providers/antigravity/__init__.py, src/repoach/llm_proxy/providers/antigravity/client.py, tests/provider_fakes.py, tests/unit/test_provider_direct_antigravity.py]
   resources: []
 
 depends_on: [SP-PROVIDER-ANTIGRAVITY-CLI, SP-UNIVERSAL-PROVIDERS, SP-UNIVERSAL-PROJECT-CONFIG, SP-USAGE-LEDGER, SP-DB-PATH-XDG]
@@ -25,7 +25,8 @@ constraints:
 
 ## Changelog
 
-- v0.4.2 (2026-12-04): PR #361 review round 1. `owns.code` names the source files this spec changes. `src/repoach/providers/select.py`, `errors.py`, `prices.py` and `tests/provider_fakes.py` are shared with `SP-UNIVERSAL-PROVIDERS` (it owns `src/repoach/providers/`); `project/config.py` is shared with `SP-UNIVERSAL-PROJECT-CONFIG`, the antigravity `__init__.py` / `client.py` with `SP-PROVIDER-ANTIGRAVITY-CLI`, and `doctor_cmds.py` with every spec that adds a doctor line. This spec adds only its own route lines to them.
+- v0.4.3 (2026-12-04): `owns.code` no longer lists `src/repoach/project/config.py`: `SP-ARCH-EDGE-GATE` code imports it, so co-owning it made `test_self_application_on_real_gate_passes` report an undeclared edge. The 0.4.2 sentence below on that file is superseded.
+- v0.4.2 (2026-12-04): PR #361 review round 1. `owns.code` names the source files this spec changes. `src/repoach/providers/select.py`, `errors.py`, `prices.py` and `tests/provider_fakes.py` are shared with `SP-UNIVERSAL-PROVIDERS` (it owns `src/repoach/providers/`); `project/config.py` stays owned by `SP-UNIVERSAL-PROJECT-CONFIG` alone (naming it here would add an undeclared edge from every spec whose code imports it), the antigravity `__init__.py` / `client.py` with `SP-PROVIDER-ANTIGRAVITY-CLI`, and `doctor_cmds.py` with every spec that adds a doctor line. This spec adds only its own route lines to them.
 - v0.4.1 (2026-12-04): PR #361 review round 1. The preflight `--version` probe of `antigravity_version(cli)` starts `agy` in its own session and sends SIGKILL to the whole process group on timeout (the transport's `cli_common.send_signal`), so a forked helper cannot outlive it; and it no longer passes `AGY_KEPT_ENV` (`GEMINI_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, `AGY_ADC_AUTH`), which `--version` does not need (G3, AC2). Turns are unchanged and keep them.
 - v0.4 (2026-12-04): follows the merged `SP-PROVIDER-ANTIGRAVITY-CLI` (#358, v0.4.1). `antigravity_cli_env` and the `own_process_group` / `child_env` constructor options are gone: the route uses the transport's public `scrub_antigravity_env()` and builds `AntigravityProvider` without them (G3, G4). The preflight floor check is the transport's public `agy_version_problem(output)` (new in v0.4.1); the preflight probe runs in a private temporary directory (G3, G13 of the transport). AC2 now names `test_antigravity_version_probe_gets_scrubbed_env_and_private_cwd`. No AC tick changed.
 - v0.3 and earlier: see git history.
