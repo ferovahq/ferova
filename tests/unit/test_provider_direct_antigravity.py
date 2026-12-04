@@ -388,8 +388,10 @@ def _process_state(pid: int) -> str:
     reaps it, which a busy subreaper can delay; the state letter tells the
     two apart. Returns ``"unknown"`` where ``/proc`` is absent.
     """
+    stat_path = f"/proc/{pid}/stat"
     try:
-        raw = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        with open(stat_path, encoding="utf-8") as stat:
+            raw = stat.read()
     except FileNotFoundError as exc:
         _log.info("no /proc entry for %s: %s", pid, exc)
         return "unknown"
