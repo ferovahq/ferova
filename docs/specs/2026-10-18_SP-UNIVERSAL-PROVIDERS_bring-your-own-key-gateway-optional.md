@@ -1,11 +1,11 @@
 ---
 id: SP-UNIVERSAL-PROVIDERS
 title: Bring-your-own key by default, the chain-failover gateway optional, a usage ledger per project
-version: 0.3
+version: 0.3.1
 status: draft
 author: agent
 created: 2026-10-18
-updated: 2026-10-21
+updated: 2026-12-04
 
 owns:
   code: [src/repoach/providers/, src/repoach/agent_engine/adapters.py, src/repoach/agent_engine/agent_loop.py, src/repoach/llm/capability.py, tests/provider_fakes.py, tests/unit/test_provider_select.py, tests/unit/test_provider_direct_claude_code.py, tests/unit/test_provider_direct_openai_compatible.py, tests/unit/test_usage_ledger.py]
@@ -27,6 +27,8 @@ process. The chain-failover gateway stays available as
 `provider = "gateway"` for whoever wants failover across free
 providers. Every call is recorded in a per-project usage ledger, and a
 missing provider fails with one clear message.
+
+**0.3.1 (2026-12-04): kind lists refreshed.** The `doctor` route line, the no-provider message (Interface) and G4 now name `antigravity` (#361) and, in G4, `gemini` (#355), matching `KINDS` in `src/repoach/providers/select.py`. No behaviour change.
 
 ## Delivered — slice 1 (0.2, 2026-10-20)
 
@@ -70,7 +72,7 @@ pr N` works with no gateway, no key, no `.env`.
   any forge call): missing CLI, logged-out CLI (`claude auth status
   --json`, reading only `loggedIn` / `authMethod`) or missing key →
   `ProviderConfigError` (a `GatewayConfigError`), one stderr line, rc 2.
-- `doctor`: `provider_route=direct (claude_code|anthropic)|gateway
+- `doctor`: `provider_route=direct (claude_code|antigravity|anthropic)|gateway
   (<url>)|none` and `provider_credential=` (a credential's name, or
   `claude login (<authMethod>; <cli>)`, never a value).
 - `review pr`, `review gate`, `review fix`, the coder loop, the planner
@@ -133,7 +135,7 @@ no-provider error, and the usage ledger of `SP-USAGE-LEDGER`.
   `[provider].kind`; `ProviderRoute.source` is `flag`.
 - One error (`NoProviderConfiguredError`, a `ProviderConfigError`): no
   name anywhere and no gateway URL →
-  `repoach: no provider configured -- pass --provider, or set REPOACH_PROVIDER or [provider].kind in repoach.toml, to a kind (claude_code, anthropic, openai_compatible, gemini, gateway) or a preset (openai, ollama, openrouter, groq, deepseek, mistral)`,
+  `repoach: no provider configured -- pass --provider, or set REPOACH_PROVIDER or [provider].kind in repoach.toml, to a kind (claude_code, antigravity, anthropic, openai_compatible, gemini, gateway) or a preset (openai, ollama, openrouter, groq, deepseek, mistral)`,
   rc 2, before any forge call; the same text from the `review pr`
   preflight, the agent loop (every other command), `doctor`, and
   `ci review` (as its skip reason: advisory mode stays rc 0 by
@@ -208,7 +210,7 @@ a native `generateContent` transport.
 - G1: a `Provider` protocol (`src/repoach/providers/protocol.py`) with one method, `complete(request: AgentRequest) -> AgentResponse`, the exact seam `ProxyGatewayClient.call` fills today; the agent loop takes a `Provider`, not a base URL.
 - G2: four shipped providers: `AnthropicProvider` (`REPOACH_ANTHROPIC_API_KEY`, else `ANTHROPIC_API_KEY`; built as the gateway's `AnthropicMessagesTransport` in-process, not the SDK), `ClaudeCodeProvider` (in-process reuse of the gateway's subprocess client, `CLAUDE_CODE_OAUTH_TOKEN` or the interactive login), `OpenAICompatibleProvider` (SDK, `REPOACH_OPENAI_API_KEY` + `REPOACH_OPENAI_BASE_URL`, covers OpenAI, Ollama, vLLM), `GatewayProvider` (today's `ProxyGatewayClient`, `REPOACH_LLM_PROXY_BASE_URL` + token).
 - G3: selection: `--provider` > `REPOACH_PROVIDER` > `[provider].kind`; tier model ids from `[provider].opus/sonnet/haiku` or `REPOACH_MODEL_{OPUS,SONNET,HAIKU}`, with per-provider defaults (`anthropic`: `claude-opus-4-7`/`claude-sonnet-4-6`/`claude-haiku-4-5`; `claude_code`: `opus`/`sonnet`/`haiku`; `openai_compatible`: none — required; `gateway`: the alias the chain router classifies, unchanged).
-- G4: no provider resolvable → `NoProviderConfiguredError`, rc 2, stderr: `no provider configured — set REPOACH_PROVIDER=anthropic|claude_code|openai_compatible|gateway, or [provider].kind in repoach.toml; run 'repoach doctor'`. Only `provider = "gateway"` triggers `require_llm_proxy_base_url`.
+- G4: no provider resolvable → `NoProviderConfiguredError`, rc 2, stderr: `no provider configured — set REPOACH_PROVIDER=anthropic|claude_code|antigravity|openai_compatible|gemini|gateway, or [provider].kind in repoach.toml; run 'repoach doctor'`. Only `provider = "gateway"` triggers `require_llm_proxy_base_url`.
 - G5: a `usage_ledger` table (project_slug, ts, command, pr_number, role, provider, model, input_tokens, output_tokens, cached_tokens, elapsed_s, cost_usd nullable, error nullable) written by every `complete()`; `repoach usage [--since] [--json]` prints per-command and per-model totals; `cost_usd` is null when the provider reports no price, never estimated silently.
 - G6: `claude_code` is never auto-selected: a user who only has the `claude` binary gets the no-provider message with the hint, not a silent Max-plan charge.
 
