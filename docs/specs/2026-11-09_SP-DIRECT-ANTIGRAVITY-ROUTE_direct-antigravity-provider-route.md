@@ -1,7 +1,7 @@
 ---
 id: SP-DIRECT-ANTIGRAVITY-ROUTE
 title: Direct in-process antigravity provider route and doctor preflight
-version: 0.4.9
+version: 0.4.10
 status: approved
 author: agent
 created: 2026-11-09
@@ -25,6 +25,7 @@ constraints:
 
 ## Changelog
 
+- v0.4.10 (2026-12-04): PR #361 review round 4. Intent and the dependency line match the diff and `owns.code`: `direct.py` is read but not changed, `errors.py`, `prices.py` and the new `probe.py` are named, and `project/config.py` (`KINDS`, `ProviderSection` docstring) is edited but stays owned by `SP-UNIVERSAL-PROJECT-CONFIG`. Docs only.
 - v0.4.9 (2026-12-04): PR #361 review round 4. AC5 adds `test_antigravity_cli_names_origin_when_toml_cli_path_missing`, which exercises the origin branch of `antigravity_cli`'s not-found error. Tests only.
 - v0.4.8 (2026-12-04): PR #361 review round 4. AC4 pins that `repoach doctor` runs `agy --version` once: `doctor` reaches the probe only through `_antigravity_credential` and never calls `require_provider_ready`, so there is no second probe to share. Tests only.
 - v0.4.7 (2026-12-04): PR #361 review round 4. The probe's post-kill drain is bounded (`KILL_DRAIN_TIMEOUT_S`, 5 s): a helper that called `setsid()` is outside the killed group and could hold the output pipes open and block `doctor` / `require_provider_ready` forever; after the bound the pipes are closed and the original `TimeoutExpired` is raised. AC2 adds `test_probe_returns_when_a_setsid_helper_holds_the_pipes`.
@@ -39,7 +40,7 @@ constraints:
 
 ## Intent
 
-A user with Google Antigravity CLI (`agy`) installed can run `repoach review pr N --provider antigravity` (or set `REPOACH_PROVIDER=antigravity` / `[provider] kind = "antigravity"` in `repoach.toml`) with no gateway process. This spec wires `antigravity` into `src/repoach/providers/select.py`, `src/repoach/providers/direct.py`, and `src/repoach/cli/doctor_cmds.py`, reusing `AntigravityProvider` (`SP-PROVIDER-ANTIGRAVITY-CLI`) in-process on the shared direct event loop, with built-in tier defaults and environment scrubbing so unrelated API keys never leak into the child process.
+A user with Google Antigravity CLI (`agy`) installed can run `repoach review pr N --provider antigravity` (or set `REPOACH_PROVIDER=antigravity` / `[provider] kind = "antigravity"` in `repoach.toml`) with no gateway process. This spec wires `antigravity` into `src/repoach/providers/select.py` (route, readiness, build), `src/repoach/providers/errors.py`, `src/repoach/providers/prices.py` and `src/repoach/cli/doctor_cmds.py` (preflight), and adds the synchronous preflight probe `src/repoach/llm_proxy/providers/antigravity/probe.py`. `src/repoach/providers/direct.py` is read, not changed: `DirectProvider` already runs any CLI transport. `src/repoach/project/config.py` (`KINDS` and the `ProviderSection` docstring) gets the new kind but stays owned by `SP-UNIVERSAL-PROJECT-CONFIG`. The route reuses `AntigravityProvider` (`SP-PROVIDER-ANTIGRAVITY-CLI`) in-process on the shared direct event loop, with built-in tier defaults and environment scrubbing so unrelated API keys never leak into the child process.
 
 ## Context
 
@@ -110,7 +111,7 @@ Errors:
 
 ## Architecture Impact
 - Adds dependency: `SP-DIRECT-ANTIGRAVITY-ROUTE` -> `SP-PROVIDER-ANTIGRAVITY-CLI` (instantiates `AntigravityProvider` in `select.py`).
-- Adds dependency: `SP-DIRECT-ANTIGRAVITY-ROUTE` -> `SP-UNIVERSAL-PROVIDERS` (extends `select.py`, `direct.py`, `errors.py`, and `doctor_cmds.py`).
+- Adds dependency: `SP-DIRECT-ANTIGRAVITY-ROUTE` -> `SP-UNIVERSAL-PROVIDERS` (extends `select.py`, `errors.py`, `prices.py` and `doctor_cmds.py`; `direct.py` is unchanged).
 - Adds dependency: `SP-DIRECT-ANTIGRAVITY-ROUTE` -> `SP-UNIVERSAL-PROJECT-CONFIG` (reads `[provider]` config section and `REPOACH_ANTIGRAVITY_CLI_PATH`).
 - Adds dependency: `SP-DIRECT-ANTIGRAVITY-ROUTE` -> `SP-USAGE-LEDGER` (records `antigravity` calls in `usage_ledger`).
 - Adds dependency: `SP-DIRECT-ANTIGRAVITY-ROUTE` -> `SP-DB-PATH-XDG` (test fixture resets `core.config` settings).
