@@ -285,6 +285,30 @@ def test_antigravity_cli_names_origin_when_toml_cli_path_missing(
     assert r"[provider].cli_path" in str(raised.value)
 
 
+def test_antigravity_cli_refuses_a_relative_toml_cli_path(
+    clone: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC5: a relative toml cli_path is refused, even when it names an executable in the cwd.
+
+    The same relative value in ``REPOACH_ANTIGRAVITY_CLI_PATH`` still resolves:
+    the environment is the operator's, not repository content.
+    """
+    planted, _ = write_fake_agy(clone / "tools")
+    relative = planted.relative_to(clone).as_posix()
+    (clone / "repoach.toml").write_text(
+        f'[repoach]\nschema = 1\n\n[provider]\nkind = "antigravity"\ncli_path = "{relative}"\n'
+    )
+    monkeypatch.chdir(clone)
+    monkeypatch.delenv("REPOACH_ANTIGRAVITY_CLI_PATH", raising=False)
+    with pytest.raises(ProviderConfigError, match=r"must be an absolute path") as raised:
+        antigravity_cli(resolve_route(clone))
+    assert r"[provider].cli_path" in str(raised.value)
+    assert repr(relative) in str(raised.value)
+
+    monkeypatch.setenv("REPOACH_ANTIGRAVITY_CLI_PATH", relative)
+    assert Path(antigravity_cli(resolve_route(clone))).resolve() == planted.resolve()
+
+
 @pytest.mark.parametrize(
     ("script", "message"),
     [

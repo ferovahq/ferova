@@ -579,8 +579,15 @@ def antigravity_cli(route: ProviderRoute) -> str:
     ``cli_path`` the file declares for another kind is not the ``agy`` binary
     and is never run as one.
 
+    ``repoach.toml`` is repository content, and ``shutil.which`` resolves a
+    relative value against the process cwd, often the checkout under
+    review: the file's ``cli_path`` must therefore be absolute, so a
+    committed ``cli_path = "./tools/agy"`` is refused before anything runs.
+    The environment variable is the operator's and keeps any value.
+
     Raises:
-        ProviderConfigError: Not found; the message names where it was looked for.
+        ProviderConfigError: Not found, the message naming where it was
+            looked for; or the file's ``cli_path`` is not absolute.
     """
     env_cli = (configured_env_value(("REPOACH_ANTIGRAVITY_CLI_PATH",), route.root) or "").strip()
     if env_cli:
@@ -589,6 +596,12 @@ def antigravity_cli(route: ProviderRoute) -> str:
         file_section = load_project_config(route.root).provider
         file_cli = file_section.cli_path.strip()
         if file_cli and file_section.kind in ("", "antigravity"):
+            if not Path(file_cli).is_absolute():
+                raise ProviderConfigError(
+                    f"provider antigravity: [provider].cli_path in repoach.toml must be an "
+                    f"absolute path, got {file_cli!r}; set an absolute path or "
+                    "REPOACH_ANTIGRAVITY_CLI_PATH"
+                )
             wanted, origin = file_cli, "[provider].cli_path"
         else:
             wanted, origin = DEFAULT_ANTIGRAVITY_CLI, "PATH"
