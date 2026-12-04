@@ -245,6 +245,7 @@ def prices_stale(today: date) -> bool:
 
 __all__ = [
     "ANTHROPIC_HOST",
+    "GEMINI_HOST",
     "PREVIOUS_READ_ON",
     "PRICES",
     "PRICES_READ_ON",
