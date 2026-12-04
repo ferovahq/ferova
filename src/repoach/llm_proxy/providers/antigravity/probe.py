@@ -40,6 +40,15 @@ def run_in_own_session(
     original timeout is raised, so a hostile ``agy`` cannot block the
     preflight.
 
+    Args:
+        argv: The command and its arguments.
+        env: The complete environment the child receives.
+        cwd: The child's working directory.
+        timeout_s: Seconds the command may run before its group is killed.
+
+    Returns:
+        The finished process, with its exit code and decoded stdout/stderr.
+
     Raises:
         OSError: The command could not start.
         subprocess.TimeoutExpired: The command outlived ``timeout_s``.
@@ -88,6 +97,13 @@ def run_agy_version_probe(cli: str, *, timeout_s: float) -> subprocess.Completed
     credentials (``SP-PROVIDER-ANTIGRAVITY-CLI`` G13). The exit code and the
     floor are the caller's to check
     (:func:`~repoach.llm_proxy.providers.antigravity.agy_version_problem`).
+
+    Args:
+        cli: Path of the ``agy`` executable to probe.
+        timeout_s: Seconds the probe may run before its group is killed.
+
+    Returns:
+        The finished ``<cli> --version`` process, exit code unchecked.
 
     Raises:
         OSError: The command could not start.
