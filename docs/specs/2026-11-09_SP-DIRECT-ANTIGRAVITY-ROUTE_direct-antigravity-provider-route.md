@@ -1,7 +1,7 @@
 ---
 id: SP-DIRECT-ANTIGRAVITY-ROUTE
 title: Direct in-process antigravity provider route and doctor preflight
-version: 0.4.3
+version: 0.4.4
 status: approved
 author: agent
 created: 2026-11-09
@@ -25,6 +25,7 @@ constraints:
 
 ## Changelog
 
+- v0.4.4 (2026-12-04): PR #361 review round 2. AC6 also names `test_antigravity_version_names_an_unrunnable_binary` and `test_antigravity_version_names_a_timed_out_probe`, which pin the `OSError` / `TimeoutExpired` branch of `antigravity_version` as a `ProviderConfigError` naming the cause. Tests only.
 - v0.4.3 (2026-12-04): `owns.code` no longer lists `src/repoach/project/config.py`: `SP-ARCH-EDGE-GATE` code imports it, so co-owning it made `test_self_application_on_real_gate_passes` report an undeclared edge. The 0.4.2 sentence below on that file is superseded.
 - v0.4.2 (2026-12-04): PR #361 review round 1. `owns.code` names the source files this spec changes. `src/repoach/providers/select.py`, `errors.py`, `prices.py` and `tests/provider_fakes.py` are shared with `SP-UNIVERSAL-PROVIDERS` (it owns `src/repoach/providers/`); `project/config.py` stays owned by `SP-UNIVERSAL-PROJECT-CONFIG` alone (naming it here would add an undeclared edge from every spec whose code imports it), the antigravity `__init__.py` / `client.py` with `SP-PROVIDER-ANTIGRAVITY-CLI`, and `doctor_cmds.py` with every spec that adds a doctor line. This spec adds only its own route lines to them.
 - v0.4.1 (2026-12-04): PR #361 review round 1. The preflight `--version` probe of `antigravity_version(cli)` starts `agy` in its own session and sends SIGKILL to the whole process group on timeout (the transport's `cli_common.send_signal`), so a forked helper cannot outlive it; and it no longer passes `AGY_KEPT_ENV` (`GEMINI_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, `AGY_ADC_AUTH`), which `--version` does not need (G3, AC2). Turns are unchanged and keep them.
@@ -126,7 +127,7 @@ flowchart TD
 - [x] AC3: `pytest -q tests/unit/test_provider_direct_antigravity.py::test_direct_antigravity_provider_end_to_end_with_fake_agy` — `DirectProvider.call` against a fake `agy` script returns an `AgentResponse` with `model_used == "antigravity/gemini-4-argon-medium"` and accurate token usage, runs it as the text-only agent in a workdir outside the clone (a hostile `.agents/agents/repoach-text-only.md` planted in the clone is not the one read), with no foreign key, secret, password or `SSH_AUTH_SOCK` in its env, and maps `"authentication required"` to `ProviderAuthError`.
 - [x] AC4: `pytest -q tests/unit/test_provider_direct_antigravity.py::test_doctor_reports_antigravity_route_and_binary` — `repoach doctor` with `REPOACH_PROVIDER=antigravity` prints `provider_route=direct (antigravity)`, `binary_agy=`, and `provider_option=antigravity (...)`; its `agy --version` probe gets the scrubbed env; `agy` 1.5.7 makes doctor exit 2 naming the floor.
 - [x] AC5: `pytest -q tests/unit/test_provider_direct_antigravity.py::test_antigravity_cli_never_runs_the_claude_path` — `[provider].cli_path` under `kind = "antigravity"` (or no kind) is the `agy` binary whether or not `REPOACH_CLAUDE_CODE_CLI_PATH` is set; `REPOACH_ANTIGRAVITY_CLI_PATH` outranks it; a `cli_path` under `kind = "claude_code"` is never run as `agy` (`agy` comes from `PATH`).
-- [x] AC6: `pytest -q tests/unit/test_provider_direct_antigravity.py::test_antigravity_version_refuses_below_floor_or_unreadable` and `pytest -q tests/unit/test_provider_direct_antigravity.py::test_build_direct_provider_refuses_an_agy_below_the_floor` — `1.5.7`, a non-zero exit, empty output and `2.0.14 (Claude Code)` raise `ProviderConfigError`; `build_direct_provider` and `require_provider_ready` refuse `1.5.7` before any turn, and build for `1.5.8`.
+- [x] AC6: `pytest -q tests/unit/test_provider_direct_antigravity.py::test_antigravity_version_refuses_below_floor_or_unreadable` and `pytest -q tests/unit/test_provider_direct_antigravity.py::test_build_direct_provider_refuses_an_agy_below_the_floor` and `pytest -q tests/unit/test_provider_direct_antigravity.py::test_antigravity_version_names_an_unrunnable_binary` and `pytest -q tests/unit/test_provider_direct_antigravity.py::test_antigravity_version_names_a_timed_out_probe` — a non-executable `agy` and a timed-out probe raise `ProviderConfigError` naming the cause; `1.5.7`, a non-zero exit, empty output and `2.0.14 (Claude Code)` raise `ProviderConfigError`; `build_direct_provider` and `require_provider_ready` refuse `1.5.7` before any turn, and build for `1.5.8`.
 
 ## Open Questions
 

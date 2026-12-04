@@ -285,6 +285,32 @@ def test_antigravity_version_refuses_below_floor_or_unreadable(
         antigravity_version(str(cli))
 
 
+def test_antigravity_version_names_an_unrunnable_binary(tmp_path: Path) -> None:
+    """AC6: a non-executable agy surfaces as ProviderConfigError naming the OS error."""
+    cli = tmp_path / "agy-not-executable"
+    cli.write_text("#!/bin/sh\necho 1.5.10\n", encoding="utf-8")
+    cli.chmod(0o644)
+    with pytest.raises(ProviderConfigError, match=r"did not run: .*Permission denied") as raised:
+        antigravity_version(str(cli))
+    assert isinstance(raised.value.__cause__, PermissionError)
+    assert str(cli) in str(raised.value)
+
+
+def test_antigravity_version_names_a_timed_out_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC6: a probe that outlives its timeout surfaces as ProviderConfigError naming the timeout."""
+
+    def timed_out(argv: list[str], *, env: dict[str, str], cwd: str) -> None:
+        raise subprocess.TimeoutExpired(argv, 7.0)
+
+    monkeypatch.setattr(select, "_run_in_own_session", timed_out)
+    cli = str(tmp_path / "agy-slow")
+    with pytest.raises(ProviderConfigError, match=r"did not run: .*timed out after 7\.0") as raised:
+        antigravity_version(cli)
+    assert isinstance(raised.value.__cause__, subprocess.TimeoutExpired)
+
+
 def test_build_direct_provider_refuses_an_agy_below_the_floor(
     clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
