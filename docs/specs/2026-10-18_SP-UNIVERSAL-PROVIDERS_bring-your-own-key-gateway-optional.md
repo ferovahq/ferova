@@ -1,14 +1,14 @@
 ---
 id: SP-UNIVERSAL-PROVIDERS
 title: Bring-your-own key by default, the chain-failover gateway optional, a usage ledger per project
-version: 0.3.1
+version: 0.3.2
 status: draft
 author: agent
 created: 2026-10-18
-updated: 2026-12-04
+updated: 2026-12-05
 
 owns:
-  code: [src/repoach/providers/, src/repoach/agent_engine/adapters.py, src/repoach/agent_engine/agent_loop.py, src/repoach/llm/capability.py, tests/provider_fakes.py, tests/unit/test_provider_select.py, tests/unit/test_provider_direct_claude_code.py, tests/unit/test_provider_direct_openai_compatible.py, tests/unit/test_usage_ledger.py]
+  code: [src/repoach/providers/__init__.py, src/repoach/providers/direct.py, src/repoach/providers/errors.py, src/repoach/providers/protocol.py, src/repoach/providers/select.py, src/repoach/providers/usage.py, src/repoach/agent_engine/adapters.py, src/repoach/agent_engine/agent_loop.py, src/repoach/llm/capability.py, tests/provider_fakes.py, tests/unit/test_provider_select.py, tests/unit/test_provider_direct_claude_code.py, tests/unit/test_provider_direct_openai_compatible.py, tests/unit/test_usage_ledger.py]
   resources: [db:table:usage_ledger]
 
 depends_on: [SP-UNIVERSAL-INSTALL, SP-UNIVERSAL-PROJECT-CONFIG, SP-BYO-PROVIDERS, SP-CHAINS-SINGLE-SOURCE, SP-DB-PATH-XDG]
@@ -18,6 +18,10 @@ constraints: {}
 ---
 
 # Bring-your-own key by default, the gateway optional
+
+## Amendment (0.3.2, 2026-12-05): `budget.py` and `prices.py` leave this spec's `owns.code`
+
+`src/repoach/providers/budget.py` was already owned by SP-ANTHROPIC-BUDGET-GUARD (ownership must be disjoint), and `src/repoach/providers/prices.py` moves there too so PR #369 can touch both under an approved spec instead of this draft. This spec now owns the remaining `providers/` files explicitly.
 
 ## Intent
 
